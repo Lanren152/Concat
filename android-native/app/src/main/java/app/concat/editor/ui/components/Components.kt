@@ -277,7 +277,10 @@ fun ToolButton(
                 onClick = onClick,
             )
             .alpha(if (enabled) 1f else 0.35f)
-            .semantics { selected = active; contentDescription = label }
+            .semantics {
+                contentDescription = label
+                if (active) selected = true
+            }
             .padding(horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

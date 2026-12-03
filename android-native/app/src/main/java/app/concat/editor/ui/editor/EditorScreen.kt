@@ -328,6 +328,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                         if (listMode) {
                             AccessibleTimeline(
                                 view = view,
+                                projectPath = path,
                                 position = ui.position,
                                 selected = ui.selected,
                                 onScrub = model::scrubTo,

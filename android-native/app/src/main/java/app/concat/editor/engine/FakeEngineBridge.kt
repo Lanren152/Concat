@@ -935,9 +935,18 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                 Log.w(TAG, "could not probe $file", failure)
             }
         }
+        var width = 0
+        var height = 0
+        if (kind == "image") {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(file, opts)
+            width = opts.outWidth.coerceAtLeast(0)
+            height = opts.outHeight.coerceAtLeast(0)
+        }
         val id = mint("m")
         session.media.put(JSONObject().put("id", id).put("path", file).put("name", name).put("kind", kind)
-            .put("duration", duration ?: JSONObject.NULL).put("hasAudio", kind != "image"))
+            .put("duration", duration ?: JSONObject.NULL).put("hasAudio", kind != "image")
+            .put("width", width).put("height", height))
         return id
     }
 

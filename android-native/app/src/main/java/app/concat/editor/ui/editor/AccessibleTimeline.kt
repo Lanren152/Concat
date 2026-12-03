@@ -4,6 +4,7 @@ package app.concat.editor.ui.editor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,21 +22,29 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +55,7 @@ import app.concat.editor.api.ProjectView
 import app.concat.editor.api.Track
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.icons.ConcatIcons
+import kotlin.math.roundToInt
 import app.concat.editor.ui.shortTimecode
 import app.concat.editor.ui.theme.ConcatColors
 import app.concat.editor.ui.theme.ConcatType
@@ -61,6 +71,7 @@ import app.concat.editor.ui.theme.Spacing
 @Composable
 fun AccessibleTimeline(
     view: ProjectView,
+    projectPath: String,
     position: Double,
     selected: String?,
     onScrub: (Double) -> Unit,
@@ -75,13 +86,29 @@ fun AccessibleTimeline(
 ) {
     val total = view.duration.coerceAtLeast(0.1)
     val selectedClip = view.clip(selected)
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("track-names", android.content.Context.MODE_PRIVATE) }
+    val aliases = remember {
+        mutableStateMapOf<String, String>().apply {
+            prefs.all.forEach { (key, value) -> if (key.startsWith("$projectPath=") && value is String) put(key.substringAfter('='), value) }
+        }
+    }
+    var renamingTrack by remember { mutableStateOf<String?>(null) }
+    var zoom by remember { mutableStateOf(1) }
+    val pxPerSecond = 8f * zoom
     Column(modifier.fillMaxSize().background(ConcatColors.page).padding(horizontal = Spacing.md)) {
         Row(
             Modifier.fillMaxWidth().padding(top = Spacing.xs),
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             TrackToggle("添加媒体", onAddMedia)
             TrackToggle("项目封面", onCover)
+            Spacer(Modifier.weight(1f))
+            Text("缩放", style = ConcatType.caption, color = ConcatColors.fgMuted)
+            for (level in listOf(1, 2, 4, 8)) {
+                StepChip("${level}×", zoom == level) { zoom = level }
+            }
         }
         Row(
             Modifier.fillMaxWidth().padding(vertical = Spacing.xs),
@@ -102,38 +129,41 @@ fun AccessibleTimeline(
                 color = ConcatColors.accent,
             )
         }
+        val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
+        val ordered = remember(view) {
+            val all = view.tracks.map { track -> track to view.clips.filter { it.trackId == track.id }.sortedBy { it.start } }
+            all.filter { it.first.id == mainId } + all.filter { it.first.id != mainId }.sortedByDescending { view.tracks.indexOf(it.first) }
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            view.tracks.forEach { track ->
-                val clips = view.clips.filter { it.trackId == track.id }
-                item(key = "track-${track.id}") {
-                    val hasPicture = clips.any { it.kind == ClipKind.Video || it.kind == ClipKind.Image }
-                    val hasSound = clips.any { it.kind.hasSound }
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = Spacing.sm, bottom = Spacing.xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            trackTitle(track, clips),
-                            style = ConcatType.title,
-                            color = ConcatColors.fg,
-                            modifier = Modifier.weight(1f).semantics { contentDescription = trackState(track, clips) },
-                        )
-                        if (hasPicture) TrackToggle(if (track.visible) "隐藏" else "显示") { onTrackVisible(track.id, !track.visible) }
-                        if (hasSound) TrackToggle(if (track.muted) "取消静音" else "静音") { onTrackMuted(track.id, !track.muted) }
-                    }
+            var pictureCount = 0
+            var soundCount = 0
+            var textCount = 0
+            var captionCount = 0
+            for ((track, clips) in ordered) {
+                val base = trackKindName(track, clips)
+                val number = when (base) {
+                    "视频轨" -> ++pictureCount
+                    "音频轨" -> ++soundCount
+                    "文字轨" -> ++textCount
+                    "字幕轨" -> ++captionCount
+                    else -> 0
                 }
-                if (clips.isEmpty()) {
-                    item(key = "empty-${track.id}") {
-                        Text(
-                            "空",
-                            style = ConcatType.caption,
-                            color = ConcatColors.fgDim,
-                            modifier = Modifier.padding(start = Spacing.md, bottom = Spacing.xs),
-                        )
-                    }
+                val label = aliases[track.id] ?: if (track.id == mainId) "主轨" else if (number > 0) "$base $number" else base
+                item(key = "head-${track.id}") {
+                    TrackHeader(
+                        label = label,
+                        state = trackState(track, clips),
+                        hasPicture = clips.any { it.kind == ClipKind.Video || it.kind == ClipKind.Image },
+                        hasSound = clips.any { it.kind.hasSound },
+                        visible = track.visible,
+                        muted = track.muted,
+                        onRename = { renamingTrack = track.id },
+                        onVisible = { onTrackVisible(track.id, !track.visible) },
+                        onMuted = { onTrackMuted(track.id, !track.muted) },
+                    )
                 }
-                items(clips, key = { it.id }) { clip ->
-                    ClipRow(view, clip, clip.id == selected) { onSelect(clip.id) }
+                item(key = "strip-${track.id}") {
+                    ClipStrip(view, clips, selected, pxPerSecond, onSelect)
                 }
             }
         }
@@ -141,23 +171,109 @@ fun AccessibleTimeline(
             ClipActions(clip, view, onMove, onTrim)
         }
     }
+    renamingTrack?.let { id ->
+        var text by remember(id) { mutableStateOf(aliases[id] ?: "") }
+        AlertDialog(
+            onDismissRequest = { renamingTrack = null },
+            containerColor = ConcatColors.launchRaised,
+            title = { Text("重命名轨道", style = ConcatType.title) },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    label = { Text("留空恢复默认") },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val name = text.trim()
+                    if (name.isEmpty()) {
+                        prefs.edit().remove("$projectPath=$id").apply()
+                        aliases.remove(id)
+                    } else {
+                        prefs.edit().putString("$projectPath=$id", name).apply()
+                        aliases[id] = name
+                    }
+                    renamingTrack = null
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { renamingTrack = null }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
-private fun ClipRow(view: ProjectView, clip: Clip, isSelected: Boolean, onClick: () -> Unit) {
-    val description = describe(clip)
+private fun TrackHeader(
+    label: String,
+    state: String,
+    hasPicture: Boolean,
+    hasSound: Boolean,
+    visible: Boolean,
+    muted: Boolean,
+    onRename: () -> Unit,
+    onVisible: () -> Unit,
+    onMuted: () -> Unit,
+) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 36.dp)
-            .clip(RoundedCornerShape(Radii.sm))
-            .background(if (isSelected) ConcatColors.accentSoft else ConcatColors.raised)
-            .selectable(selected = isSelected, onClick = onClick)
-            .semantics { contentDescription = description }
-            .padding(horizontal = Spacing.md, vertical = 6.dp),
+        Modifier.fillMaxWidth().padding(top = Spacing.sm, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            clipSummary(view, clip),
-            style = ConcatType.body,
+            label,
+            style = ConcatType.title,
+            color = ConcatColors.fg,
+            modifier = Modifier
+                .clickable(onClick = onRename, role = Role.Button)
+                .semantics { contentDescription = "$state，双击重命名" }
+                .padding(vertical = 4.dp),
+        )
+        Spacer(Modifier.weight(1f))
+        if (hasPicture) TrackToggle(if (visible) "隐藏" else "显示", onVisible)
+        if (hasSound) TrackToggle(if (muted) "取消静音" else "静音", onMuted)
+    }
+}
+
+/** One lane's clips laid across it in time, at [pxPerSecond]; scrolls sideways. */
+@Composable
+private fun ClipStrip(view: ProjectView, clips: List<Clip>, selected: String?, pxPerSecond: Float, onSelect: (String?) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (clips.isEmpty()) {
+            Text("空", style = ConcatType.caption, color = ConcatColors.fgDim, modifier = Modifier.padding(horizontal = Spacing.md))
+            return@Row
+        }
+        var cursor = 0.0
+        for (clip in clips) {
+            val gap = (clip.start - cursor).coerceAtLeast(0.0)
+            if (gap > 0.01) Spacer(Modifier.width((gap * pxPerSecond).toFloat().dp.coerceAtLeast(2.dp)))
+            ClipChip(view, clip, clip.id == selected, pxPerSecond) { onSelect(clip.id) }
+            cursor = clip.end
+        }
+    }
+}
+
+@Composable
+private fun ClipChip(view: ProjectView, clip: Clip, isSelected: Boolean, pxPerSecond: Float, onClick: () -> Unit) {
+    val width = (clip.duration * pxPerSecond).toFloat().dp.coerceAtLeast(32.dp)
+    val shape = RoundedCornerShape(Radii.sm)
+    Box(
+        Modifier.width(width).height(36.dp).clip(shape)
+            .background(if (isSelected) ConcatColors.accentSoft else ConcatColors.raised)
+            .border(1.dp, if (isSelected) ConcatColors.accent else Color.Transparent, shape)
+            .clickable(onClick = onClick, role = Role.Button)
+            .semantics {
+                contentDescription = describe(clip)
+                if (isSelected) selected = true
+            }
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            chipName(clip),
+            style = ConcatType.caption.copy(fontSize = 10.sp),
             color = ConcatColors.fg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -166,20 +282,9 @@ private fun ClipRow(view: ProjectView, clip: Clip, isSelected: Boolean, onClick:
     }
 }
 
-/** A clip's line on screen: the few things that matter for its kind; the reader gets [describe]. */
-private fun clipSummary(view: ProjectView, clip: Clip): String {
-    val length = shortTimecode(clip.duration)
-    return when (clip.kind) {
-        ClipKind.Video -> "${clip.name}  $length" + if (clip.muted) "  静音" else ""
-        ClipKind.Audio -> "${clip.name}  音量 ${(clip.volume * 100).toInt()}%"
-        ClipKind.Text -> clip.text?.optString("content")?.lineSequence()?.firstOrNull()?.take(24) ?: clip.name
-        ClipKind.Transition -> "${clip.name}  $length"
-        ClipKind.Image -> {
-            val media = view.mediaOf(clip)
-            "${clip.name}  ${media?.width ?: 0}×${media?.height ?: 0}"
-        }
-        else -> clip.name.ifBlank { describe(clip) }
-    }
+private fun chipName(clip: Clip): String = when (clip.kind) {
+    ClipKind.Text -> clip.text?.optString("content")?.lineSequence()?.firstOrNull()?.take(6) ?: clip.name.take(6)
+    else -> clip.name.take(8).ifBlank { "片段" }
 }
 
 @Composable
@@ -189,8 +294,18 @@ private fun ClipActions(
     onMove: (clipId: String, start: Double, target: LaneTarget) -> Unit,
     onTrim: (clipId: String, edge: String, delta: Double) -> Unit,
 ) {
-    val stepOptions = listOf(0.1, 0.5, 1.0)
+    val stepOptions = listOf(0.1, 0.5, 1.0, 5.0)
     var step by remember { mutableStateOf(0.5) }
+    var customOpen by remember { mutableStateOf(false) }
+    var moveOpen by remember { mutableStateOf(false) }
+    fun moveToAt(seconds: Double) {
+        val start = seconds.coerceAtLeast(0.0)
+        val clash = view.clips.any {
+            it.trackId == clip.trackId && it.id != clip.id &&
+                it.start < start + clip.duration - 1e-3 && it.end > start + 1e-3
+        }
+        onMove(clip.id, start, if (clash) LaneTarget.NewTop else LaneTarget.Existing(clip.trackId))
+    }
     val index = view.tracks.indexOfFirst { it.id == clip.trackId }
     val above = view.tracks.getOrNull(index + 1)
     val below = view.tracks.getOrNull(index - 1)
@@ -200,7 +315,7 @@ private fun ClipActions(
             .padding(vertical = Spacing.sm)
             .clip(RoundedCornerShape(Radii.md))
             .background(ConcatColors.launchPanel)
-            .height(200.dp)
+            .height(248.dp)
             .verticalScroll(rememberScrollState())
             .padding(Spacing.sm),
         verticalArrangement = Arrangement.spacedBy(Spacing.xs),
@@ -212,12 +327,32 @@ private fun ClipActions(
         ) {
             Text("步长", style = ConcatType.caption, color = ConcatColors.fgMuted)
             for (option in stepOptions) {
-                FilterChip(
-                    selected = step == option,
-                    onClick = { step = option },
-                    label = { Text("${option} 秒") },
-                )
+                StepChip("${option} 秒", step == option) { step = option }
             }
+            StepChip(if (step in stepOptions) "自定义" else "${step} 秒", step !in stepOptions) { customOpen = true }
+        }
+        if (customOpen) {
+            var text by remember { mutableStateOf(step.toString()) }
+            AlertDialog(
+                onDismissRequest = { customOpen = false },
+                containerColor = ConcatColors.launchRaised,
+                title = { Text("自定义步长", style = ConcatType.title) },
+                text = {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        singleLine = true,
+                        label = { Text("秒数，如 2.5") },
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        text.toDoubleOrNull()?.takeIf { it > 0 }?.let { step = it }
+                        customOpen = false
+                    }) { Text("确定") }
+                },
+                dismissButton = { TextButton(onClick = { customOpen = false }) { Text("取消") } },
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             ActionButton("左移", speak = "向左移动 ${step} 秒", icon = ConcatIcons.ChevronLeft, modifier = Modifier.weight(1f)) {
@@ -235,6 +370,55 @@ private fun ClipActions(
             ActionButton("结尾−", speak = "片段结尾缩短 ${step} 秒", icon = ConcatIcons.DeleteRight, modifier = Modifier.weight(1f)) { onTrim(clip.id, "end", -step) }
             ActionButton("结尾+", speak = "片段结尾延长 ${step} 秒", icon = ConcatIcons.StepForward, modifier = Modifier.weight(1f)) { onTrim(clip.id, "end", step) }
         }
+        ActionButton("移到…秒", speak = "移到指定秒数", icon = ConcatIcons.Magnet, modifier = Modifier.fillMaxWidth()) { moveOpen = true }
+        if (moveOpen) {
+            var text by remember { mutableStateOf(clip.start.roundToInt().toString()) }
+            AlertDialog(
+                onDismissRequest = { moveOpen = false },
+                containerColor = ConcatColors.launchRaised,
+                title = { Text("移到第几秒", style = ConcatType.title) },
+                text = {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        singleLine = true,
+                        label = { Text("秒数，如 12 或 12.5") },
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        text.toDoubleOrNull()?.let { moveToAt(it) }
+                        moveOpen = false
+                    }) { Text("移到") }
+                },
+                dismissButton = { TextButton(onClick = { moveOpen = false }) { Text("取消") } },
+            )
+        }
+    }
+}
+
+@Composable
+private fun StepChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        Modifier.height(36.dp).clip(shape)
+            .background(if (selected) ConcatColors.accentSoft else ConcatColors.raised)
+            .border(1.dp, if (selected) ConcatColors.accent else Color.Transparent, shape)
+            .clickable(onClick = onClick, role = Role.RadioButton)
+            .semantics {
+                contentDescription = label
+                if (selected) this.selected = true
+            }
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = ConcatType.caption,
+            color = if (selected) ConcatColors.accent else ConcatColors.fg,
+            maxLines = 1,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
     }
 }
 
@@ -285,20 +469,20 @@ private fun TrackToggle(label: String, onClick: () -> Unit) {
 }
 
 private fun trackState(track: Track, clips: List<Clip>): String {
-    val parts = mutableListOf(trackTitle(track, clips))
+    val parts = mutableListOf(trackKindName(track, clips))
     if (clips.any { it.kind == ClipKind.Video || it.kind == ClipKind.Image }) parts += if (track.visible) "已显示" else "已隐藏"
     if (clips.any { it.kind.hasSound }) parts += if (track.muted) "已静音" else "未静音"
     return parts.joinToString("，")
 }
 
-private fun trackTitle(track: Track, clips: List<Clip>): String {
+private fun trackKindName(track: Track, clips: List<Clip>): String {
     val kind = clips.firstOrNull()?.kind
     return when {
-        track.captions != null -> "字幕轨道"
-        kind == ClipKind.Audio || kind == ClipKind.SoundLayer -> "音频轨道"
-        kind == ClipKind.Video || kind == ClipKind.Image -> "视频轨道"
-        kind == ClipKind.Text -> "文字轨道"
-        clips.isEmpty() -> "空轨道"
+        track.captions != null -> "字幕轨"
+        kind == ClipKind.Audio || kind == ClipKind.SoundLayer -> "音频轨"
+        kind == ClipKind.Video || kind == ClipKind.Image -> "视频轨"
+        kind == ClipKind.Text -> "文字轨"
+        clips.isEmpty() -> "空轨"
         else -> "轨道"
     }
 }
@@ -318,8 +502,8 @@ private fun describe(clip: Clip): String {
     return buildString {
         append(kind)
         if (clip.name.isNotBlank()) append("，${clip.name}")
-        append("，从 ${shortTimecode(clip.start)} 到 ${shortTimecode(clip.end)}")
-        append("，时长 ${shortTimecode(clip.duration)}")
+        append("，从 ${clip.start.roundToInt()} 秒到 ${clip.end.roundToInt()} 秒")
+        append("，时长 ${clip.duration.roundToInt()} 秒")
         if (clip.muted) append("，已静音")
     }
 }
