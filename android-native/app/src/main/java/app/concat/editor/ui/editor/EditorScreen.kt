@@ -350,14 +350,6 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                 },
                                 onTrackVisible = model::setTrackVisible,
                                 onTrackMuted = model::setTrackMuted,
-                                onTransition = { id ->
-                                    model.select(id)
-                                    panel = Panel.Transitions
-                                },
-                                onDelete = model::delete,
-                                onDuplicate = model::duplicate,
-                                onVolume = { panel = Panel.Volume },
-                                onSpeed = { panel = Panel.Speed },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
@@ -595,7 +587,7 @@ private fun Transport(
         Box(
             Modifier.clip(RoundedCornerShape(Radii.sm))
                 .clickable(enabled = duration > 0, onClickLabel = "跳转时间", onClick = onJump)
-                .semantics { contentDescription = "${shortTimecode(position)} / ${shortTimecode(duration)}，跳转时间" }
+                .semantics { contentDescription = "当前 ${position.toInt()} 秒，全长 ${duration.toInt()} 秒，跳转时间" }
                 .padding(horizontal = Spacing.xs, vertical = 6.dp),
         ) {
             Text(
@@ -608,11 +600,11 @@ private fun Transport(
             )
         }
         Spacer(Modifier.width(Spacing.sm))
-        SeekButton("开头", duration > 0 && position > 0.01) { onSeek(0.0) }
-        SeekButton("−1 秒", duration > 0 && position > 0.01) { onSeek((position - 1.0).coerceAtLeast(0.0)) }
+        SeekButton("开头", speak = "跳到开头", duration > 0 && position > 0.01) { onSeek(0.0) }
+        SeekButton("−1 秒", speak = "后退 1 秒", duration > 0 && position > 0.01) { onSeek((position - 1.0).coerceAtLeast(0.0)) }
         IconAction(if (playing) ConcatIcons.Pause else ConcatIcons.Play, if (playing) "暂停" else "播放", onPlay, enabled = duration > 0, size = 24.dp, box = 44.dp)
-        SeekButton("+1 秒", duration > 0 && position < duration - 0.01) { onSeek((position + 1.0).coerceAtMost(duration)) }
-        SeekButton("结尾", duration > 0 && position < duration - 0.01) { onSeek(duration) }
+        SeekButton("+1 秒", speak = "前进 1 秒", duration > 0 && position < duration - 0.01) { onSeek((position + 1.0).coerceAtMost(duration)) }
+        SeekButton("结尾", speak = "跳到结尾", duration > 0 && position < duration - 0.01) { onSeek(duration) }
         Spacer(Modifier.weight(1f))
         if (keyframe != null) {
             IconAction(
@@ -631,11 +623,11 @@ private fun Transport(
 
 /** One of the transport's seek buttons: a short label, 44dp tall. */
 @Composable
-private fun SeekButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun SeekButton(label: String, speak: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.height(44.dp).clip(RoundedCornerShape(Radii.sm))
-            .clickable(enabled = enabled, onClickLabel = label, onClick = onClick)
-            .semantics { contentDescription = label }
+            .clickable(enabled = enabled, onClickLabel = speak, onClick = onClick)
+            .semantics { contentDescription = speak }
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
