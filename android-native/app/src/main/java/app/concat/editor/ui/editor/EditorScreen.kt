@@ -237,7 +237,11 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     BoxWithConstraints(Modifier.fillMaxSize().background(ConcatColors.page).safeDrawingPadding()) {
         val total = maxHeight
         val imeVisible = WindowInsets.isImeVisible
-        val previewHeight: Dp = if (fullscreen) total - Dimens.topBar - Dimens.transport else total * Dimens.PREVIEW_SHARE
+        val previewHeight: Dp = when {
+            fullscreen -> total - Dimens.topBar - Dimens.transport
+            listMode -> total * 0.22f
+            else -> total * Dimens.PREVIEW_SHARE
+        }
         Column(Modifier.fillMaxSize()) {
             TopBar(
                 name = view?.name ?: "",
@@ -350,6 +354,10 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                     model.select(id)
                                     panel = Panel.Transitions
                                 },
+                                onDelete = model::delete,
+                                onDuplicate = model::duplicate,
+                                onVolume = { panel = Panel.Volume },
+                                onSpeed = { panel = Panel.Speed },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {

@@ -2,6 +2,7 @@
 package app.concat.editor.ui.editor
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,6 +68,10 @@ fun AccessibleTimeline(
     onTrackVisible: (trackId: String, visible: Boolean) -> Unit,
     onTrackMuted: (trackId: String, muted: Boolean) -> Unit,
     onTransition: (clipId: String) -> Unit,
+    onDelete: () -> Unit,
+    onDuplicate: () -> Unit,
+    onVolume: () -> Unit,
+    onSpeed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val total = view.duration.coerceAtLeast(0.1)
@@ -134,7 +139,7 @@ fun AccessibleTimeline(
             }
         }
         selectedClip?.let { clip ->
-            ClipActions(clip, view, onMove, onTrim, onTransition)
+            ClipActions(clip, view, onMove, onTrim, onTransition, onDelete, onDuplicate, onVolume, onSpeed, onCover)
         }
     }
 }
@@ -168,6 +173,11 @@ private fun ClipActions(
     onMove: (clipId: String, start: Double, target: LaneTarget) -> Unit,
     onTrim: (clipId: String, edge: String, delta: Double) -> Unit,
     onTransition: (clipId: String) -> Unit,
+    onDelete: () -> Unit,
+    onDuplicate: () -> Unit,
+    onVolume: () -> Unit,
+    onSpeed: () -> Unit,
+    onCover: () -> Unit,
 ) {
     val stepOptions = listOf(0.1, 0.5, 1.0)
     var step by remember { mutableStateOf(0.5) }
@@ -181,7 +191,7 @@ private fun ClipActions(
             .padding(vertical = Spacing.sm)
             .clip(RoundedCornerShape(Radii.md))
             .background(ConcatColors.launchPanel)
-            .heightIn(max = if (expanded) 360.dp else 184.dp)
+            .height(if (expanded) 320.dp else 220.dp)
             .verticalScroll(rememberScrollState())
             .padding(Spacing.sm),
         verticalArrangement = Arrangement.spacedBy(Spacing.xs),
@@ -204,28 +214,34 @@ private fun ClipActions(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            ActionButton("前移 ${step} 秒", Modifier.weight(1f)) {
+            ActionButton("前移", Modifier.weight(1f)) {
                 onMove(clip.id, clip.start + step, LaneTarget.Existing(clip.trackId))
             }
-            ActionButton("后移 ${step} 秒", Modifier.weight(1f)) {
+            ActionButton("后移", Modifier.weight(1f)) {
                 onMove(clip.id, (clip.start - step).coerceAtLeast(0.0), LaneTarget.Existing(clip.trackId))
             }
+            ActionButton("上一轨", Modifier.weight(1f), enabled = above != null) { moveTo(above) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            ActionButton("移到上一轨", Modifier.weight(1f), enabled = above != null) { moveTo(above) }
-            ActionButton("移到下一轨", Modifier.weight(1f), enabled = below != null) { moveTo(below) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            ActionButton("下一轨", Modifier.weight(1f), enabled = below != null) { moveTo(below) }
             ActionButton("裁开头", Modifier.weight(1f)) { onTrim(clip.id, "start", step) }
             ActionButton("回补开头", Modifier.weight(1f)) { onTrim(clip.id, "start", -step) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             ActionButton("裁结尾", Modifier.weight(1f)) { onTrim(clip.id, "end", -step) }
             ActionButton("回补结尾", Modifier.weight(1f)) { onTrim(clip.id, "end", step) }
+            ActionButton("转场", Modifier.weight(1f)) { onTransition(clip.id) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            ActionButton("删除", Modifier.weight(1f)) { onDelete() }
+            ActionButton("复制", Modifier.weight(1f)) { onDuplicate() }
+            ActionButton(if (expanded) "收起" else "更多", Modifier.weight(1f)) { expanded = !expanded }
         }
         if (expanded) {
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                ActionButton("转场", Modifier.weight(1f)) { onTransition(clip.id) }
+                ActionButton("音量", Modifier.weight(1f)) { onVolume() }
+                ActionButton("速度", Modifier.weight(1f)) { onSpeed() }
+                ActionButton("封面", Modifier.weight(1f)) { onCover() }
             }
         }
     }
@@ -238,8 +254,23 @@ private fun ActionButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 44.dp)) {
-        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val shape = RoundedCornerShape(Radii.sm)
+    Box(
+        modifier.height(36.dp).clip(shape)
+            .border(1.dp, if (enabled) ConcatColors.lineStrong else ConcatColors.line, shape)
+            .clickable(enabled = enabled, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label }
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = ConcatType.caption,
+            color = if (enabled) ConcatColors.fg else ConcatColors.fgDim,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
     }
 }
 
@@ -247,7 +278,7 @@ private fun ActionButton(
 @Composable
 private fun TrackToggle(label: String, onClick: () -> Unit) {
     Box(
-        Modifier.height(44.dp).clip(RoundedCornerShape(Radii.sm))
+        Modifier.height(36.dp).clip(RoundedCornerShape(Radii.sm))
             .clickable(onClickLabel = label, onClick = onClick)
             .semantics { contentDescription = label }
             .padding(horizontal = 8.dp),
