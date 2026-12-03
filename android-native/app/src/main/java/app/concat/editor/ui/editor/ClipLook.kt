@@ -70,20 +70,20 @@ fun CropPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
     // Each side may take what its opposite leaves, less a tenth of the picture.
     fun room(opposite: Float) = 0f..(0.9f - opposite).coerceAtLeast(0f)
     ToolPanel(
-        "Crop",
+        "裁剪",
         onClose = onClose,
         onConfirm = onClose,
         actions = {
-            ChoiceChip("Reset", false, onClick = {
+            ChoiceChip("重置", false, onClick = {
                 left = 0f; top = 0f; right = 0f; bottom = 0f
                 send()
             })
         },
     ) {
-        ValueSlider("Left", left, room(right), ::percent, onChange = { left = it }, onDone = ::send)
-        ValueSlider("Right", right, room(left), ::percent, onChange = { right = it }, onDone = ::send)
-        ValueSlider("Top", top, room(bottom), ::percent, onChange = { top = it }, onDone = ::send)
-        ValueSlider("Bottom", bottom, room(top), ::percent, onChange = { bottom = it }, onDone = ::send)
+        ValueSlider("左", left, room(right), ::percent, onChange = { left = it }, onDone = ::send)
+        ValueSlider("右", right, room(left), ::percent, onChange = { right = it }, onDone = ::send)
+        ValueSlider("上", top, room(bottom), ::percent, onChange = { top = it }, onDone = ::send)
+        ValueSlider("下", bottom, room(top), ::percent, onChange = { bottom = it }, onDone = ::send)
     }
 }
 
@@ -91,10 +91,13 @@ fun CropPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
 private val MASK_SHAPES = listOf(null, "linear", "mirror", "circle", "rectangle", "heart", "star")
 
 private fun shapeLabel(shape: String?) = when (shape) {
-    null -> "None"
-    "linear" -> "Line"
-    "mirror" -> "Band"
-    "rectangle" -> "Box"
+    null -> "无"
+    "linear" -> "线条"
+    "mirror" -> "带状"
+    "rectangle" -> "方框"
+    "circle" -> "圆形"
+    "heart" -> "心形"
+    "star" -> "星形"
     else -> shape.replaceFirstChar { it.uppercase() }
 }
 
@@ -126,28 +129,53 @@ fun MaskPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
         rest.forEach { masks.put(it) }
         onApply(JSONObject().put("masks", masks))
     }
-    ToolPanel("Mask", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("蒙版", onClose = onClose, onConfirm = onClose) {
         Chips(MASK_SHAPES, shape, ::shapeLabel) {
             shape = it
             send()
         }
         if (shape != null) {
-            ValueSlider("Feather", feather, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { feather = it }, onDone = ::send)
+            ValueSlider("羽化", feather, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { feather = it }, onDone = ::send)
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                ChoiceChip("Keep inside", !invert, onClick = { invert = false; send() })
-                ChoiceChip("Keep outside", invert, onClick = { invert = true; send() })
+                ChoiceChip("保留内部", !invert, onClick = { invert = false; send() })
+                ChoiceChip("保留外部", invert, onClick = { invert = true; send() })
             }
         }
     }
 }
 
 /** Which of a clip's three motions the Animation panel is showing. */
-private enum class Phase(val field: String, val title: String) { Enter("in", "In"), Exit("out", "Out"), Loop("loop", "Loop") }
+private enum class Phase(val field: String, val title: String) { Enter("in", "进入"), Exit("out", "退出"), Loop("loop", "循环") }
 
 private val ENTRANCES = listOf("fade", "slide-left", "slide-right", "slide-up", "slide-down", "zoom-in", "zoom-out", "pop", "drop", "rise", "spin", "flip", "swing", "squash")
 private val LOOPS = listOf("pulse", "heartbeat", "float", "wiggle", "sway", "jitter", "spin", "flicker", "breathe")
 
-private fun moveLabel(kind: String?) = kind?.replace('-', ' ')?.replaceFirstChar { it.uppercase() } ?: "None"
+private fun moveLabel(kind: String?) = when (kind) {
+    null -> "无"
+    "fade" -> "淡入淡出"
+    "slide-left" -> "左滑"
+    "slide-right" -> "右滑"
+    "slide-up" -> "上滑"
+    "slide-down" -> "下滑"
+    "zoom-in" -> "放大"
+    "zoom-out" -> "缩小"
+    "pop" -> "弹出"
+    "drop" -> "下落"
+    "rise" -> "升起"
+    "spin" -> "旋转"
+    "flip" -> "翻转"
+    "swing" -> "摇摆"
+    "squash" -> "压扁"
+    "pulse" -> "脉动"
+    "heartbeat" -> "心跳"
+    "float" -> "漂浮"
+    "wiggle" -> "抖动"
+    "sway" -> "摆动"
+    "jitter" -> "颤动"
+    "flicker" -> "闪烁"
+    "breathe" -> "呼吸"
+    else -> kind.replace('-', ' ').replaceFirstChar { it.uppercase() }
+}
 
 /**
  * How the clip comes on, goes off, and moves all along (`motion`): a move
@@ -181,7 +209,7 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
     }
     // An entrance and an exit share the clip; each may take up to half of it.
     val most = if (phase == Phase.Loop) 4f else (clip.duration / 2).coerceIn(0.1, 3.0).toFloat()
-    ToolPanel("Animation", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("动画", onClose = onClose, onConfirm = onClose) {
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             for (each in Phase.entries) {
                 ChoiceChip(each.title + if (kinds[each] != null) " •" else "", phase == each, onClick = {
@@ -191,14 +219,14 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
                 })
             }
         }
-        PanelLabel(if (phase == Phase.Loop) "All along" else if (phase == Phase.Enter) "As it comes on" else "As it goes off")
+        PanelLabel(if (phase == Phase.Loop) "全程" else if (phase == Phase.Enter) "进入时" else "退出时")
         Chips(listOf<String?>(null) + if (phase == Phase.Loop) LOOPS else ENTRANCES, shown, ::moveLabel) {
             shown = it
             send()
         }
         if (shown != null) {
             ValueSlider(
-                if (phase == Phase.Loop) "One lap" else "Length",
+                if (phase == Phase.Loop) "一圈" else "时长",
                 length.coerceAtMost(most),
                 0.1f..most,
                 { "%.1fs".format(it) },

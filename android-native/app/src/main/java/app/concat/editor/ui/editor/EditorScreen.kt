@@ -68,6 +68,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -164,6 +169,11 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     if (panel != null) shownPanel = panel
     var catalogueShelf by remember { mutableStateOf<Shelf?>(null) }
     var catalogueAdjust by remember { mutableStateOf(false) }
+    val talkbackOn = remember {
+        (application.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager)?.isTouchExplorationEnabled == true
+    }
+    var listMode by remember { mutableStateOf(talkbackOn) }
+    var jumping by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
@@ -236,6 +246,12 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 onClose = { model.close(onClosed) },
                 onRename = { renaming = true },
                 onExport = { exporting = true },
+                listMode = listMode,
+                onToggleList = { listMode = !listMode },
+                canUndo = view?.canUndo == true,
+                canRedo = view?.canRedo == true,
+                onUndo = model::undo,
+                onRedo = model::redo,
             )
 
             // The preview, letterboxed on the page.
@@ -288,16 +304,14 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 position = ui.position,
                 duration = view?.duration ?: 0.0,
                 playing = ui.playing,
-                canUndo = view?.canUndo == true,
-                canRedo = view?.canRedo == true,
                 keyframe = selected?.takeIf { it.placeable }?.let { clip ->
                     val at = ((ui.position - clip.start) / clip.duration.coerceAtLeast(1e-6)).coerceIn(0.0, 1.0)
                     clip.keyedAt(at, 0.5 / ((view?.fps ?: 30.0) * clip.duration.coerceAtLeast(1e-6)))
                 },
                 fullscreen = fullscreen,
                 onPlay = model::togglePlay,
-                onUndo = model::undo,
-                onRedo = model::redo,
+                onSeek = model::scrubTo,
+                onJump = { jumping = true },
                 onKeyframe = model::toggleKeyframe,
                 onFullscreen = { fullscreen = !fullscreen },
             )
@@ -307,31 +321,64 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
                     val room = maxHeight
                     if (view != null) {
-                        Timeline(
-                            view = view,
-                            projectPath = path,
-                            media = application.concat.media,
-                            position = ui.position,
-                            selected = ui.selected,
-                            onScrub = model::scrubTo,
-                            onSelect = {
-                                model.select(it)
-                                if (it != null) menu = Menu.Root
-                            },
-                            onMove = model::move,
-                            onTrim = model::trim,
-                            onAddMedia = ::addMedia,
-                            onTransition = { next ->
-                                model.select(next)
-                                panel = Panel.Transitions
-                            },
-                            onMuteTrack = model::setTrackSoundMuted,
-                            onCover = {
-                                model.select(null)
-                                panel = Panel.Cover
-                            },
-                            cover = coverImage,
-                        )
+                        if (listMode) {
+                            AccessibleTimeline(
+                                view = view,
+                                position = ui.position,
+                                selected = ui.selected,
+                                onScrub = model::scrubTo,
+                                onSelect = {
+                                    model.select(it)
+                                    if (it != null) menu = Menu.Root
+                                },
+                                onMove = { id, start, target ->
+                                    model.move(id, start, target)
+                                    model.select(id)
+                                },
+                                onTrim = { id, edge, delta ->
+                                    model.trim(id, edge, delta)
+                                    model.select(id)
+                                },
+                                onAddMedia = ::addMedia,
+                                onCover = {
+                                    model.select(null)
+                                    panel = Panel.Cover
+                                },
+                                onTrackVisible = model::setTrackVisible,
+                                onTrackMuted = model::setTrackMuted,
+                                onTransition = { id ->
+                                    model.select(id)
+                                    panel = Panel.Transitions
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Timeline(
+                                view = view,
+                                projectPath = path,
+                                media = application.concat.media,
+                                position = ui.position,
+                                selected = ui.selected,
+                                onScrub = model::scrubTo,
+                                onSelect = {
+                                    model.select(it)
+                                    if (it != null) menu = Menu.Root
+                                },
+                                onMove = model::move,
+                                onTrim = model::trim,
+                                onAddMedia = ::addMedia,
+                                onTransition = { next ->
+                                    model.select(next)
+                                    panel = Panel.Transitions
+                                },
+                                onMuteTrack = model::setTrackSoundMuted,
+                                onCover = {
+                                    model.select(null)
+                                    panel = Panel.Cover
+                                },
+                                cover = coverImage,
+                            )
+                        }
                     }
                     PanelSlot(visible = panel != null, modifier = Modifier.align(Alignment.BottomCenter)) {
                         Box(Modifier.fillMaxWidth().heightIn(max = room)) {
@@ -341,9 +388,9 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                 Panel.Volume -> selected?.let { VolumePanel(it, model::setVolume, model::toggleMute, close) }
                                 Panel.Opacity -> selected?.let { OpacityPanel(it, model::setOpacity, close) }
                                 Panel.Fade -> selected?.let { FadePanel(it, model::setFades, close) }
-                                Panel.Crop -> selected?.let { CropPanel(it, { patch -> model.setLook("Crop", patch) }, close) }
-                                Panel.Mask -> selected?.let { MaskPanel(it, { patch -> model.setLook("Mask", patch) }, close) }
-                                Panel.Animation -> selected?.let { AnimationPanel(it, { patch -> model.setLook("Animation", patch) }, close) }
+                                Panel.Crop -> selected?.let { CropPanel(it, { patch -> model.setLook("裁剪", patch) }, close) }
+                                Panel.Mask -> selected?.let { MaskPanel(it, { patch -> model.setLook("蒙版", patch) }, close) }
+                                Panel.Animation -> selected?.let { AnimationPanel(it, { patch -> model.setLook("动画", patch) }, close) }
                                 Panel.TextNew -> TextPanel(null, { c, s, col, wt -> model.saveText(null, c, s, col, wt) }, close)
                                 Panel.TextEdit -> selected?.let { clip ->
                                     TextPanel(
@@ -432,6 +479,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             Box(
                 Modifier.align(Alignment.TopCenter).padding(top = Dimens.topBar + previewHeight - 52.dp).padding(horizontal = Spacing.xl)
                     .clip(RoundedCornerShape(Radii.lg)).background(ConcatColors.raised).clickable { model.dismissMessage() }
+                    .semantics { liveRegion = LiveRegionMode.Polite }
                     .padding(horizontal = Spacing.lg, vertical = 10.dp),
             ) { Text(message, style = ConcatType.label, color = ConcatColors.fg, textAlign = TextAlign.Center) }
         }
@@ -441,6 +489,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
         CatalogueSheet(shelf, catalogue, model, catalogueAdjust, onDismiss = { catalogueShelf = null })
     }
     if (exporting) ExportSheet(model, onDismiss = { exporting = false })
+    if (jumping) JumpDialog(ui.position, view?.duration ?: 0.0, onDismiss = { jumping = false }, onJump = { model.scrubTo(it); jumping = false })
     if (renaming && view != null) {
         RenameDialog(view.name, onDismiss = { renaming = false }) {
             model.rename(it)
@@ -476,29 +525,45 @@ private fun TopBar(
     onClose: () -> Unit,
     onRename: () -> Unit,
     onExport: () -> Unit,
+    listMode: Boolean,
+    onToggleList: () -> Unit,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().height(Dimens.topBar).padding(horizontal = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconAction(ConcatIcons.Close, "Save and close", onClose)
-        Box(Modifier.weight(1f).fillMaxHeight().clickable(onClickLabel = "Rename", onClick = onRename), contentAlignment = Alignment.Center) {
-            Text(name, style = ConcatType.heading, color = ConcatColors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = Spacing.sm))
+        IconAction(ConcatIcons.Close, "保存并关闭", onClose)
+        IconAction(ConcatIcons.Undo, "撤销", onUndo, enabled = canUndo, size = 20.dp, box = 36.dp)
+        IconAction(ConcatIcons.Redo, "重做", onRedo, enabled = canRedo, size = 20.dp, box = 36.dp)
+        Box(Modifier.weight(1f).fillMaxHeight().clickable(onClickLabel = "重命名", onClick = onRename).semantics { contentDescription = name }, contentAlignment = Alignment.Center) {
+            Text(name, style = ConcatType.heading, color = ConcatColors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = Spacing.sm).clearAndSetSemantics {})
         }
         if (resolution.isNotEmpty()) {
             Box(
                 Modifier.height(28.dp).clip(RoundedCornerShape(Radii.sm)).border(1.dp, ConcatColors.lineStrong, RoundedCornerShape(Radii.sm))
-                    .clickable(onClickLabel = "Export settings", onClick = onExport).padding(horizontal = 8.dp),
+                    .clickable(onClickLabel = "导出设置", onClick = onExport).semantics { contentDescription = "$resolution，导出设置" }.padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(resolution, style = ConcatType.badge.copy(fontSize = 11.sp), color = ConcatColors.fg)
+                    Text(resolution, style = ConcatType.badge.copy(fontSize = 11.sp), color = ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
                     ConcatIcon(ConcatIcons.ChevronDown, tint = ConcatColors.fgMuted, size = 14.dp)
                 }
             }
         }
+        IconAction(
+            icon = if (listMode) ConcatIcons.Film else ConcatIcons.Rows,
+            label = if (listMode) "切到画面时间轴" else "切到列表时间轴",
+            onClick = onToggleList,
+            size = 20.dp,
+            box = 36.dp,
+            tint = if (listMode) ConcatColors.accent else ConcatColors.fg,
+        )
         Spacer(Modifier.width(Spacing.sm))
-        AccentButton("Export", onExport, enabled = canExport, height = 32.dp, modifier = Modifier.padding(end = Spacing.xs))
+        AccentButton("导出", onExport, enabled = canExport, height = 32.dp, modifier = Modifier.padding(end = Spacing.xs))
     }
 }
 
@@ -507,13 +572,11 @@ private fun Transport(
     position: Double,
     duration: Double,
     playing: Boolean,
-    canUndo: Boolean,
-    canRedo: Boolean,
     keyframe: Boolean?,
     fullscreen: Boolean,
     onPlay: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
+    onSeek: (Double) -> Unit,
+    onJump: () -> Unit,
     onKeyframe: () -> Unit,
     onFullscreen: () -> Unit,
 ) {
@@ -521,31 +584,100 @@ private fun Transport(
         Modifier.fillMaxWidth().height(Dimens.transport).padding(horizontal = Spacing.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            buildAnnotatedString {
-                withStyle(SpanStyle(color = ConcatColors.fg)) { append(shortTimecode(position)) }
-                withStyle(SpanStyle(color = ConcatColors.fgDim)) { append(" / " + shortTimecode(duration)) }
-            },
-            style = ConcatType.timecode,
-            modifier = Modifier.weight(1f),
-        )
-        IconAction(if (playing) ConcatIcons.Pause else ConcatIcons.Play, if (playing) "Pause" else "Play", onPlay, enabled = duration > 0, size = 24.dp, box = 44.dp)
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-            if (keyframe != null) {
-                IconAction(
-                    if (keyframe) ConcatIcons.KeyframeFilled else ConcatIcons.Keyframe,
-                    "Keyframe",
-                    onKeyframe,
-                    tint = if (keyframe) ConcatColors.accent else ConcatColors.fg,
-                    size = 18.dp,
-                    box = 36.dp,
-                )
-            }
-            IconAction(ConcatIcons.Undo, "Undo", onUndo, enabled = canUndo, size = 20.dp, box = 36.dp)
-            IconAction(ConcatIcons.Redo, "Redo", onRedo, enabled = canRedo, size = 20.dp, box = 36.dp)
-            IconAction(ConcatIcons.Maximize, if (fullscreen) "Leave full screen" else "Full screen", onFullscreen, size = 18.dp, box = 36.dp,
-                tint = if (fullscreen) ConcatColors.accent else ConcatColors.fg)
+        Box(
+            Modifier.clip(RoundedCornerShape(Radii.sm))
+                .clickable(enabled = duration > 0, onClickLabel = "跳转时间", onClick = onJump)
+                .semantics { contentDescription = "${shortTimecode(position)} / ${shortTimecode(duration)}，跳转时间" }
+                .padding(horizontal = Spacing.xs, vertical = 6.dp),
+        ) {
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = ConcatColors.fg)) { append(shortTimecode(position)) }
+                    withStyle(SpanStyle(color = ConcatColors.fgDim)) { append(" / " + shortTimecode(duration)) }
+                },
+                style = ConcatType.timecode,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
         }
+        Spacer(Modifier.width(Spacing.sm))
+        SeekButton("开头", duration > 0 && position > 0.01) { onSeek(0.0) }
+        SeekButton("−1 秒", duration > 0 && position > 0.01) { onSeek((position - 1.0).coerceAtLeast(0.0)) }
+        IconAction(if (playing) ConcatIcons.Pause else ConcatIcons.Play, if (playing) "暂停" else "播放", onPlay, enabled = duration > 0, size = 24.dp, box = 44.dp)
+        SeekButton("+1 秒", duration > 0 && position < duration - 0.01) { onSeek((position + 1.0).coerceAtMost(duration)) }
+        SeekButton("结尾", duration > 0 && position < duration - 0.01) { onSeek(duration) }
+        Spacer(Modifier.weight(1f))
+        if (keyframe != null) {
+            IconAction(
+                if (keyframe) ConcatIcons.KeyframeFilled else ConcatIcons.Keyframe,
+                "关键帧",
+                onKeyframe,
+                tint = if (keyframe) ConcatColors.accent else ConcatColors.fg,
+                size = 18.dp,
+                box = 36.dp,
+            )
+        }
+        IconAction(ConcatIcons.Maximize, if (fullscreen) "退出全屏" else "全屏", onFullscreen, size = 18.dp, box = 36.dp,
+            tint = if (fullscreen) ConcatColors.accent else ConcatColors.fg)
+    }
+}
+
+/** One of the transport's seek buttons: a short label, 44dp tall. */
+@Composable
+private fun SeekButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.height(44.dp).clip(RoundedCornerShape(Radii.sm))
+            .clickable(enabled = enabled, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label }
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = ConcatType.caption,
+            color = if (enabled) ConcatColors.fg else ConcatColors.fgDim,
+            maxLines = 1,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+    }
+}
+
+/** Where to jump: "1:23", "01:23.5" or "83". */
+@Composable
+private fun JumpDialog(current: Double, duration: Double, onDismiss: () -> Unit, onJump: (Double) -> Unit) {
+    var text by remember { mutableStateOf(shortTimecode(current)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ConcatColors.launchRaised,
+        title = { Text("跳转时间", style = ConcatType.title) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                label = { Text("分:秒 或 秒数") },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                parseJump(text)?.let { onJump(it.coerceIn(0.0, duration)) }
+                onDismiss()
+            }) { Text("跳转") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+private fun parseJump(text: String): Double? {
+    val parts = text.trim().split(':')
+    return try {
+        when (parts.size) {
+            1 -> parts[0].toDoubleOrNull()
+            2 -> parts[0].toDouble() * 60 + parts[1].toDouble()
+            3 -> parts[0].toDouble() * 3600 + parts[1].toDouble() * 60 + parts[2].toDouble()
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
     }
 }
 
@@ -565,9 +697,9 @@ private fun Toolbar(tools: List<Tool>, key: String) {
                     if (i == 0 && tool.label.isEmpty()) {
                         // The way back: a narrow chevron and a rule after it.
                         Box(
-                            Modifier.width(44.dp).fillMaxHeight().clip(RoundedCornerShape(Radii.md)).clickable(onClickLabel = "Back", onClick = tool.onClick),
+                            Modifier.width(44.dp).fillMaxHeight().clip(RoundedCornerShape(Radii.md)).clickable(onClickLabel = "返回", onClick = tool.onClick).semantics { contentDescription = "返回" },
                             contentAlignment = Alignment.Center,
-                        ) { ConcatIcon(tool.icon, size = 22.dp, label = "Back") }
+                        ) { ConcatIcon(tool.icon, size = 22.dp) }
                         Box(Modifier.width(1.dp).height(32.dp).background(ConcatColors.lineStrong))
                         Spacer(Modifier.width(Spacing.xs))
                     } else {
@@ -604,41 +736,41 @@ private fun toolsFor(selected: Clip?, menu: Menu, mainTrackId: String?, panel: P
     if (selected == null) {
         return when (menu) {
             Menu.Root -> listOf(
-                Tool(ConcatIcons.Razor, "Edit", onClick = a.selectMain),
-                Tool(ConcatIcons.Music, "Audio") { a.setMenu(Menu.Audio) },
-                Tool(ConcatIcons.TextMark, "Text") { a.setMenu(Menu.Text) },
-                Tool(ConcatIcons.Sticker, "Stickers", active = panel == Panel.Stickers, onClick = open(Panel.Stickers)),
-                Tool(ConcatIcons.Image, "Overlay", onClick = a.addOverlay),
-                Tool(ConcatIcons.Sparkle, "Effects", active = panel == Panel.Effects) {
+                Tool(ConcatIcons.Razor, "编辑", onClick = a.selectMain),
+                Tool(ConcatIcons.Music, "音频") { a.setMenu(Menu.Audio) },
+                Tool(ConcatIcons.TextMark, "文字") { a.setMenu(Menu.Text) },
+                Tool(ConcatIcons.Sticker, "贴纸", active = panel == Panel.Stickers, onClick = open(Panel.Stickers)),
+                Tool(ConcatIcons.Image, "叠加", onClick = a.addOverlay),
+                Tool(ConcatIcons.Sparkle, "特效", active = panel == Panel.Effects) {
                     a.selectMain()
                     a.openPanel(Panel.Effects)
                 },
-                Tool(ConcatIcons.Filter, "Filters", active = panel == Panel.Filters) {
+                Tool(ConcatIcons.Filter, "滤镜", active = panel == Panel.Filters) {
                     a.selectMain()
                     a.openPanel(Panel.Filters)
                 },
-                Tool(ConcatIcons.Rows, "Captions", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
-                Tool(ConcatIcons.Transition, "Transitions", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)),
-                Tool(ConcatIcons.Fit, "Aspect", active = panel == Panel.Aspect, onClick = open(Panel.Aspect)),
-                Tool(ConcatIcons.Slot, "Background", active = panel == Panel.Background, onClick = open(Panel.Background)),
-                Tool(ConcatIcons.Sliders, "Adjust") {
+                Tool(ConcatIcons.Rows, "字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
+                Tool(ConcatIcons.Transition, "转场", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)),
+                Tool(ConcatIcons.Fit, "画幅", active = panel == Panel.Aspect, onClick = open(Panel.Aspect)),
+                Tool(ConcatIcons.Slot, "背景", active = panel == Panel.Background, onClick = open(Panel.Background)),
+                Tool(ConcatIcons.Sliders, "调整") {
                     a.selectMain()
                     a.catalogue(Shelf.Effects, true)
                 },
-                Tool(ConcatIcons.Import, "Media", onClick = a.addMedia),
+                Tool(ConcatIcons.Import, "媒体", onClick = a.addMedia),
             )
             Menu.Audio -> listOf(
                 Tool(ConcatIcons.ChevronLeft, "") { a.setMenu(Menu.Root) },
-                Tool(ConcatIcons.Import, "Sounds", onClick = a.addAudio),
-                Tool(ConcatIcons.Mic, "Voiceover", active = panel == Panel.Voiceover, onClick = open(Panel.Voiceover)),
-                Tool(ConcatIcons.Waveform, "Text to speech", active = panel == Panel.Speech, onClick = open(Panel.Speech)),
-                Tool(ConcatIcons.Rows, "Captions", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
+                Tool(ConcatIcons.Import, "音效", onClick = a.addAudio),
+                Tool(ConcatIcons.Mic, "配音", active = panel == Panel.Voiceover, onClick = open(Panel.Voiceover)),
+                Tool(ConcatIcons.Waveform, "文字转语音", active = panel == Panel.Speech, onClick = open(Panel.Speech)),
+                Tool(ConcatIcons.Rows, "字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
             )
             Menu.Text -> listOf(
                 Tool(ConcatIcons.ChevronLeft, "") { a.setMenu(Menu.Root) },
-                Tool(ConcatIcons.Plus, "Add text", active = panel == Panel.TextNew, onClick = open(Panel.TextNew)),
-                Tool(ConcatIcons.Rows, "Auto captions", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
-                Tool(ConcatIcons.Waveform, "Text to speech", active = panel == Panel.Speech, onClick = open(Panel.Speech)),
+                Tool(ConcatIcons.Plus, "添加文字", active = panel == Panel.TextNew, onClick = open(Panel.TextNew)),
+                Tool(ConcatIcons.Rows, "自动字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
+                Tool(ConcatIcons.Waveform, "文字转语音", active = panel == Panel.Speech, onClick = open(Panel.Speech)),
             )
         }
     }
@@ -646,10 +778,10 @@ private fun toolsFor(selected: Clip?, menu: Menu, mainTrackId: String?, panel: P
     if (selected.kind == ClipKind.Transition) {
         return listOf(
             back,
-            Tool(ConcatIcons.Transition, "Change", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)),
-            Tool(ConcatIcons.Sliders, "Adjust") { a.catalogue(Shelf.Transitions, true) },
-            Tool(ConcatIcons.Copy, "Duplicate", onClick = m::duplicate),
-            Tool(ConcatIcons.Trash, "Delete", onClick = m::delete),
+            Tool(ConcatIcons.Transition, "更换", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)),
+            Tool(ConcatIcons.Sliders, "调整") { a.catalogue(Shelf.Transitions, true) },
+            Tool(ConcatIcons.Copy, "复制", onClick = m::duplicate),
+            Tool(ConcatIcons.Trash, "删除", onClick = m::delete),
         )
     }
     val picture = selected.kind == ClipKind.Video || selected.kind == ClipKind.Image
@@ -657,35 +789,35 @@ private fun toolsFor(selected: Clip?, menu: Menu, mainTrackId: String?, panel: P
     val moved = selected.scale != 1.0 || selected.offsetX != 0.0 || selected.offsetY != 0.0 || selected.rotation != 0.0
     return buildList {
         add(back)
-        if (selected.kind == ClipKind.Text) add(Tool(ConcatIcons.TextMark, "Edit", active = panel == Panel.TextEdit, onClick = open(Panel.TextEdit)))
-        add(Tool(ConcatIcons.Split, "Split", onClick = a.split))
-        if (selected.kind != ClipKind.Text) add(Tool(ConcatIcons.SpeedConstant, "Speed", active = panel == Panel.Speed, onClick = open(Panel.Speed)))
-        if (sound) add(Tool(ConcatIcons.Volume, "Volume", active = panel == Panel.Volume, onClick = open(Panel.Volume)))
-        if (sound) add(Tool(ConcatIcons.Curves, "Fade", active = panel == Panel.Fade, onClick = open(Panel.Fade)))
-        add(Tool(ConcatIcons.Trash, "Delete", onClick = m::delete))
-        add(Tool(ConcatIcons.Copy, "Duplicate", onClick = m::duplicate))
-        add(Tool(ConcatIcons.Sparkle, "Effects", active = panel == Panel.Effects, onClick = open(Panel.Effects)))
-        if (selected.kind != ClipKind.Audio) add(Tool(ConcatIcons.Filter, "Filters", active = panel == Panel.Filters, onClick = open(Panel.Filters)))
-        add(Tool(ConcatIcons.Sliders, "Adjust") { a.catalogue(Shelf.Effects, true) })
-        if (selected.kind != ClipKind.Audio) add(Tool(ConcatIcons.Eye, "Opacity", active = panel == Panel.Opacity, onClick = open(Panel.Opacity)))
-        if (picture) add(Tool(ConcatIcons.FlipH, "Flip", active = selected.flipH, onClick = m::flip))
-        if (selected.placeable) add(Tool(ConcatIcons.Wand, "Animation", active = panel == Panel.Animation, onClick = open(Panel.Animation)))
-        if (picture) add(Tool(ConcatIcons.Frame, "Crop", active = panel == Panel.Crop, onClick = open(Panel.Crop)))
-        if (picture) add(Tool(ConcatIcons.MaskCircle, "Mask", active = panel == Panel.Mask, onClick = open(Panel.Mask)))
-        if (picture) add(Tool(ConcatIcons.Pause, "Freeze", onClick = m::freeze))
+        if (selected.kind == ClipKind.Text) add(Tool(ConcatIcons.TextMark, "编辑", active = panel == Panel.TextEdit, onClick = open(Panel.TextEdit)))
+        add(Tool(ConcatIcons.Split, "分割", onClick = a.split))
+        if (selected.kind != ClipKind.Text) add(Tool(ConcatIcons.SpeedConstant, "速度", active = panel == Panel.Speed, onClick = open(Panel.Speed)))
+        if (sound) add(Tool(ConcatIcons.Volume, "音量", active = panel == Panel.Volume, onClick = open(Panel.Volume)))
+        if (sound) add(Tool(ConcatIcons.Curves, "淡入淡出", active = panel == Panel.Fade, onClick = open(Panel.Fade)))
+        add(Tool(ConcatIcons.Trash, "删除", onClick = m::delete))
+        add(Tool(ConcatIcons.Copy, "复制", onClick = m::duplicate))
+        add(Tool(ConcatIcons.Sparkle, "特效", active = panel == Panel.Effects, onClick = open(Panel.Effects)))
+        if (selected.kind != ClipKind.Audio) add(Tool(ConcatIcons.Filter, "滤镜", active = panel == Panel.Filters, onClick = open(Panel.Filters)))
+        add(Tool(ConcatIcons.Sliders, "调整") { a.catalogue(Shelf.Effects, true) })
+        if (selected.kind != ClipKind.Audio) add(Tool(ConcatIcons.Eye, "不透明度", active = panel == Panel.Opacity, onClick = open(Panel.Opacity)))
+        if (picture) add(Tool(ConcatIcons.FlipH, "翻转", active = selected.flipH, onClick = m::flip))
+        if (selected.placeable) add(Tool(ConcatIcons.Wand, "动画", active = panel == Panel.Animation, onClick = open(Panel.Animation)))
+        if (picture) add(Tool(ConcatIcons.Frame, "裁剪", active = panel == Panel.Crop, onClick = open(Panel.Crop)))
+        if (picture) add(Tool(ConcatIcons.MaskCircle, "蒙版", active = panel == Panel.Mask, onClick = open(Panel.Mask)))
+        if (picture) add(Tool(ConcatIcons.Pause, "定格", onClick = m::freeze))
         if (selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio) {
             val running = a.reversing
             when {
                 running?.first == selected.id ->
-                    add(Tool(ConcatIcons.Reverse, "Reversing ${(running.second * 100).toInt()}%", active = true, onClick = m::cancelReverse))
-                else -> add(Tool(ConcatIcons.Reverse, "Reverse", enabled = running == null, onClick = m::reverse))
+                    add(Tool(ConcatIcons.Reverse, "正在倒放 ${(running.second * 100).toInt()}%", active = true, onClick = m::cancelReverse))
+                else -> add(Tool(ConcatIcons.Reverse, "倒放", enabled = running == null, onClick = m::reverse))
             }
         }
-        if (picture || selected.kind == ClipKind.Audio) add(Tool(ConcatIcons.Import, "Replace") { a.replace(selected.kind == ClipKind.Audio) })
-        if (selected.kind == ClipKind.Video) add(Tool(if (selected.muted) ConcatIcons.VolumeOff else ConcatIcons.Volume, if (selected.muted) "Unmute" else "Mute", onClick = m::toggleMute))
-        if (selected.placeable) add(Tool(ConcatIcons.Reset, "Reset", enabled = moved, onClick = m::resetTransform))
-        if (selected.kind.hasSound) add(Tool(ConcatIcons.Rows, "Captions", active = panel == Panel.Captions, onClick = open(Panel.Captions)))
-        if (picture && selected.trackId == mainTrackId) add(Tool(ConcatIcons.Transition, "Transition", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)))
+        if (picture || selected.kind == ClipKind.Audio) add(Tool(ConcatIcons.Import, "替换") { a.replace(selected.kind == ClipKind.Audio) })
+        if (selected.kind == ClipKind.Video) add(Tool(if (selected.muted) ConcatIcons.VolumeOff else ConcatIcons.Volume, if (selected.muted) "取消静音" else "静音", onClick = m::toggleMute))
+        if (selected.placeable) add(Tool(ConcatIcons.Reset, "重置", enabled = moved, onClick = m::resetTransform))
+        if (selected.kind.hasSound) add(Tool(ConcatIcons.Rows, "字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)))
+        if (picture && selected.trackId == mainTrackId) add(Tool(ConcatIcons.Transition, "转场", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)))
     }
 }
 
@@ -714,9 +846,9 @@ private fun InlineTextEditor(clip: Clip, frameWidth: Dp, frameHeight: Dp, onDone
         )
         Box(
             Modifier.align(Alignment.TopEnd).padding(Spacing.sm).size(34.dp).clip(CircleShape).background(ConcatColors.accent)
-                .clickable(onClickLabel = "Done") { onDone(content) },
+                .clickable(onClickLabel = "完成") { onDone(content) },
             contentAlignment = Alignment.Center,
-        ) { ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 20.dp, label = "Done") }
+        ) { ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 20.dp, label = "完成") }
     }
 }
 
@@ -726,10 +858,10 @@ private fun RenameDialog(current: String, onDismiss: () -> Unit, onRename: (Stri
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ConcatColors.launchRaised,
-        title = { Text("Rename project", style = ConcatType.title) },
+        title = { Text("重命名项目", style = ConcatType.title) },
         text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
-        confirmButton = { TextButton(onClick = { onRename(name) }, enabled = name.isNotBlank()) { Text("Rename") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { onRename(name) }, enabled = name.isNotBlank()) { Text("重命名") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -740,7 +872,7 @@ private fun RenameDialog(current: String, onDismiss: () -> Unit, onRename: (Stri
 @Composable
 private fun SlowerPreviewNote(modifier: Modifier) {
     Text(
-        "Preview runs in a slower mode on this phone. Exports are not affected.",
+        "此手机上的预览运行较慢，不影响导出。",
         modifier = modifier
             .padding(6.dp)
             .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))

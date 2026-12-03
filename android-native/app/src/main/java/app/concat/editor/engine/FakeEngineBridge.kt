@@ -268,15 +268,15 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                 .put("englishOnly", englishOnly).put("sizeBytes", size).put("downloaded", id in have)
         return JSONObject()
             .put("transcribers", JSONArray()
-                .put(model("tiny.en", "Tiny (English)", "Fastest; misses more words.", "", true, 75_000_000))
-                .put(model("base", "Base", "Any language; a good balance.", "", false, 142_000_000))
-                .put(model("small", "Small", "Hears best; slowest on a phone.", "", false, 466_000_000)))
+                .put(model("tiny.en", "Tiny（英文）", "最快，但会漏词。", "", true, 75_000_000))
+                .put(model("base", "基础版", "支持任意语言，均衡之选。", "", false, 142_000_000))
+                .put(model("small", "小型", "识别最准，手机上最慢。", "", false, 466_000_000)))
             .put("speech", JSONArray()
-                .put(model("system", "Phone voice", "The voice the phone has; nothing to download.", "system", false, 0)
+                .put(model("system", "手机语音", "手机自带的语音，无需下载。", "system", false, 0)
                     .put("downloaded", true))
-                .put(model("chatterbox", "Chatterbox", "Natural voices; a large download.", "chatterbox", false, 520_000_000)))
+                .put(model("chatterbox", "Chatterbox", "自然音色，体积较大。", "chatterbox", false, 520_000_000)))
             .put("voices", JSONArray()
-                .put(JSONObject().put("id", 0).put("name", "Default").put("family", "system"))
+                .put(JSONObject().put("id", 0).put("name", "默认").put("family", "system"))
                 .put(JSONObject().put("id", 1).put("name", "Ava").put("family", "chatterbox"))
                 .put(JSONObject().put("id", 2).put("name", "Noah").put("family", "chatterbox"))
                 .put(JSONObject().put("id", 3).put("name", "Mia").put("family", "chatterbox")))
@@ -768,7 +768,16 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                     if (ripple) shift(clip.getString("trackId"), end, -cut, except = clip.getString("id"))
                     else clip.put("start", clip.getDouble("start") + cut)
                 } else {
-                    clip.put("duration", max(MIN, clip.getDouble("duration") + delta))
+                    // The tail never grows past the source's end, as the real engine clamps.
+                    val mediaDur = media.objectsList().firstOrNull { it.optString("id") == clip.optString("mediaId") }
+                        ?.optDouble("duration")?.takeIf { !it.isNaN() }
+                    var change = delta
+                    if (mediaDur != null) {
+                        val speed = clip.getDouble("speed").takeIf { it > 0 } ?: 1.0
+                        val room = (mediaDur - (clip.getDouble("sourceStart") + clip.getDouble("duration") * speed)) / speed
+                        change = min(change, room)
+                    }
+                    clip.put("duration", max(MIN, clip.getDouble("duration") + change))
                     if (ripple) shift(clip.getString("trackId"), end, clip.end() - end, except = clip.getString("id"))
                 }
                 null
@@ -1002,24 +1011,24 @@ private object FakeCatalogue {
 
     private val all: List<JSONObject> by lazy {
         listOf(
-            pkg("concat.blur", "Blur", "effect", "Blur", "Softens the picture.", param("radius", "Radius", 0.0, 50.0, 8.0, 1.0, "px")),
-            pkg("concat.zoom-blur", "Zoom blur", "effect", "Blur", "Streaks out from the centre.", param("amount", "Amount", 0.0, 1.0, 0.4)),
-            pkg("concat.glow", "Glow", "effect", "Light", "A bloom around bright parts.", param("strength", "Strength", 0.0, 2.0, 0.8), param("threshold", "Threshold", 0.0, 1.0, 0.6)),
-            pkg("concat.vignette", "Vignette", "effect", "Light", "Darkens the corners.", param("amount", "Amount", 0.0, 1.0, 0.5), param("softness", "Softness", 0.0, 1.0, 0.5)),
-            pkg("concat.shake", "Shake", "effect", "Motion", "A hand-held wobble.", param("strength", "Strength", 0.0, 1.0, 0.3), param("speed", "Speed", 0.1, 10.0, 2.0, 0.1, "Hz")),
-            pkg("concat.pixelate", "Pixelate", "effect", "Stylize", "Big square pixels.", param("size", "Size", 1.0, 100.0, 12.0, 1.0, "px", "int")),
-            pkg("concat.warm", "Warm", "filter", "Colour", "A golden cast.", param("intensity", "Intensity", 0.0, 1.0, 0.7)),
-            pkg("concat.cool", "Cool", "filter", "Colour", "A blue cast.", param("intensity", "Intensity", 0.0, 1.0, 0.7)),
-            pkg("concat.mono", "Mono", "filter", "Black and white", "No colour.", param("intensity", "Intensity", 0.0, 1.0, 1.0)),
-            pkg("concat.noir", "Noir", "filter", "Black and white", "Hard contrast, no colour.", param("intensity", "Intensity", 0.0, 1.0, 1.0)),
-            pkg("concat.vintage", "Vintage", "filter", "Film", "Faded, warm film.", param("intensity", "Intensity", 0.0, 1.0, 0.8)),
-            pkg("concat.echo", "Echo", "audio", "Space", "Repeats the sound.", param("delay", "Delay", 0.05, 1.0, 0.3, 0.01, "s"), param("feedback", "Feedback", 0.0, 0.9, 0.4)),
-            pkg("concat.reverb", "Reverb", "audio", "Space", "A room around the sound.", param("mix", "Mix", 0.0, 1.0, 0.3)),
-            pkg("concat.cross-fade", "Cross fade", "transition", "Basic", "One picture dissolves into the next."),
-            pkg("concat.dip-black", "Dip to black", "transition", "Basic", "Down to black and back up."),
-            pkg("concat.push", "Push", "transition", "Slide", "The next shot pushes this one out.", param("angle", "Direction", 0.0, 360.0, 0.0, 90.0, "°")),
-            pkg("concat.wipe", "Wipe", "transition", "Slide", "A line sweeps across.", param("softness", "Softness", 0.0, 1.0, 0.1)),
-            pkg("concat.zoom", "Zoom", "transition", "Zoom", "Punches into the next shot.", param("amount", "Amount", 0.0, 1.0, 0.5)),
+            pkg("concat.blur", "模糊", "effect", "模糊", "让画面变柔和。", param("radius", "半径", 0.0, 50.0, 8.0, 1.0, "px")),
+            pkg("concat.zoom-blur", "缩放模糊", "effect", "模糊", "从中心向外拉出模糊。", param("amount", "强度", 0.0, 1.0, 0.4)),
+            pkg("concat.glow", "辉光", "effect", "光线", "亮部周围泛起光晕。", param("strength", "强度", 0.0, 2.0, 0.8), param("threshold", "阈值", 0.0, 1.0, 0.6)),
+            pkg("concat.vignette", "暗角", "effect", "光线", "压暗四角。", param("amount", "强度", 0.0, 1.0, 0.5), param("softness", "柔和度", 0.0, 1.0, 0.5)),
+            pkg("concat.shake", "抖动", "effect", "运动", "手持晃动感。", param("strength", "强度", 0.0, 1.0, 0.3), param("speed", "速度", 0.1, 10.0, 2.0, 0.1, "Hz")),
+            pkg("concat.pixelate", "像素化", "effect", "风格化", "大块方形像素。", param("size", "尺寸", 1.0, 100.0, 12.0, 1.0, "px", "int")),
+            pkg("concat.warm", "暖色", "filter", "色彩", "镀一层金黄色。", param("intensity", "强度", 0.0, 1.0, 0.7)),
+            pkg("concat.cool", "冷色", "filter", "色彩", "镀一层冷蓝色。", param("intensity", "强度", 0.0, 1.0, 0.7)),
+            pkg("concat.mono", "黑白", "filter", "黑白", "去掉所有颜色。", param("intensity", "强度", 0.0, 1.0, 1.0)),
+            pkg("concat.noir", "黑色电影", "filter", "黑白", "高对比，无色彩。", param("intensity", "强度", 0.0, 1.0, 1.0)),
+            pkg("concat.vintage", "复古", "filter", "胶片", "褪色的暖调胶片。", param("intensity", "强度", 0.0, 1.0, 0.8)),
+            pkg("concat.echo", "回声", "audio", "空间", "重复声音。", param("delay", "延迟", 0.05, 1.0, 0.3, 0.01, "s"), param("feedback", "反馈", 0.0, 0.9, 0.4)),
+            pkg("concat.reverb", "混响", "audio", "空间", "给声音加上空间感。", param("mix", "混合", 0.0, 1.0, 0.3)),
+            pkg("concat.cross-fade", "交叉淡化", "transition", "基础", "上一画面溶解到下一画面。"),
+            pkg("concat.dip-black", "淡入淡出黑场", "transition", "基础", "先变黑再亮起。"),
+            pkg("concat.push", "推移", "transition", "滑动", "下一画面把当前画面推出去。", param("angle", "方向", 0.0, 360.0, 0.0, 90.0, "°")),
+            pkg("concat.wipe", "擦除", "transition", "滑动", "一条线扫过画面。", param("softness", "柔和度", 0.0, 1.0, 0.1)),
+            pkg("concat.zoom", "缩放推近", "transition", "缩放", "猛地推近到下一画面。", param("amount", "强度", 0.0, 1.0, 0.5)),
         )
     }
 
@@ -1208,7 +1217,7 @@ internal object FakeFrame {
             text.textSize = frame.height() * 0.022f
             text.color = Color.argb(120, 255, 255, 255)
             text.typeface = android.graphics.Typeface.DEFAULT
-            canvas.drawText("in-memory engine  %.2f s".format(at), frame.centerX(), frame.top + text.textSize * 2, text)
+            canvas.drawText("内存引擎  %.2f 秒".format(at), frame.centerX(), frame.top + text.textSize * 2, text)
         }
     }
 }

@@ -21,6 +21,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
@@ -41,21 +44,21 @@ import app.concat.editor.ui.theme.Spacing
 private class CardLook(val label: String, val path: String)
 
 private val LOOKS = mapOf(
-    "square" to CardLook("Square", "M4 4h16v16H4z"),
-    "rounded" to CardLook("Rounded square", "M4 9a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"),
-    "circle" to CardLook("Circle", "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"),
-    "ring" to CardLook("Ring", "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0 M7 12a5 5 0 1 0 10 0a5 5 0 1 0 -10 0"),
-    "triangle" to CardLook("Triangle", "M12 4l9 16H3z"),
-    "pentagon" to CardLook("Pentagon", "M12 2.5l9.5 6.9-3.6 11.1H6.1L2.5 9.4z"),
-    "polygon" to CardLook("Hexagon", "M12 2l8.66 5v10L12 22l-8.66-5V7z"),
-    "star" to CardLook("Star", "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"),
-    "heart" to CardLook("Heart", "M12 20s-8-4.5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6.5-8 11-8 11z"),
-    "pill" to CardLook("Pill", "M8 8h8a4 4 0 0 1 0 8H8a4 4 0 0 1 0-8z"),
-    "parallelogram" to CardLook("Parallelogram", "M8 5h13l-5 14H3z"),
-    "trapezoid" to CardLook("Trapezoid", "M8 5h8l5 14H3z"),
-    "line" to CardLook("Line", "M3 12h18"),
-    "arrow" to CardLook("Arrow", "M3 12h18 M15 6l6 6-6 6"),
-    "double-arrow" to CardLook("Double arrow", "M3 12h18 M9 6l-6 6 6 6 M15 6l6 6-6 6"),
+    "square" to CardLook("正方形", "M4 4h16v16H4z"),
+    "rounded" to CardLook("圆角方形", "M4 9a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"),
+    "circle" to CardLook("圆形", "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"),
+    "ring" to CardLook("圆环", "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0 M7 12a5 5 0 1 0 10 0a5 5 0 1 0 -10 0"),
+    "triangle" to CardLook("三角形", "M12 4l9 16H3z"),
+    "pentagon" to CardLook("五边形", "M12 2.5l9.5 6.9-3.6 11.1H6.1L2.5 9.4z"),
+    "polygon" to CardLook("六边形", "M12 2l8.66 5v10L12 22l-8.66-5V7z"),
+    "star" to CardLook("星形", "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"),
+    "heart" to CardLook("心形", "M12 20s-8-4.5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6.5-8 11-8 11z"),
+    "pill" to CardLook("胶囊", "M8 8h8a4 4 0 0 1 0 8H8a4 4 0 0 1 0-8z"),
+    "parallelogram" to CardLook("平行四边形", "M8 5h13l-5 14H3z"),
+    "trapezoid" to CardLook("梯形", "M8 5h8l5 14H3z"),
+    "line" to CardLook("线条", "M3 12h18"),
+    "arrow" to CardLook("箭头", "M3 12h18 M15 6l6 6-6 6"),
+    "double-arrow" to CardLook("双向箭头", "M3 12h18 M9 6l-6 6 6 6 M15 6l6 6-6 6"),
 )
 
 /** What the lane calls a card: its name here, or its id for one this build has no name for. */
@@ -68,9 +71,9 @@ fun stickerName(card: ShapeCard): String = LOOKS[card.id]?.label ?: card.id
  */
 @Composable
 fun StickersPanel(cards: List<ShapeCard>, onPick: (ShapeCard) -> Unit, onClose: () -> Unit) {
-    ToolPanel("Stickers", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("贴纸", onClose = onClose, onConfirm = onClose) {
         if (cards.isEmpty()) {
-            PanelLabel("The stickers are on their way.")
+            PanelLabel("贴纸即将推出。")
             return@ToolPanel
         }
         LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -85,7 +88,8 @@ private fun StickerCard(card: ShapeCard, onClick: () -> Unit) {
     val path = remember(card.id) { look?.let { PathParser().parsePathString(it.path).toPath() } }
     val tint = ConcatColors.fg
     Column(
-        Modifier.width(64.dp).clip(RoundedCornerShape(Radii.md)).clickable(onClickLabel = "Add ${stickerName(card)}", onClick = onClick)
+        Modifier.width(64.dp).clip(RoundedCornerShape(Radii.md)).clickable(onClickLabel = "添加${stickerName(card)}", onClick = onClick)
+            .semantics { contentDescription = stickerName(card) }
             .padding(Spacing.xs),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -108,7 +112,7 @@ private fun StickerCard(card: ShapeCard, onClick: () -> Unit) {
             color = ConcatColors.fg,
             maxLines = 1,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 4.dp),
+            modifier = Modifier.padding(top = 4.dp).clearAndSetSemantics {},
         )
     }
 }

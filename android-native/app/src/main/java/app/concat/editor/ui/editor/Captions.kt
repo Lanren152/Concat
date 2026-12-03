@@ -55,9 +55,9 @@ import org.json.JSONObject
 
 /** The languages offered; null is "find it by ear". */
 val CAPTION_LANGUAGES: List<Pair<String?, String>> = listOf(
-    null to "Auto", "en" to "English", "es" to "Spanish", "fr" to "French", "de" to "German",
-    "pt" to "Portuguese", "it" to "Italian", "nl" to "Dutch", "ar" to "Arabic", "hi" to "Hindi",
-    "ur" to "Urdu", "tr" to "Turkish", "ru" to "Russian", "ja" to "Japanese", "ko" to "Korean", "zh" to "Chinese",
+    null to "自动", "en" to "英语", "es" to "西班牙语", "fr" to "法语", "de" to "德语",
+    "pt" to "葡萄牙语", "it" to "意大利语", "nl" to "荷兰语", "ar" to "阿拉伯语", "hi" to "印地语",
+    "ur" to "乌尔都语", "tr" to "土耳其语", "ru" to "俄语", "ja" to "日语", "ko" to "韩语", "zh" to "中文",
 )
 
 enum class CaptionsStep { Setup, Hearing, Review }
@@ -101,7 +101,7 @@ class CaptionsViewModel(application: Application, private val path: String) : An
                     it.copy(
                         step = if (segments.isEmpty()) CaptionsStep.Setup else CaptionsStep.Review,
                         segments = segments,
-                        error = if (segments.isEmpty()) "Nothing was said in that clip." else null,
+                        error = if (segments.isEmpty()) "那个片段里没有说话。" else null,
                     )
                 }
             }
@@ -132,7 +132,7 @@ class CaptionsViewModel(application: Application, private val path: String) : An
                 throw error
             } catch (error: Exception) {
                 tracker.stop()
-                _ui.update { it.copy(step = CaptionsStep.Setup, error = error.message ?: "Captions did not start.") }
+                _ui.update { it.copy(step = CaptionsStep.Setup, error = error.message ?: "字幕没有启动。") }
             }
         }
     }
@@ -193,7 +193,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
         }
     }
 
-    ToolPanel("Auto captions", onClose = onDismiss, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+    ToolPanel("自动字幕", onClose = onDismiss, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -205,40 +205,40 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (sound.isEmpty()) {
-                        SectionLabel("Add a video or a sound with speech in it first.")
+                        SectionLabel("先添加一段带人声的视频或音频。")
                     } else {
-                        SectionLabel("Clip")
+                        SectionLabel("片段")
                         ChoiceChips(sound.map { it.id }, ui.clipId ?: "", { id ->
                             val clip = sound.first { it.id == id }
-                            "${clip.name.ifBlank { clip.kind.name }.take(18)} at ${timecode(clip.start, view?.fps ?: 30.0)}"
+                            "${clip.name.ifBlank { clip.kind.name }.take(18)} · ${timecode(clip.start, view?.fps ?: 30.0)}"
                         }, captions::chooseClip)
                     }
-                    SectionLabel("Speech model")
+                    SectionLabel("语音模型")
                     ModelPicker(models.info.transcribers, ui.model, models.downloads, { captions.chooseModel(it.id) }, store::download)
                     val englishOnly = models.info.transcribers.firstOrNull { it.id == ui.model }?.englishOnly == true
                     if (!englishOnly) {
-                        SectionLabel("Language")
+                        SectionLabel("语言")
                         ChoiceChips(CAPTION_LANGUAGES, CAPTION_LANGUAGES.first { it.first == ui.language }, { it.second }) {
                             captions.chooseLanguage(it.first)
                         }
                     }
-                    SectionLabel("Placement")
-                    ChoiceChips(listOf("top", "middle", "bottom"), ui.placement, { it.replaceFirstChar(Char::uppercase) }, captions::choosePlacement)
-                    SectionLabel("Size")
-                    ChoiceChips(listOf("small", "medium", "large"), ui.size, { it.replaceFirstChar(Char::uppercase) }, captions::chooseSize)
+                    SectionLabel("位置")
+                    ChoiceChips(listOf("top", "middle", "bottom"), ui.placement, { when (it) { "top" -> "顶部"; "middle" -> "居中"; else -> "底部" } }, captions::choosePlacement)
+                    SectionLabel("大小")
+                    ChoiceChips(listOf("small", "medium", "large"), ui.size, { when (it) { "small" -> "小"; "medium" -> "中"; else -> "大" } }, captions::chooseSize)
                     Button(
                         onClick = captions::transcribe,
                         enabled = ui.clipId != null && models.info.transcribers.any { it.id == ui.model && it.downloaded },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Transcribe") }
+                    ) { Text("转写") }
                 }
                 CaptionsStep.Hearing -> {
                     JobProgress(ui.stage, ui.fraction)
-                    SectionLabel("It carries on if you close this panel.")
-                    OutlinedButton(onClick = captions::cancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+                    SectionLabel("关闭此面板后仍会继续。")
+                    OutlinedButton(onClick = captions::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
                 }
                 CaptionsStep.Review -> {
-                    SectionLabel("${ui.segments.size} lines heard. Correct any before placing them.")
+                    SectionLabel("识别到 ${ui.segments.size} 行，放入前可修改。")
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         itemsIndexed(ui.segments) { index, segment ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -259,12 +259,12 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = captions::discard, modifier = Modifier.weight(1f)) { Text("Discard") }
+                        OutlinedButton(onClick = captions::discard, modifier = Modifier.weight(1f)) { Text("丢弃") }
                         Button(
                             onClick = { captions.place(editor, onDismiss) },
                             enabled = ui.segments.any { it.text.isNotBlank() },
                             modifier = Modifier.weight(1f),
-                        ) { Text("Place") }
+                        ) { Text("放入") }
                     }
                 }
             }

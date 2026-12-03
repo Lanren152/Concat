@@ -24,6 +24,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -58,10 +61,10 @@ fun <T> ChoiceChips(options: List<T>, selected: T, label: (T) -> String, onSelec
  * size and whether it hears English alone, each on a line of its own.
  */
 @Composable
-fun ModelFacts(model: ModelInfo) {
-    model.blurb.ifBlank { null }?.let { Text(it, color = Palette.muted, fontSize = 11.sp) }
-    Text(sizeLabel(model.sizeBytes).replaceFirstChar { it.uppercase() }, color = Palette.muted, fontSize = 11.sp)
-    if (model.englishOnly) Text("English only", color = Palette.muted, fontSize = 11.sp)
+fun ModelFacts(model: ModelInfo, modifier: Modifier = Modifier) {
+    model.blurb.ifBlank { null }?.let { Text(it, color = Palette.muted, fontSize = 11.sp, modifier = modifier) }
+    Text(sizeLabel(model.sizeBytes).replaceFirstChar { it.uppercase() }, color = Palette.muted, fontSize = 11.sp, modifier = modifier)
+    if (model.englishOnly) Text("仅英文", color = Palette.muted, fontSize = 11.sp, modifier = modifier)
 }
 
 @Composable
@@ -73,7 +76,7 @@ fun ModelPicker(
     onDownload: (ModelInfo) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (models.isEmpty()) SectionLabel("No models on offer.")
+        if (models.isEmpty()) SectionLabel("没有可用的模型。")
         for (model in models) {
             val picked = model.id == selected
             val downloading = downloads[model.id]
@@ -82,21 +85,22 @@ fun ModelPicker(
                     .background(if (picked) Palette.raised else Palette.surface)
                     .border(if (picked) 1.5.dp else 0.dp, if (picked) Palette.accent else Palette.surface, RoundedCornerShape(10.dp))
                     .clickable(enabled = model.downloaded) { onSelect(model) }
+                    .semantics { contentDescription = "${model.label}，${model.blurb}" }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(model.label, color = Palette.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        ModelFacts(model)
+                        Text(model.label, color = Palette.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clearAndSetSemantics {})
+                        ModelFacts(model, Modifier.clearAndSetSemantics {})
                     }
                     Spacer(Modifier.width(8.dp))
                     when {
                         downloading != null -> Text(
-                            if (downloading.unpacking) "Unpacking" else "${(downloading.fraction * 100).toInt()}%",
+                            if (downloading.unpacking) "解压中" else "${(downloading.fraction * 100).toInt()}%",
                             color = Palette.accent,
                             fontSize = 12.sp,
                         )
-                        !model.downloaded -> OutlinedButton(onClick = { onDownload(model) }) { Text("Download") }
+                        !model.downloaded -> OutlinedButton(onClick = { onDownload(model) }) { Text("下载") }
                         picked -> app.concat.editor.ui.components.ConcatIcon(app.concat.editor.ui.icons.ConcatIcons.Check, tint = Palette.accent, size = 20.dp)
                     }
                 }

@@ -84,35 +84,35 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when (val now = state) {
                 ExportState.Idle -> {
-                    Text("Export", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("导出", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (option in EXPORT_PRESETS) {
                             FilterChip(selected = option == preset, onClick = { preset = option }, label = { Text(option.label) })
                         }
                     }
-                    Text("H.264, quality ${preset.crf}, ${preset.preset}", color = Palette.muted, fontSize = 12.sp)
-                    Button(onClick = ::start, modifier = Modifier.fillMaxWidth()) { Text("Export") }
+                    Text("H.264，质量 ${preset.crf}，${preset.preset}", color = Palette.muted, fontSize = 12.sp)
+                    Button(onClick = ::start, modifier = Modifier.fillMaxWidth()) { Text("导出") }
                 }
                 is ExportState.Running -> {
-                    Text("Exporting ${now.title}", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("正在导出 ${now.title}", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     LinearProgressIndicator(progress = { now.fraction }, modifier = Modifier.fillMaxWidth())
                     Text("${(now.fraction * 100).toInt()}% - ${now.stage}", color = Palette.muted, fontSize = 12.sp)
-                    Text("It carries on if you leave the app.", color = Palette.muted, fontSize = 12.sp)
-                    OutlinedButton(onClick = model.exports::cancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+                    Text("离开应用后仍会继续。", color = Palette.muted, fontSize = 12.sp)
+                    OutlinedButton(onClick = model.exports::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
                 }
                 is ExportState.Done -> {
-                    Text("Exported", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    Text(now.note ?: "Saved to Movies/Concat", color = Palette.muted, fontSize = 12.sp)
+                    Text("已导出", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text(now.note ?: "已保存到 Movies/Concat", color = Palette.muted, fontSize = 12.sp)
                     Button(
                         onClick = { context.startActivity(model.exports.shareIntent(now)) },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Share") }
-                    OutlinedButton(onClick = close, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+                    ) { Text("分享") }
+                    OutlinedButton(onClick = close, modifier = Modifier.fillMaxWidth()) { Text("完成") }
                 }
                 is ExportState.Failed -> {
-                    Text(if (now.cancelled) "Export cancelled" else "Export failed", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text(if (now.cancelled) "导出已取消" else "导出失败", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     if (!now.cancelled) Text(now.message, color = Palette.muted, fontSize = 12.sp)
-                    Button(onClick = { model.exports.dismiss() }, modifier = Modifier.fillMaxWidth()) { Text("Back to presets") }
+                    Button(onClick = { model.exports.dismiss() }, modifier = Modifier.fillMaxWidth()) { Text("返回预设") }
                 }
             }
             Spacer(Modifier.height(8.dp).navigationBarsPadding())

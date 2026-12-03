@@ -30,15 +30,15 @@ fun EngineFailedScreen(failure: Throwable) {
             .padding(Spacing.xl),
         verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
-        Text("Concat can't start", style = ConcatType.display, color = ConcatColors.fg)
+        Text("Concat 无法启动", style = ConcatType.display, color = ConcatColors.fg)
         Text(
             failure.message ?: failure.javaClass.simpleName,
             style = ConcatType.body,
             color = ConcatColors.fgMuted,
         )
         Text(
-            "Your projects are untouched. Reinstalling Concat usually fixes this; if it doesn't, " +
-                "please report it at github.com/jub0t/Concat/issues with your phone's model.",
+            "你的项目没有受影响。重装 Concat 通常能解决；如果不行，" +
+                "请到 github.com/jub0t/Concat/issues 报告，并附上手机型号。",
             style = ConcatType.body,
             color = ConcatColors.fgMuted,
         )

@@ -29,7 +29,7 @@ data class ExportPreset(val label: String, val shortSide: Int, val crf: Int, val
 val EXPORT_PRESETS = listOf(
     ExportPreset("720p", 720, 23, "veryfast"),
     ExportPreset("1080p", 1080, 20, "medium"),
-    ExportPreset("1080p HQ", 1080, 17, "slow"),
+    ExportPreset("1080p 高清", 1080, 17, "slow"),
     ExportPreset("4K", 2160, 20, "medium"),
 )
 
@@ -80,7 +80,7 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
 
     /** Starts rendering [path] at [preset]; the frame keeps the timeline's shape. */
     suspend fun start(path: String, title: String, width: Int, height: Int, preset: ExportPreset): Result<Unit> {
-        if (_state.value is ExportState.Running) return Result.failure(IllegalStateException("An export is already running."))
+        if (_state.value is ExportState.Running) return Result.failure(IllegalStateException("已有导出在进行。"))
         val (w, h) = sized(width, height, preset.shortSide)
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safe = title.replace(Regex("[^A-Za-z0-9 _-]"), "_").ifBlank { "Concat" }
@@ -122,7 +122,7 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
                     publish(file, title) to null
                 } catch (error: Exception) {
                     Log.w(TAG, "could not publish ${file.name}", error)
-                    null to "Saved in the app only: ${error.message}"
+                    null to "仅保存在应用内：${error.message}"
                 }
             }
             _state.value = ExportState.Done(title, file, uri, note)
@@ -153,10 +153,10 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
         } else {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         }
-        val uri = resolver.insert(collection, values) ?: error("the media store made no entry")
+        val uri = resolver.insert(collection, values) ?: error("媒体库未创建条目")
         try {
             resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out, 1 shl 20) } }
-                ?: error("the media store would not open the entry")
+                ?: error("媒体库无法打开条目")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
             }
@@ -176,7 +176,7 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        return Intent.createChooser(send, "Share video")
+        return Intent.createChooser(send, "分享视频")
     }
 
     private companion object {

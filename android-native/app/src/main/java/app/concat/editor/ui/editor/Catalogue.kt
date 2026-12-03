@@ -51,6 +51,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,7 +92,7 @@ class CatalogueViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _ui.update { it.copy(loaded = true, error = error.message ?: "The catalogue would not load.") }
+                _ui.update { it.copy(loaded = true, error = error.message ?: "目录加载失败。") }
             }
         }
     }
@@ -98,7 +101,7 @@ class CatalogueViewModel(application: Application) : AndroidViewModel(applicatio
 }
 
 /** Which packages a sheet shows, and what it is called. */
-enum class Shelf(val title: String) { Effects("Effects"), Filters("Filters"), Transitions("Transitions") }
+enum class Shelf(val title: String) { Effects("特效"), Filters("滤镜"), Transitions("转场") }
 
 /** The package kinds a shelf offers for [clip]. */
 fun Shelf.kinds(clip: Clip?): List<String> = when (this) {
@@ -140,8 +143,8 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SheetTitle(shelf.title)
             TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Browse") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Adjust") }, enabled = clip != null)
+                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("浏览") })
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("调整") }, enabled = clip != null)
             }
             if (tab == 0) {
                 OutlinedTextField(
@@ -150,15 +153,15 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     leadingIcon = { Icon(ConcatIcons.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                    placeholder = { Text("Search ${shelf.title.lowercase()}") },
+                    placeholder = { Text("搜索${shelf.title}") },
                 )
-                ChoiceChips(listOf<String?>(null) + categories, category, { it ?: "All" }) { category = it }
+                ChoiceChips(listOf<String?>(null) + categories, category, { it ?: "全部" }) { category = it }
                 when {
-                    !state.loaded -> SectionLabel("Loading...")
+                    !state.loaded -> SectionLabel("加载中…")
                     state.error != null -> SectionLabel(state.error ?: "")
-                    shown.isEmpty() -> SectionLabel("Nothing matches.")
+                    shown.isEmpty() -> SectionLabel("没有匹配。")
                 }
-                if (shelf != Shelf.Transitions && clip == null) SectionLabel("Select a clip to apply one.")
+                if (shelf != Shelf.Transitions && clip == null) SectionLabel("先选中一个片段再应用。")
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(92.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp),
@@ -189,7 +192,8 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
 private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit) {
     val hue = (pkg.id.hashCode() and 0xff) * 360f / 256f
     Column(
-        Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, onClick = onClick).padding(4.dp),
+        Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = pkg.name }.padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -197,10 +201,10 @@ private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit)
                 .background(Color.hsv(hue, 0.45f, if (enabled) 0.55f else 0.3f)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(pkg.name.take(2), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(pkg.name.take(2), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clearAndSetSemantics {})
         }
         Spacer(Modifier.height(4.dp))
-        Text(pkg.name, color = Palette.text, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        Text(pkg.name, color = Palette.text, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -208,7 +212,7 @@ private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit)
 @Composable
 private fun AdjustChain(clip: Clip?, kinds: List<String>, catalogue: CatalogueViewModel, editor: EditorViewModel) {
     if (clip == null) {
-        SectionLabel("Select a clip to adjust what is on it.")
+        SectionLabel("先选中一个片段再调整。")
         return
     }
     // (field, index in that chain, link): indices are the chain's own, as updateClip replaces it whole.
@@ -225,7 +229,7 @@ private fun AdjustChain(clip: Clip?, kinds: List<String>, catalogue: CatalogueVi
         }
     }.reversed()
     if (links.isEmpty()) {
-        SectionLabel("Nothing applied yet: pick one under Browse.")
+        SectionLabel("还没有应用任何效果，在“浏览”里选一个。")
         return
     }
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -264,10 +268,10 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
                     send()
                 })
             }
-            if (removable) TextButton(onClick = { editor.removeLink(clip.id, field, index) }) { Text("Remove") }
+            if (removable) TextButton(onClick = { editor.removeLink(clip.id, field, index) }) { Text("移除") }
         }
         val params = pkg?.params?.filter { it.sliderable && adjustable }.orEmpty()
-        if (params.isEmpty()) SectionLabel(pkg?.description?.ifBlank { null } ?: "Nothing to adjust.")
+        if (params.isEmpty()) SectionLabel(pkg?.description?.ifBlank { null } ?: "没有可调整的。")
         for (param in params) {
             ParamControl(param, values[param.key] ?: param.default) {
                 values[param.key] = it
@@ -310,6 +314,7 @@ private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> 
                 },
                 valueRange = low..high,
                 steps = steps,
+                modifier = Modifier.semantics { contentDescription = param.label },
             )
         }
     }

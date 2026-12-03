@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +41,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -94,6 +99,7 @@ fun AccentButton(
             .clip(RoundedCornerShape(height / 2))
             .background(if (enabled) ConcatColors.accent else ConcatColors.raised)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = text }
             .padding(horizontal = Spacing.lg),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -103,7 +109,7 @@ fun AccentButton(
             ConcatIcon(icon, tint = ink, size = 18.dp)
             Spacer(Modifier.width(Spacing.xs + 2.dp))
         }
-        Text(text, style = ConcatType.label.copy(fontSize = 14.sp), color = ink, maxLines = 1)
+        Text(text, style = ConcatType.label.copy(fontSize = 14.sp), color = ink, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -116,6 +122,7 @@ fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
             .clip(RoundedCornerShape(height / 2))
             .background(ConcatColors.raised)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = text }
             .padding(horizontal = Spacing.lg)
             .alpha(if (enabled) 1f else 0.4f),
         verticalAlignment = Alignment.CenterVertically,
@@ -125,7 +132,7 @@ fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
             ConcatIcon(icon, tint = ConcatColors.fg, size = 18.dp)
             Spacer(Modifier.width(Spacing.xs + 2.dp))
         }
-        Text(text, style = ConcatType.label.copy(fontSize = 14.sp), color = ConcatColors.fg, maxLines = 1)
+        Text(text, style = ConcatType.label.copy(fontSize = 14.sp), color = ConcatColors.fg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -139,12 +146,13 @@ fun ChoiceChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: M
             .clip(shape)
             .background(if (selected) ConcatColors.accentSoft else ConcatColors.raised)
             .border(1.dp, if (selected) ConcatColors.accent else Color.Transparent, shape)
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = text }
             .padding(horizontal = 14.dp)
             .alpha(if (enabled) 1f else 0.4f),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = ConcatType.label, color = if (selected) ConcatColors.accent else ConcatColors.fg, maxLines = 1)
+        Text(text, style = ConcatType.label, color = if (selected) ConcatColors.accent else ConcatColors.fg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -162,8 +170,8 @@ fun ValueSlider(
 ) {
     Column(modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = ConcatType.label, color = ConcatColors.fgMuted, modifier = Modifier.weight(1f))
-            Text(describe(value), style = ConcatType.timecode, color = ConcatColors.accent)
+            Text(label, style = ConcatType.label, color = ConcatColors.fgMuted, modifier = Modifier.weight(1f).clearAndSetSemantics {})
+            Text(describe(value), style = ConcatType.timecode, color = ConcatColors.accent, modifier = Modifier.clearAndSetSemantics {})
         }
         Slider(
             value = value.coerceIn(range),
@@ -178,7 +186,7 @@ fun ValueSlider(
                 activeTickColor = ConcatColors.onAccent,
                 inactiveTickColor = ConcatColors.fgDim,
             ),
-            modifier = Modifier.height(36.dp),
+            modifier = Modifier.height(36.dp).semantics { contentDescription = label },
         )
     }
 }
@@ -214,7 +222,7 @@ fun ToolPanel(
             Modifier.fillMaxWidth().height(44.dp).padding(horizontal = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconAction(ConcatIcons.Close, "Close", onClose, size = 20.dp)
+            IconAction(ConcatIcons.Close, "关闭", onClose, size = 20.dp)
             Text(
                 title,
                 style = ConcatType.heading,
@@ -227,9 +235,9 @@ fun ToolPanel(
             if (onConfirm != null) {
                 Box(
                     Modifier.padding(end = Spacing.xs).size(34.dp).clip(CircleShape).background(ConcatColors.accent)
-                        .clickable(role = Role.Button, onClickLabel = "Done", onClick = onConfirm),
+                        .clickable(role = Role.Button, onClickLabel = "完成", onClick = onConfirm),
                     contentAlignment = Alignment.Center,
-                ) { ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 20.dp, label = "Done") }
+                ) { ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 20.dp, label = "完成") }
             }
         }
         // Weighted, so a body taller than the room left scrolls (or clips)
@@ -269,6 +277,7 @@ fun ToolButton(
                 onClick = onClick,
             )
             .alpha(if (enabled) 1f else 0.35f)
+            .semantics { selected = active; contentDescription = label }
             .padding(horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -281,6 +290,7 @@ fun ToolButton(
             color = if (active) ConcatColors.accent else ConcatColors.fgMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }

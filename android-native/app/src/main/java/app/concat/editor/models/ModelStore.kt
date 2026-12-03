@@ -110,7 +110,7 @@ class ModelStore(private val api: ConcatApi, private val scope: CoroutineScope) 
 
 /** "142 MB". */
 fun sizeLabel(bytes: Long): String = when {
-    bytes <= 0 -> "built in"
+    bytes <= 0 -> "内置"
     bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
     else -> "${(bytes / 1_000_000).coerceAtLeast(1)} MB"
 }
