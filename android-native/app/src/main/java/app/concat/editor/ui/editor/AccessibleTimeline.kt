@@ -135,24 +135,16 @@ fun AccessibleTimeline(
             all.filter { it.first.id == mainId } + all.filter { it.first.id != mainId }.sortedByDescending { view.tracks.indexOf(it.first) }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            var pictureCount = 0
-            var soundCount = 0
-            var textCount = 0
-            var captionCount = 0
+            val counters = mutableMapOf<LaneKind, Int>()
             for ((track, clips) in ordered) {
-                val base = trackKindName(track, clips)
-                val number = when (base) {
-                    "视频轨" -> ++pictureCount
-                    "音频轨" -> ++soundCount
-                    "文字轨" -> ++textCount
-                    "字幕轨" -> ++captionCount
-                    else -> 0
-                }
-                val label = aliases[track.id] ?: if (track.id == mainId) "主轨" else if (number > 0) "$base $number" else base
+                val kind = laneKindOf(view, track, clips)
+                val number = if (kind == LaneKind.Main) 0 else (counters[kind] ?: 0) + 1
+                if (kind != LaneKind.Main) counters[kind] = number
+                val label = aliases[track.id] ?: if (kind == LaneKind.Main) kind.label else "${kind.label} $number"
                 item(key = "head-${track.id}") {
                     TrackHeader(
                         label = label,
-                        state = trackState(track, clips),
+                        state = trackState(view, track, clips),
                         hasPicture = clips.any { it.kind == ClipKind.Video || it.kind == ClipKind.Image },
                         hasSound = clips.any { it.kind.hasSound },
                         visible = track.visible,
@@ -306,9 +298,15 @@ private fun ClipActions(
         }
         onMove(clip.id, start, if (clash) LaneTarget.NewTop else LaneTarget.Existing(clip.trackId))
     }
-    val index = view.tracks.indexOfFirst { it.id == clip.trackId }
-    val above = view.tracks.getOrNull(index + 1)
-    val below = view.tracks.getOrNull(index - 1)
+    val laneKind = view.tracks.firstOrNull { it.id == clip.trackId }?.let { track ->
+        laneKindOf(view, track, view.clips.filter { it.trackId == track.id })
+    }
+    val sameKind = view.tracks
+        .filter { laneKindOf(view, it, view.clips.filter { c -> c.trackId == it.id }) == laneKind }
+        .sortedBy { view.tracks.indexOf(it) }
+    val index = sameKind.indexOfFirst { it.id == clip.trackId }
+    val above = sameKind.getOrNull(index + 1)
+    val below = sameKind.getOrNull(index - 1)
     fun moveTo(track: Track?) = track?.let { onMove(clip.id, clip.start, LaneTarget.Existing(it.id)) }
     Column(
         Modifier.fillMaxWidth()
@@ -468,23 +466,32 @@ private fun TrackToggle(label: String, onClick: () -> Unit) {
     }
 }
 
-private fun trackState(track: Track, clips: List<Clip>): String {
-    val parts = mutableListOf(trackKindName(track, clips))
+private enum class LaneKind(val label: String) {
+    Main("主轨"),
+    Overlay("视图轨"),
+    Text("文字轨"),
+    Caption("字幕轨"),
+    Audio("音频轨"),
+    Transition("转场轨"),
+}
+
+private fun laneKindOf(view: ProjectView, track: Track, clips: List<Clip>): LaneKind {
+    val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
+    return when {
+        track.captions != null -> LaneKind.Caption
+        clips.any { it.kind == ClipKind.Text } -> LaneKind.Text
+        clips.any { it.kind == ClipKind.Audio || it.kind == ClipKind.SoundLayer } -> LaneKind.Audio
+        clips.any { it.kind == ClipKind.Transition } -> LaneKind.Transition
+        track.id == mainId -> LaneKind.Main
+        else -> LaneKind.Overlay
+    }
+}
+
+private fun trackState(view: ProjectView, track: Track, clips: List<Clip>): String {
+    val parts = mutableListOf(laneKindOf(view, track, clips).label)
     if (clips.any { it.kind == ClipKind.Video || it.kind == ClipKind.Image }) parts += if (track.visible) "已显示" else "已隐藏"
     if (clips.any { it.kind.hasSound }) parts += if (track.muted) "已静音" else "未静音"
     return parts.joinToString("，")
-}
-
-private fun trackKindName(track: Track, clips: List<Clip>): String {
-    val kind = clips.firstOrNull()?.kind
-    return when {
-        track.captions != null -> "字幕轨"
-        kind == ClipKind.Audio || kind == ClipKind.SoundLayer -> "音频轨"
-        kind == ClipKind.Video || kind == ClipKind.Image -> "视频轨"
-        kind == ClipKind.Text -> "文字轨"
-        clips.isEmpty() -> "空轨"
-        else -> "轨道"
-    }
 }
 
 private fun describe(clip: Clip): String {

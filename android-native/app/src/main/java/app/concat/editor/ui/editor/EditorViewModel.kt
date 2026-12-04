@@ -628,7 +628,14 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             } else if (existing != null) {
                 apply(Commands.updateClip(existing.id, JSONObject().put("text", Commands.textStyle(content, fontSize, color, existing.text, fontWeight))))
             } else {
-                val view = apply(Commands.addTextClip(_ui.value.position, Commands.textStyle(content, fontSize, color, fontWeight = fontWeight)))
+                // A new title goes on a text lane: the one that already holds titles, or a new one.
+                val snapshot = _ui.value.view
+                val textTrack = snapshot?.tracks?.firstOrNull { track ->
+                    val clips = snapshot.clips.filter { it.trackId == track.id }
+                    track.captions == null && clips.isNotEmpty() && clips.all { it.kind == ClipKind.Text }
+                }
+                val trackId = textTrack?.id ?: apply(Commands.addTrack(bottom = false)).createdId
+                val view = apply(Commands.addTextClip(_ui.value.position, Commands.textStyle(content, fontSize, color, fontWeight = fontWeight), trackId = trackId))
                 view.createdId?.let { id -> _ui.update { it.copy(selected = id) } }
                 view
             }

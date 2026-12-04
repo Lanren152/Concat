@@ -174,6 +174,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     }
     var listMode by remember { mutableStateOf(talkbackOn) }
     var jumping by remember { mutableStateOf(false) }
+    var addMenu by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
@@ -344,7 +345,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                     model.trim(id, edge, delta)
                                     model.select(id)
                                 },
-                                onAddMedia = ::addMedia,
+                                onAddMedia = { addMenu = true },
                                 onCover = {
                                     model.select(null)
                                     panel = Panel.Cover
@@ -491,6 +492,22 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     }
     if (exporting) ExportSheet(model, onDismiss = { exporting = false })
     if (jumping) JumpDialog(ui.position, view?.duration ?: 0.0, onDismiss = { jumping = false }, onJump = { model.scrubTo(it); jumping = false })
+    if (addMenu) {
+        AlertDialog(
+            onDismissRequest = { addMenu = false },
+            containerColor = ConcatColors.launchRaised,
+            title = { Text("添加什么", style = ConcatType.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    TextButton(onClick = { addMenu = false; addMedia() }) { Text("视频或图片") }
+                    TextButton(onClick = { addMenu = false; pickAudio.launch(arrayOf("audio/*")) }) { Text("音频") }
+                    TextButton(onClick = { addMenu = false; panel = Panel.TextNew }) { Text("文字") }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { addMenu = false }) { Text("取消") } },
+        )
+    }
     if (renaming && view != null) {
         RenameDialog(view.name, onDismiss = { renaming = false }) {
             model.rename(it)
