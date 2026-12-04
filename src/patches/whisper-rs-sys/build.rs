@@ -223,7 +223,9 @@ fn main() {
         config.define("GGML_CPU_ALL_VARIANTS", "OFF");
     }
 
-    if cfg!(target_os = "windows") {
+    // The build host is Windows when cross-compiling to Android; /utf-8 and
+    // advapi32 belong to a Windows target, not to the host.
+    if std::env::var("TARGET").map(|t| t.contains("windows")).unwrap_or(false) {
         config.cxxflag("/utf-8");
         println!("cargo:rustc-link-lib=advapi32");
     }

@@ -196,3 +196,5 @@ whisper-rs-sys = { path = "patches/whisper-rs-sys" }
 # longer loses the device (#746; see patches/README.md). 30.0.1 exactly;
 # bump it with wgpu, re-applying the change.
 wgpu-hal = { path = "patches/wgpu-hal" }
+# The clock functions the Windows bindgen misses; time.rs keeps them in std.
+ffmpeg-the-third = { path = "patches/ffmpeg-the-third" }
