@@ -46,9 +46,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -258,6 +261,11 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 onUndo = model::undo,
                 onRedo = model::redo,
             )
+            if (ui.busy) {
+                LinearProgressIndicator(
+                    Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = "处理中" },
+                )
+            }
 
             // The preview, letterboxed on the page.
             BoxWithConstraints(
@@ -352,6 +360,8 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                 },
                                 onTrackVisible = model::setTrackVisible,
                                 onTrackMuted = model::setTrackMuted,
+                                onRenameClip = { name -> ui.selected?.let { model.renameClip(it, name) } },
+                                onSwap = { up -> ui.selected?.let { model.swapWithNeighbor(it, up) } },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
@@ -492,6 +502,29 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     }
     if (exporting) ExportSheet(model, onDismiss = { exporting = false })
     if (jumping) JumpDialog(ui.position, view?.duration ?: 0.0, onDismiss = { jumping = false }, onJump = { model.scrubTo(it); jumping = false })
+    ui.importing?.let { imp ->
+        Dialog(onDismissRequest = { }) {
+            Surface(shape = RoundedCornerShape(Radii.lg), color = ConcatColors.launchRaised) {
+                Column(
+                    Modifier.padding(Spacing.lg),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    Text("正在导入", style = ConcatType.title, color = ConcatColors.fg)
+                    if (imp.name.isNotBlank()) {
+                        Text(imp.name, style = ConcatType.label, color = ConcatColors.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text("第 ${minOf(imp.done + 1, imp.total)} 个，共 ${imp.total} 个", style = ConcatType.body, color = ConcatColors.fg)
+                    LinearProgressIndicator(
+                        progress = { if (imp.total > 0) imp.done.toFloat() / imp.total else 0f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("${if (imp.total > 0) imp.done * 100 / imp.total else 0}%", style = ConcatType.label, color = ConcatColors.accent)
+                    TextButton(onClick = { model.cancelImport() }) { Text("取消") }
+                }
+            }
+        }
+    }
     if (addMenu) {
         AlertDialog(
             onDismissRequest = { addMenu = false },

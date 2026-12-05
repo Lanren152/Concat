@@ -29,9 +29,11 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -44,6 +46,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+data class Importing(val done: Int, val total: Int, val name: String)
+
 data class EditorUi(
     val view: ProjectView? = null,
     val selected: String? = null,
@@ -53,6 +57,8 @@ data class EditorUi(
     val previewSlower: Boolean = false,
     val busy: Boolean = false,
     val message: String? = null,
+    /** The import in flight: how many are done, how many in all, the file being read. */
+    val importing: Importing? = null,
     /** The clip a reverse is being written for, and how far it is (0..1). */
     val reversing: Pair<String, Float>? = null,
     /** Each title's and shape's block as the engine painted it, for the transform box. */
@@ -84,6 +90,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private val seeks = Channel<Double>(Channel.CONFLATED)
     @Volatile private var scrubbedAt = 0L
     private var closed = false
+    private var importJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -377,8 +384,38 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         change("移除") { apply(if (commands.size == 1) commands[0] else Commands.batch(commands)) }
     }
 
-    fun undo() = change("撤销") { api.undo(path) }
-    fun redo() = change("重做") { api.redo(path) }
+    /** On the main lane, swaps a clip with its neighbour and repacks the lane from its start. */
+    fun swapWithNeighbor(clipId: String, up: Boolean) {
+        val view = _ui.value.view ?: return
+        val clip = view.clip(clipId) ?: return
+        val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return
+        if (clip.trackId != mainId) return
+        val lane = view.clips.filter { it.trackId == mainId }.sortedBy { it.start }
+        val index = lane.indexOfFirst { it.id == clipId }
+        if (index < 0) return
+        val target = if (up) index - 1 else index + 1
+        if (target !in lane.indices) return
+        val reordered = lane.toMutableList().apply { add(target, removeAt(index)) }
+        change("交换位置") {
+            var at = lane.first().start
+            val moves = reordered.map { c ->
+                val start = at
+                at += c.duration
+                Triple(c.id, start, mainId)
+            }
+            apply(Commands.moveClips(moves))
+        }
+    }
+
+    /** A clip's name, the one the list and the reader say. */
+    fun renameClip(clipId: String, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        change("重命名") { apply(Commands.updateClip(clipId, JSONObject().put("name", trimmed))) }
+    }
+
+    fun undo() = change("撤销") { api.undo(path).also { say("已撤销") } }
+    fun redo() = change("重做") { api.redo(path).also { say("已重做") } }
 
     fun split() {
         val clip = selectedClip() ?: return
@@ -681,20 +718,49 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      */
     fun import(uris: List<Uri>, audio: Boolean) {
         if (uris.isEmpty()) return
-        change("导入") {
-            var view: ProjectView? = null
-            val ids = mutableListOf<String>()
-            for (uri in uris) {
-                val file = withContext(Dispatchers.IO) { copyIn(uri) }
-                val after = api.import(path, file.absolutePath)
-                view = after
-                val id = after.createdId ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
-                if (id != null) ids += id
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            _ui.update { it.copy(importing = Importing(0, uris.size, "")) }
+            var done = 0
+            try {
+                edits.withLock {
+                    var view: ProjectView? = null
+                    val ids = mutableListOf<String>()
+                    for ((index, uri) in uris.withIndex()) {
+                        ensureActive()
+                        val file = withContext(Dispatchers.IO) { copyIn(uri) }
+                        _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
+                        val after = api.import(path, file.absolutePath)
+                        view = after
+                        val id = after.createdId ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
+                        if (id != null) {
+                            ids += id
+                            done = index + 1
+                        }
+                        _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
+                    }
+                    if (ids.isEmpty()) {
+                        _ui.update { it.copy(importing = null) }
+                        return@withLock
+                    }
+                    val start = if (audio) _ui.value.position else view?.pictureEnd ?: 0.0
+                    val landed = apply(Commands.addClipsInSequence(ids, start))
+                    withContext(Dispatchers.IO) { preview?.refresh() }
+                    _ui.update { it.copy(view = landed, importing = null, message = "已导入 ${ids.size} 个素材") }
+                }
+            } catch (error: CancellationException) {
+                _ui.update { it.copy(importing = null, message = "已取消，已导入 $done 个") }
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "import failed", error)
+                _ui.update { it.copy(importing = null) }
+                say(error.message ?: "导入未成功。")
             }
-            if (ids.isEmpty()) return@change view
-            val start = if (audio) _ui.value.position else view?.pictureEnd ?: 0.0
-            apply(Commands.addClipsInSequence(ids, start))
         }
+    }
+
+    fun cancelImport() {
+        importJob?.cancel()
     }
 
     /**
