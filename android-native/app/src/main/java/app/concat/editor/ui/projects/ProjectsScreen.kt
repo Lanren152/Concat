@@ -210,11 +210,19 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
     fun delete(project: ProjectInfo) {
         viewModelScope.launch {
             try {
+                val mediaPaths = try {
+                    app.api.open(project.path).media.map { it.path }
+                } catch (_: Exception) {
+                    emptyList()
+                }
                 try {
                     app.api.close(project.path, save = false)
                 } catch (_: Exception) {
                 }
-                withContext(Dispatchers.IO) { File(project.path).deleteRecursively() }
+                withContext(Dispatchers.IO) {
+                    mediaPaths.forEach { runCatching { File(it).delete() } }
+                    File(project.path).deleteRecursively()
+                }
             } catch (error: Exception) {
                 _ui.update { it.copy(message = error.message) }
             }

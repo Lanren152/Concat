@@ -362,6 +362,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                 onTrackMuted = model::setTrackMuted,
                                 onRenameClip = { name -> ui.selected?.let { model.renameClip(it, name) } },
                                 onSwap = { up -> ui.selected?.let { model.swapWithNeighbor(it, up) } },
+                                onPurgeMedia = model::purgeMedia,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {

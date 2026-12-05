@@ -18,6 +18,7 @@ import app.concat.editor.api.ClipBounds
 import app.concat.editor.api.ClipKind
 import app.concat.editor.api.Commands
 import app.concat.editor.api.JobTracker
+import app.concat.editor.api.MediaItem
 import app.concat.editor.api.ProjectView
 import app.concat.editor.api.ShapeCard
 import app.concat.editor.api.errorMessage
@@ -404,6 +405,26 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 Triple(c.id, start, mainId)
             }
             apply(Commands.moveClips(moves))
+        }
+    }
+
+    /** Media no clip uses any more: the files that can be freed. */
+    fun unusedMedia(): List<MediaItem> {
+        val view = _ui.value.view ?: return emptyList()
+        val used = view.clips.mapNotNull { it.mediaId.ifBlank { null } }.toSet()
+        return view.media.filter { it.id !in used }
+    }
+
+    /** Removes unused files from the bin and deletes their copies from the app's storage. */
+    fun purgeMedia(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        change("清理素材") {
+            var view: ProjectView? = null
+            for (item in items) {
+                view = apply(Commands.removeMedia(item.id))
+                withContext(Dispatchers.IO) { runCatching { File(item.path).delete() } }
+            }
+            view
         }
     }
 

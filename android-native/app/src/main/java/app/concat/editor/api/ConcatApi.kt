@@ -342,6 +342,9 @@ object Commands {
     fun setTrackFlag(trackId: String, flag: String, value: Boolean) =
         op("setTrackFlag").put("trackId", trackId).put("flag", flag).put("value", value)
 
+    /** A file out of the bin: `removeMedia`, every clip of it gone with it. */
+    fun removeMedia(mediaId: String) = op("removeMedia").put("mediaId", mediaId)
+
     /** A transition as a clip of its own over the lanes beneath it. */
     fun addTransitionClip(transitionId: String, name: String, start: Double, duration: Double? = null, trackId: String? = null) =
         op("addTransitionClip").put("transitionId", transitionId).put("name", name).put("start", start)

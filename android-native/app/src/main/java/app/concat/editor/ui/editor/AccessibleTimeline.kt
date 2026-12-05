@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipKind
+import app.concat.editor.api.MediaItem
 import app.concat.editor.api.ProjectView
 import app.concat.editor.api.Track
 import app.concat.editor.ui.components.ConcatIcon
@@ -86,6 +87,7 @@ fun AccessibleTimeline(
     onTrackMuted: (trackId: String, muted: Boolean) -> Unit,
     onRenameClip: (name: String) -> Unit,
     onSwap: (up: Boolean) -> Unit,
+    onPurgeMedia: (List<MediaItem>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val total = view.duration.coerceAtLeast(0.1)
@@ -98,6 +100,10 @@ fun AccessibleTimeline(
         }
     }
     var renamingTrack by remember { mutableStateOf<String?>(null) }
+    var purgeOpen by remember { mutableStateOf(false) }
+    val unusedMedia = remember(view) {
+        view.media.filter { media -> view.clips.none { it.mediaId == media.id } }
+    }
     var zoom by remember { mutableStateOf(1) }
     val pxPerSecond = 8f * zoom
     val stripScroll = rememberScrollState()
@@ -174,10 +180,32 @@ fun AccessibleTimeline(
                     TrackToggle("项目封面", onCover)
                 }
             }
+            if (unusedMedia.isNotEmpty()) {
+                item(key = "purge") {
+                    Row(Modifier.fillMaxWidth().padding(bottom = Spacing.sm)) {
+                        TrackToggle("清理未使用素材（${unusedMedia.size} 个）") { purgeOpen = true }
+                    }
+                }
+            }
         }
         selectedClip?.let { clip ->
             ClipActions(clip, view, onMove, onTrim, onRenameClip, onSwap)
         }
+    }
+    if (purgeOpen) {
+        AlertDialog(
+            onDismissRequest = { purgeOpen = false },
+            containerColor = ConcatColors.launchRaised,
+            title = { Text("清理未使用素材", style = ConcatType.title) },
+            text = { Text("删除 ${unusedMedia.size} 个已不在时间轴上的素材文件？删除后不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onPurgeMedia(unusedMedia)
+                    purgeOpen = false
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { purgeOpen = false }) { Text("取消") } },
+        )
     }
     renamingTrack?.let { id ->
         var text by remember(id) { mutableStateOf(aliases[id] ?: "") }
