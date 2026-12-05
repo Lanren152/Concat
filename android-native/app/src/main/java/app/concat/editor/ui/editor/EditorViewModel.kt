@@ -13,6 +13,7 @@ import android.util.Log
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.concat.editor.api.ApiEvent
 import app.concat.editor.api.AppliedEffect
 import app.concat.editor.api.ClipBounds
 import app.concat.editor.api.ClipKind
@@ -29,6 +30,7 @@ import app.concat.editor.export.ExportPreset
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -45,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 data class Importing(val done: Int, val total: Int, val name: String)
@@ -428,6 +431,65 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
+    /** Re-encodes a big file through the engine's own export at 1080p; null when it fails. */
+    private suspend fun compressVideo(source: File): File? {
+        var width = 1080
+        var height = 1920
+        try {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(source.absolutePath)
+                val w = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val h = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rotation = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (w > 0 && h > 0) {
+                    val shownW = if (rotation == 90 || rotation == 270) h else w
+                    val shownH = if (rotation == 90 || rotation == 270) w else h
+                    val scale = minOf(1.0, 1080.0 / minOf(shownW, shownH))
+                    width = ((shownW * scale).toInt() and -2).coerceAtLeast(2)
+                    height = ((shownH * scale).toInt() and -2).coerceAtLeast(2)
+                }
+            } finally {
+                runCatching { retriever.release() }
+            }
+        } catch (_: Exception) {
+        }
+        val stamp = System.currentTimeMillis()
+        val folder = File(getApplication<Application>().filesDir, "compress/$stamp").apply { mkdirs() }
+        val output = File(getApplication<Application>().filesDir, "media/compressed-$stamp.mp4")
+        output.parentFile?.mkdirs()
+        var projectPath: String? = null
+        return try {
+            projectPath = api.createProject(folder.absolutePath, "c$stamp", width, height, 30)
+            val imported = api.import(projectPath, source.absolutePath)
+            val mediaId = imported.createdId ?: imported.media.lastOrNull()?.id ?: return null
+            api.apply(projectPath, Commands.addClipsInSequence(listOf(mediaId), 0.0))
+            val job = api.exportRun(projectPath, output.absolutePath, width, height, 23, "veryfast")
+            val finished = CompletableDeferred<Boolean>()
+            val watcher = viewModelScope.launch {
+                api.events.collect { event ->
+                    if (event.job != job) return@collect
+                    when (event) {
+                        is ApiEvent.Done -> finished.complete(File(event.output).exists())
+                        is ApiEvent.Failed -> finished.complete(false)
+                        else -> Unit
+                    }
+                }
+            }
+            val ok = withTimeoutOrNull(30 * 60_000L) { finished.await() } ?: false
+            watcher.cancel()
+            if (ok && output.length() > 0) output else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            projectPath?.let { runCatching { api.close(it, save = false) } }
+            runCatching { folder.deleteRecursively() }
+        }
+    }
+
+    /** Files past this size are re-encoded on import; smaller ones are copied as they are. */
+    private val compressOverBytes = 200L * 1024 * 1024
+
     /** A clip's name, the one the list and the reader say. */
     fun renameClip(clipId: String, name: String) {
         val trimmed = name.trim()
@@ -737,7 +799,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * imported one by one in the order picked, then laid down as one run:
      * pictures after the last picture, sound at the playhead.
      */
-    fun import(uris: List<Uri>, audio: Boolean) {
+    fun import(uris: List<Uri>, audio: Boolean, original: Boolean = false) {
         if (uris.isEmpty()) return
         importJob?.cancel()
         importJob = viewModelScope.launch {
@@ -749,7 +811,15 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     val ids = mutableListOf<String>()
                     for ((index, uri) in uris.withIndex()) {
                         ensureActive()
-                        val file = withContext(Dispatchers.IO) { copyIn(uri) }
+                        var file = withContext(Dispatchers.IO) { copyIn(uri) }
+                        if (!audio && !original && file.length() > compressOverBytes) {
+                            _ui.update { it.copy(importing = Importing(done, uris.size, "正在压缩 ${file.name}")) }
+                            val small = compressVideo(file)
+                            if (small != null) {
+                                runCatching { file.delete() }
+                                file = small
+                            }
+                        }
                         _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
                         val after = api.import(path, file.absolutePath)
                         view = after
