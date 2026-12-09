@@ -120,6 +120,32 @@ pub struct Stats {
 /// The clock playback reports, kept for the shell to read.
 struct Clock {
     position_bits: AtomicU64,
+    /// Playback failures seen, as a count, and the last one's text: the
+    /// shell polls the count so a stretch of silence that nothing explains
+    /// becomes something the user hears about.
+    trouble: AtomicU64,
+    trouble_text: Mutex<String>,
+}
+
+impl Clock {
+    fn new() -> Clock {
+        Clock {
+            position_bits: AtomicU64::new(0f64.to_bits()),
+            trouble: AtomicU64::new(0),
+            trouble_text: Mutex::new(String::new()),
+        }
+    }
+
+    fn trouble(&self) -> u64 {
+        self.trouble.load(Ordering::Relaxed)
+    }
+
+    fn trouble_text(&self) -> String {
+        self.trouble_text
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 }
 
 impl PlaybackEvents for Clock {
@@ -129,6 +155,11 @@ impl PlaybackEvents for Clock {
     }
     fn error(&self, message: String) {
         log::warn!("playback: {message}");
+        *self
+            .trouble_text
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = message;
+        self.trouble.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -182,9 +213,7 @@ impl Engine {
             )?
         };
         let session = Session::open_info(&info)?;
-        let clock = Arc::new(Clock {
-            position_bits: AtomicU64::new(0f64.to_bits()),
-        });
+        let clock = Arc::new(Clock::new());
         let playback = Playback::start(clock)?;
         let renderer = render::Handle::start(Arc::clone(&playback));
         let engine = Arc::new(Engine {

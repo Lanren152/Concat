@@ -26,6 +26,9 @@ pub struct Preview {
     path: String,
     playback: Arc<Playback>,
     renderer: render::Handle,
+    /// The playback events this preview reports to; the shell polls it for
+    /// sound that failed, so silence is never left unexplained.
+    clock: Arc<Clock>,
     /// Where the last clip ends, in seconds, as of the last refresh: read
     /// on every frame of the transport, so never by locking the API.
     duration_bits: AtomicU64,
@@ -41,16 +44,15 @@ impl Preview {
                     reason: error.message,
                 })?;
         }
-        let clock = Arc::new(Clock {
-            position_bits: AtomicU64::new(0f64.to_bits()),
-        });
-        let playback = Playback::start(clock)?;
+        let clock = Arc::new(Clock::new());
+        let playback = Playback::start(clock.clone())?;
         let renderer = render::Handle::start(Arc::clone(&playback));
         let preview = Arc::new(Preview {
             api,
             path,
             playback,
             renderer,
+            clock,
             duration_bits: AtomicU64::new(0f64.to_bits()),
         });
         preview.refresh()?;
@@ -78,8 +80,8 @@ impl Preview {
                     reason: error.message,
                 })?,
         );
-        let clips = Arc::new(clips);
         let specs = audio_specs(&clips);
+        let clips = Arc::new(clips);
         self.playback
             .set_clips(std::path::PathBuf::from(session.path()), specs);
         self.renderer.edit(clips, session.frame());
@@ -107,8 +109,24 @@ impl Preview {
         self.playback.is_playing()
     }
 
+    /// How many sound failures the playback has reported. The shell polls
+    /// this and says so when it grows: a clip whose audio could not be read
+    /// is otherwise silence with no reason the user can hear.
+    pub fn audio_trouble(&self) -> u64 {
+        self.clock.trouble()
+    }
+
+    /// The last sound failure, in English, for the log beside the count.
+    pub fn audio_trouble_text(&self) -> String {
+        self.clock.trouble_text()
+    }
+
     /// Starts playback from the playhead (from the start, at the end).
     pub fn play(&self) {
+        // Sound that failed to decode after the last edit gets another try
+        // here: pressing play is when its absence would be noticed, and the
+        // next edit may be a long way off.
+        self.playback.arm_missing();
         let duration = self.duration();
         let mut at = self.playback.position_now();
         if at >= duration - 0.01 {

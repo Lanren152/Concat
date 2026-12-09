@@ -6,6 +6,7 @@ package app.concat.editor.ui.editor
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import androidx.compose.runtime.mutableStateOf
@@ -142,6 +143,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private val seeks = Channel<Double>(Channel.CONFLATED)
     @Volatile private var scrubbedAt = 0L
     @Volatile private var transportAt = 0L
+    /** Sound failures already spoken about; the engine's count only grows. */
+    @Volatile private var seenAudioTrouble = 0L
     /** Media keys reach the preview through this: TalkBack's play/pause gesture and headset buttons. */
     private val mediaSession = MediaSession(getApplication(), "Concat,preview").apply {
         setCallback(object : MediaSession.Callback() {
@@ -225,6 +228,26 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         viewModelScope.launch {
             while (true) {
                 val shown = preview
+                if (shown != null) {
+                    // Sound the engine could not read is otherwise silence
+                    // with no reason: say it once per failure. The retry in
+                    // the engine may still have been the fix - the count
+                    // only moves when every try has failed.
+                    val (trouble, said) = withContext(Dispatchers.IO) {
+                        val count = runCatching { shown.audioTrouble() }.getOrDefault(0L)
+                        val text = if (count > seenAudioTrouble) {
+                            runCatching { shown.audioTroubleText() }.getOrDefault("")
+                        } else {
+                            ""
+                        }
+                        count to text
+                    }
+                    if (trouble > seenAudioTrouble) {
+                        seenAudioTrouble = trouble
+                        Log.w(TAG, "sound trouble: $said")
+                        say("声音出了问题：有一段音频没能读出来。")
+                    }
+                }
                 if (shown != null && SystemClock.uptimeMillis() - scrubbedAt > 300) {
                     val (at, playing, slower) = withContext(Dispatchers.IO) {
                         Triple(shown.position(), shown.isPlaying(), shown.slower())
@@ -286,6 +309,18 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     fun pause() = setPlaying(false)
 
+    /**
+     * Whether the phone would play the preview into silence: the media
+     * stream muted, or its volume at zero. Screen readers that quiet media
+     * while they talk can leave it that way.
+     */
+    private fun mediaVolumeIsZero(): Boolean = runCatching {
+        val audio = getApplication<Application>().getSystemService(AudioManager::class.java)
+        audio != null &&
+            (audio.isStreamMute(AudioManager.STREAM_MUSIC) ||
+                audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0)
+    }.getOrDefault(false)
+
     /** Play or pause, answering at once; the engine catches up in order. */
     private fun setPlaying(target: Boolean, announce: Boolean = false) {
         if (preview == null) return
@@ -311,7 +346,17 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     .onSuccess {
                         if (announce) {
                             if (target) {
-                                say("从 ${spokenSeconds(playhead.value)} 播放")
+                                // The engine can be playing perfectly into a
+                                // phone whose media stream is muted or at
+                                // zero; say that, or the sound looks lost.
+                                val quiet = mediaVolumeIsZero()
+                                say(
+                                    if (quiet) {
+                                        "从 ${spokenSeconds(playhead.value)} 播放，手机媒体音量是零，按音量键调大"
+                                    } else {
+                                        "从 ${spokenSeconds(playhead.value)} 播放"
+                                    }
+                                )
                             } else {
                                 // The engine stops a frame or two after the tap:
                                 // speak where it actually stopped, not where it was.

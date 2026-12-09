@@ -647,7 +647,21 @@ struct DecodeJob {
     spec: ClipSpec,
     project: PathBuf,
     key: String,
+    /// How many tries have failed already; see [`DECODE_ATTEMPTS`].
+    attempt: u8,
 }
+
+/// Tries at one span before its failure is reported: a decode can lose a
+/// race with the file it reads - still being written, or a device briefly
+/// out of memory - and a retry a moment later reads it fine. Silence that
+/// heals only when the user next edits something is the bug this prevents.
+const DECODE_ATTEMPTS: u8 = 3;
+
+/// Waits before the second and third tries.
+const DECODE_RETRY: [std::time::Duration; 2] = [
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_millis(900),
+];
 
 /// The decode queue: newest job first, because a scrub over a trim handle
 /// enqueues a span per pause and the latest is the one under the playhead.
@@ -962,8 +976,27 @@ impl Playback {
         *locked(&self.specs) = specs.clone();
         *locked(&self.project) = Some(project.clone());
 
+        self.queue_missing(&project, &specs);
+        self.resync();
+        self.evict_memory();
+        self.sweep_disk(project);
+    }
+
+    /// Queues a decode for every span the set names that has none in the
+    /// cache and no worker on it. A span whose decode failed sits in
+    /// neither, so asking again when playback starts gives it another try
+    /// at the one moment its silence would be noticed.
+    pub fn arm_missing(self: &Arc<Self>) {
+        let Some(project) = locked(&self.project).clone() else {
+            return;
+        };
+        let specs = locked(&self.specs).clone();
+        self.queue_missing(&project, &specs);
+    }
+
+    fn queue_missing(self: &Arc<Self>, project: &Path, specs: &[ClipSpec]) {
         for spec in specs {
-            let key = decode_key(&spec);
+            let key = decode_key(spec);
             if locked(&self.cache).contains_key(&key) {
                 continue;
             }
@@ -972,16 +1005,13 @@ impl Playback {
             }
             let mut jobs = locked(&self.queue.jobs);
             jobs.push_back(DecodeJob {
-                spec,
-                project: project.clone(),
+                spec: spec.clone(),
+                project: project.to_path_buf(),
                 key,
+                attempt: 0,
             });
             self.queue.available.notify_one();
         }
-
-        self.resync();
-        self.evict_memory();
-        self.sweep_disk(project);
     }
 
     /// Sends the mix callback everything currently wanted *and* decoded, and
@@ -1143,14 +1173,40 @@ fn decode_worker(playback: &Arc<Playback>) {
                     },
                 );
             }
-            Err(error) => report(
-                playback.events.as_ref(),
-                format!("audio decode failed for {}: {error}", job.spec.path),
-            ),
+            Err(error) => {
+                let attempts = job.attempt + 1;
+                if attempts < DECODE_ATTEMPTS && still_wanted(playback, &job.key) {
+                    log::warn!(
+                        "audio decode failed for {} (try {attempts}): {error}; retrying",
+                        job.spec.path
+                    );
+                    std::thread::sleep(DECODE_RETRY[usize::from(attempts) - 1]);
+                    // The key stays in `decoding`: no edit can queue it a
+                    // second time while this retry waits.
+                    let mut jobs = locked(&playback.queue.jobs);
+                    jobs.push_back(DecodeJob {
+                        attempt: attempts,
+                        ..job
+                    });
+                    playback.queue.available.notify_one();
+                    continue;
+                }
+                report(
+                    playback.events.as_ref(),
+                    format!("audio decode failed for {}: {error}", job.spec.path),
+                );
+            }
         }
         locked(&playback.decoding).remove(&job.key);
         playback.resync();
     }
+}
+
+/// Whether the timeline still names the span under `key`.
+fn still_wanted(playback: &Playback, key: &str) -> bool {
+    locked(&playback.specs)
+        .iter()
+        .any(|spec| decode_key(spec) == key)
 }
 
 /// Which files a sweep of `directory` should delete to fit `budget` bytes:

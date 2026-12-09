@@ -50,6 +50,15 @@ interface PreviewBridge {
     fun duration(): Double
     fun isPlaying(): Boolean
 
+    /**
+     * How many sound failures the playback has reported; the editor says so
+     * when the count grows. Always zero for the stand-in.
+     */
+    fun audioTrouble(): Long = 0L
+
+    /** The last sound failure, in English, for the log beside the count. */
+    fun audioTroubleText(): String = ""
+
     /** Lets the preview's device and audio stream go. */
     fun release()
 
