@@ -71,7 +71,7 @@ fun stickerName(card: ShapeCard): String = LOOKS[card.id]?.label ?: card.id
  */
 @Composable
 fun StickersPanel(cards: List<ShapeCard>, onPick: (ShapeCard) -> Unit, onClose: () -> Unit) {
-    ToolPanel("贴纸", onClose = onClose, scope = "作用于：当前项目（贴纸落在播放头处的上层轨）") {
+    ToolPanel("图形贴纸", onClose = onClose, scope = "作用于：当前项目（贴纸落在播放头处的上层轨）") {
         if (cards.isEmpty()) {
             PanelLabel("贴纸即将推出。")
             return@ToolPanel
@@ -88,7 +88,7 @@ private fun StickerCard(card: ShapeCard, onClick: () -> Unit) {
     val path = remember(card.id) { look?.let { PathParser().parsePathString(it.path).toPath() } }
     val tint = ConcatColors.fg
     Column(
-        Modifier.width(64.dp).clip(RoundedCornerShape(Radii.md)).clickable(onClickLabel = "添加${stickerName(card)}", onClick = onClick)
+        Modifier.width(64.dp).clip(RoundedCornerShape(Radii.md)).clickable(onClick = onClick)
             .semantics { contentDescription = stickerName(card) }
             .padding(Spacing.xs),
         horizontalAlignment = Alignment.CenterHorizontally,

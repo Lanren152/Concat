@@ -274,9 +274,8 @@ fun ProjectsScreen(
         item(span = { GridItemSpan(maxLineSpan) }) { NewProjectCard { creating = "" } }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                QuickAction(ConcatIcons.Rows, "字幕", Modifier.weight(1f)) { creating = "captions" }
-                QuickAction(ConcatIcons.Waveform, "朗读", Modifier.weight(1f)) { creating = "speech" }
-                QuickAction(ConcatIcons.Slot, "模板", Modifier.weight(1f), note = "即将推出", enabled = false) {}
+                QuickAction(ConcatIcons.Rows, "新建并做字幕", Modifier.weight(1f)) { creating = "captions" }
+                QuickAction(ConcatIcons.Waveform, "新建并做朗读", Modifier.weight(1f)) { creating = "speech" }
             }
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -362,7 +361,7 @@ private fun NewProjectCard(onClick: () -> Unit) {
         Modifier.fillMaxWidth().height(128.dp).clip(RoundedCornerShape(Radii.xl))
             .background(Brush.linearGradient(listOf(Color(0xFF2A3A10), ConcatColors.launchRaised, ConcatColors.launchPanel)))
             .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.xl))
-            .clickable(onClickLabel = "新建项目", onClick = onClick)
+            .clickable(onClick = onClick)
             .semantics { contentDescription = "新建项目，视频、照片和声音，在手机上剪辑" },
         contentAlignment = Alignment.CenterStart,
     ) {

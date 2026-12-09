@@ -34,12 +34,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -67,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -80,6 +84,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -108,7 +114,9 @@ import app.concat.editor.concat
 import app.concat.editor.ui.components.AccentButton
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.IconAction
+import app.concat.editor.ui.components.LocalPanelChrome
 import app.concat.editor.ui.components.LocalPanelScope
+import app.concat.editor.ui.components.PanelChrome
 import app.concat.editor.ui.components.ToolButton
 import app.concat.editor.ui.timecode
 import app.concat.editor.ui.icons.ConcatIcons
@@ -125,7 +133,7 @@ import org.json.JSONObject
 /** A tool's options, open above the toolbar or as a page of its own. */
 private enum class Panel {
     Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, Animation, Freeze, Keyframes,
-    TextNew, TextEdit, CaptionText, Effects, Filters, Transitions, Aspect, Background,
+    TextNew, TextEdit, CaptionText, Effects, Transitions, Aspect, Background,
     Captions, Speech, Voiceover, Stickers, Cover, Denoise,
 }
 
@@ -143,7 +151,12 @@ private const val ORDER_TOOLBAR = 5f
 private val CLIP_PANELS = setOf(
     Panel.Speed, Panel.ClipAudio, Panel.ClipTiming, Panel.Transform, Panel.Crop, Panel.Mask,
     Panel.Cutout, Panel.Animation, Panel.Freeze, Panel.Keyframes, Panel.TextEdit, Panel.CaptionText,
-    Panel.Effects, Panel.Filters, Panel.Transitions,
+    Panel.Effects, Panel.Transitions,
+)
+
+/** The panels long enough to earn the expand control; the rest stay docked. */
+private val EXPANDABLE_PANELS = setOf(
+    Panel.Captions, Panel.Speech, Panel.TextNew, Panel.TextEdit, Panel.Mask, Panel.Cutout, Panel.Effects,
 )
 
 /** One tool of the bottom toolbar. [group] and [hint] sort and explain it in 更多工具. */
@@ -205,6 +218,9 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     }
     var shownPanel by remember { mutableStateOf(panel) }
     if (panel != null) shownPanel = panel
+    // A long panel may take the preview's room; every panel starts docked.
+    var panelExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(panel) { panelExpanded = false }
     // The tools past the toolbar's five, while the 更多 sheet shows them.
     var moreTools by remember { mutableStateOf<List<Tool>>(emptyList()) }
     // Which mask layer the panel and the preview's handles edit.
@@ -353,6 +369,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     { up -> model.swapWithNeighbor(clip.id, up) },
                     closePanel,
                     allowLaneMove = captionIndex < 0,
+                    title = if (captionIndex >= 0) "调这句时间" else "位置与时长",
                 )
             }
             Panel.Transform -> selected?.let { clip ->
@@ -397,20 +414,18 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     closePanel,
                 )
             }
-            Panel.Effects -> selected?.let { PackagePanel(Shelf.Effects, catalogue, model, onMore = {
+            Panel.Effects -> EffectsPanel(catalogue, model, onMore = { shelf ->
                 catalogueAdjust = false
-                catalogueShelf = Shelf.Effects
-            }, onClose = closePanel) }
-            Panel.Filters -> selected?.let { PackagePanel(Shelf.Filters, catalogue, model, onMore = {
-                catalogueAdjust = false
-                catalogueShelf = Shelf.Filters
-            }, onClose = closePanel) }
+                catalogueShelf = shelf
+                panel = null
+            }, onClose = closePanel)
             Panel.Transitions -> PackagePanel(Shelf.Transitions, catalogue, model, onMore = {
                 catalogueAdjust = false
                 catalogueShelf = Shelf.Transitions
+                panel = null
             }, onClose = closePanel)
             Panel.Aspect -> view?.let { v -> AspectPanel(v, { model.setAspect(it.width, it.height) }, closePanel) }
-            Panel.Background -> BackgroundPanel(model::setBackground, model::setBackgroundPicture, closePanel)
+            Panel.Background -> BackgroundPanel(view?.background, model::setBackground, model::setBackgroundPicture, closePanel)
             Panel.Cover -> CoverPanel(
                 ui.cover,
                 named = view?.cover != null,
@@ -421,7 +436,17 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             )
             Panel.Stickers -> StickersPanel(ui.stickers, { card -> model.addSticker(card, stickerName(card)) }, closePanel)
             Panel.Captions -> CaptionsSheet(captions, model, preferClip = selected?.id, onDismiss = closePanel)
-            Panel.Speech -> SpeechSheet(speech, model, onDismiss = closePanel, textClipId = speechText)
+            Panel.Speech -> SpeechSheet(
+                speech,
+                model,
+                onDismiss = closePanel,
+                textClipId = speechText,
+                title = when {
+                    captionIndex >= 0 -> "朗读这句"
+                    speechText != null && selected?.kind == ClipKind.Text -> "朗读这段"
+                    else -> "文字朗读"
+                },
+            )
             Panel.Voiceover -> VoiceoverSheet(voiceover, model, onDismiss = closePanel)
             Panel.Denoise -> DenoisePanel(
                 enabled = model.denoiseLayer() != null,
@@ -442,7 +467,10 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     BoxWithConstraints(Modifier.fillMaxSize().background(ConcatColors.page).systemBarsPadding().displayCutoutPadding()) {
         val total = maxHeight
         val imeVisible = WindowInsets.isImeVisible
+        // The keyboard and an expanded panel both need the preview's room;
+        // the transport and the toolbar stay reachable either way.
         val previewHeight: Dp = when {
+            imeVisible || (panel != null && panelExpanded) -> 0.dp
             fullscreen -> total - Dimens.topBar - Dimens.transport
             listMode -> total * 0.22f
             else -> total * Dimens.PREVIEW_SHARE
@@ -591,8 +619,18 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                             visible = true,
                             modifier = Modifier.align(Alignment.BottomCenter).semantics { traversalIndex = 1f },
                         ) {
-                            CompositionLocalProvider(LocalPanelScope provides panelScope) {
-                                Box(Modifier.fillMaxWidth().heightIn(max = room)) { panelContent(shownPanel) }
+                            val long = shownPanel in EXPANDABLE_PANELS
+                            CompositionLocalProvider(
+                                LocalPanelScope provides panelScope,
+                                LocalPanelChrome provides PanelChrome(long, panelExpanded) { panelExpanded = !panelExpanded },
+                            ) {
+                                Box(
+                                    Modifier.fillMaxWidth()
+                                        .then(
+                                            if (panelExpanded) Modifier.height(room.coerceAtMost(620.dp))
+                                            else Modifier.heightIn(max = room),
+                                        ),
+                                ) { panelContent(shownPanel) }
                             }
                         }
                     }
@@ -647,13 +685,23 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             }
         }
 
-        // What the editor has to say, the system's way: a toast the phone's
-        // own reader picks up like any other, gone by itself.
+        // What the editor has to say, on screen and in the live region: a
+        // Toast is short, can be cut off, and leaves nothing to re-read.
         ui.message?.let { message ->
             LaunchedEffect(ui.messageStamp) {
-                android.widget.Toast.makeText(application, message, android.widget.Toast.LENGTH_SHORT).show()
                 delay(3500)
                 model.dismissMessage()
+            }
+            Box(
+                Modifier.align(Alignment.TopCenter).padding(top = Dimens.topBar + 8.dp).padding(horizontal = 24.dp)
+                    .clip(RoundedCornerShape(Radii.lg)).background(ConcatColors.launchRaised)
+                    .semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = message
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(message, style = ConcatType.caption, color = ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
             }
         }
         if (moreTools.isNotEmpty()) {
@@ -776,7 +824,11 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     canvasSheet = false
                     panel = Panel.Cover
                 },
-                SheetEntry("清理未使用素材（${unusedMedia.size} 个）", "删掉时间轴已经不再引用的文件") {
+                SheetEntry(
+                    "清理未使用素材（${unusedMedia.size} 个）",
+                    if (unusedMedia.isEmpty()) "现在没有可清理的素材" else "删掉时间轴已经不再引用的文件",
+                    enabled = unusedMedia.isNotEmpty(),
+                ) {
                     canvasSheet = false
                     purgeOpen = unusedMedia.isNotEmpty()
                 },
@@ -895,7 +947,7 @@ private fun Transport(
     ) {
         Box(
             Modifier.clip(RoundedCornerShape(Radii.sm))
-                .clickable(enabled = duration > 0, onClickLabel = "跳转时间", onClick = onJump)
+                .clickable(enabled = duration > 0, onClick = onJump)
                 .semantics { contentDescription = "当前 ${position.toInt()} 秒，全长 ${duration.toInt()} 秒，跳转时间" }
                 .padding(horizontal = Spacing.xs, vertical = 6.dp),
         ) {
@@ -925,7 +977,7 @@ private fun Transport(
 private fun SeekButton(label: String, speak: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.height(44.dp).clip(RoundedCornerShape(Radii.sm))
-            .clickable(enabled = enabled, onClickLabel = speak, onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = speak }
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
@@ -989,11 +1041,13 @@ private fun MoreToolsSheet(tools: List<Tool>, onPick: (Tool) -> Unit, onDismiss:
         containerColor = ConcatColors.launchPanel,
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = Spacing.md).padding(bottom = Spacing.lg),
-            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+            Modifier.fillMaxWidth().fillMaxHeight(0.72f).verticalScroll(rememberScrollState()).padding(horizontal = Spacing.md).padding(bottom = Spacing.lg).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text("更多工具（${tools.size}）", style = ConcatType.heading, color = ConcatColors.fg)
-            Text("按功能分组，小格排布；每一项的说明用读屏听。", style = ConcatType.caption, color = ConcatColors.fgMuted)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("更多工具（${tools.size}）", style = ConcatType.heading, color = ConcatColors.fg, modifier = Modifier.weight(1f))
+                IconAction(ConcatIcons.Check, "完成", onDismiss, size = 20.dp, box = 40.dp)
+            }
             // Small squares, four to a row, under one heading per group: the
             // whole set stays in view without filling the screen.
             val groups = tools.groupBy { it.group ?: "其他" }
@@ -1002,10 +1056,10 @@ private fun MoreToolsSheet(tools: List<Tool>, onPick: (Tool) -> Unit, onDismiss:
                     group,
                     style = ConcatType.label,
                     color = ConcatColors.fgMuted,
-                    modifier = Modifier.padding(top = Spacing.xs, bottom = 2.dp).semantics { heading() },
+                    modifier = Modifier.padding(top = 2.dp).semantics { heading() },
                 )
                 for (row in items.chunked(4)) {
-                    Row(Modifier.fillMaxWidth().height(62.dp), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                    Row(Modifier.fillMaxWidth().height(56.dp), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                         for (tool in row) {
                             ToolButton(
                                 tool.icon,
@@ -1027,7 +1081,7 @@ private fun MoreToolsSheet(tools: List<Tool>, onPick: (Tool) -> Unit, onDismiss:
 }
 
 /** One line of a project menu: what it does, and one plain sentence more. */
-private class SheetEntry(val label: String, val hint: String, val onClick: () -> Unit)
+private class SheetEntry(val label: String, val hint: String, val enabled: Boolean = true, val onClick: () -> Unit)
 
 /** The project's own menus: a single column of named rows, each with its one-line explanation. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1039,16 +1093,20 @@ private fun ListSheet(title: String, scope: String, entries: List<SheetEntry>, o
         containerColor = ConcatColors.launchPanel,
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = Spacing.md).padding(bottom = Spacing.lg),
+            Modifier.fillMaxWidth().fillMaxHeight(0.72f).verticalScroll(rememberScrollState()).padding(horizontal = Spacing.md).padding(bottom = Spacing.lg).navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
-            Text(title, style = ConcatType.heading, color = ConcatColors.fg)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = ConcatType.heading, color = ConcatColors.fg, modifier = Modifier.weight(1f))
+                IconAction(ConcatIcons.Check, "完成", onDismiss, size = 20.dp, box = 40.dp)
+            }
             Text(scope, style = ConcatType.caption, color = ConcatColors.fgMuted)
             for (entry in entries) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(Radii.md))
-                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = entry.onClick)
+                        .clickable(enabled = entry.enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = entry.onClick)
                         .semantics { contentDescription = "${entry.label}，${entry.hint}" }
+                        .alpha(if (entry.enabled) 1f else 0.4f)
                         .padding(horizontal = Spacing.sm, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1104,7 +1162,7 @@ private fun Toolbar(
                 if (back != null) {
                     Box(
                         Modifier.width(44.dp).fillMaxHeight().clip(RoundedCornerShape(Radii.md))
-                            .clickable(onClickLabel = "取消选中当前片段，回到项目与画布", onClick = back.onClick)
+                            .clickable(onClick = back.onClick)
                             .semantics { contentDescription = "取消选中" },
                         contentAlignment = Alignment.Center,
                     ) { ConcatIcon(back.icon, size = 22.dp) }
@@ -1256,12 +1314,8 @@ private fun toolsFor(
             add(Tool(ConcatIcons.Wand, "出入与循环动画", active = panel == Panel.Animation, onClick = open(Panel.Animation), group = GROUP_LOOK, hint = "进入、退出和一直循环的动效。"))
             add(Tool(ConcatIcons.Keyframe, "属性关键帧", active = panel == Panel.Keyframes, onClick = open(Panel.Keyframes), group = GROUP_LOOK, hint = "给缩放、位置、旋转、不透明度打点。"))
         }
-        add(Tool(ConcatIcons.Sparkle, "特效", active = panel == Panel.Effects, onClick = open(Panel.Effects), group = GROUP_LOOK, hint = "画面或声音的特效包。"))
-        if (selected.kind != ClipKind.Audio) {
-            add(Tool(ConcatIcons.Filter, "滤镜", active = panel == Panel.Filters, onClick = open(Panel.Filters), group = GROUP_LOOK, hint = "套一层色调滤镜。"))
-        }
-        add(Tool(ConcatIcons.Sliders, "调整", onClick = { a.catalogue(Shelf.Effects, true) }, group = GROUP_LOOK, hint = "逐项调这个片段已有的特效参数。"))
-        if (picture && selected.trackId == mainTrackId) {
+        add(Tool(ConcatIcons.Sparkle, "效果与滤镜", active = panel == Panel.Effects, onClick = open(Panel.Effects), group = GROUP_LOOK, hint = "滤镜、画面特效与音频特效，面板里切换。"))
+        if (picture && selected.trackId == mainTrackId && selected.start > 0.01) {
             add(Tool(ConcatIcons.Transition, "段前加转场", active = panel == Panel.Transitions, onClick = open(Panel.Transitions), group = GROUP_MAIN, hint = "在这一段开头和前一段之间加转场。"))
         }
     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -65,6 +66,7 @@ import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.PanelLabel
 import app.concat.editor.ui.components.OptionRow
+import app.concat.editor.ui.components.ToggleChip
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.icons.ConcatIcons
@@ -244,12 +246,7 @@ fun ClipAudioPanel(
                 onVolume(preset)
             },
         )
-        ChoiceChip(
-            if (clip.muted) "取消静音" else "静音此片段",
-            selected = clip.muted,
-            onClick = onMute,
-            action = true,
-        )
+        ToggleChip("静音此片段", checked = clip.muted, onToggle = onMute)
         ValueSlider("淡入", fadeIn, 0f..most, { "%.1fs".format(it) }, onChange = { fadeIn = it }, onDone = { onFades(fadeIn.toDouble(), fadeOut.toDouble()) })
         ValueSlider("淡出", fadeOut, 0f..most, { "%.1fs".format(it) }, onChange = { fadeOut = it }, onDone = { onFades(fadeIn.toDouble(), fadeOut.toDouble()) })
         PanelLabel("静音只作用于这一段；淡入淡出让这一段的声音从无到有、从有到无。")
@@ -301,12 +298,7 @@ fun DenoisePanel(
 ) {
     var value by remember(enabled) { mutableFloatStateOf(strength.toFloat()) }
     ToolPanel("全片降噪", onClose = onClose, scope = "作用于：全片所有声音（跨所有轨道）") {
-        ChoiceChip(
-            if (enabled) "已开启：点此关闭全片降噪" else "开启全片降噪",
-            selected = enabled,
-            onClick = onToggle,
-            action = true,
-        )
+        ToggleChip("全片降噪", checked = enabled, onToggle = onToggle)
         if (enabled) {
             SectionLabel("场景")
             OptionRow(
@@ -394,9 +386,10 @@ fun TextPanel(
     val italic = style.optBoolean("italic")
 
     ToolPanel(
-        if (existing == null) "添加文字" else "改字与样式",
+        if (existing == null) "新建文字" else "改字与样式",
         onClose = onClose,
         onConfirm = ::save,
+        onCancel = onClose,
         modifier = Modifier.imePadding(),
         scope = if (existing == null) "作用于：新建文字片段（放在播放头）" else "作用于：当前文字片段「${existing.name.take(16)}」",
     ) {
@@ -510,6 +503,8 @@ fun PackagePanel(
     editor: EditorViewModel,
     onMore: () -> Unit,
     onClose: () -> Unit,
+    title: String = shelf.title,
+    leading: @Composable ColumnScope.() -> Unit = {},
 ) {
     val state by catalogue.ui.collectAsStateWithLifecycle()
     val editorUi by editor.ui.collectAsStateWithLifecycle()
@@ -530,11 +525,12 @@ fun PackagePanel(
     val applied = links.map { it.third.id }.toSet()
 
     ToolPanel(
-        shelf.title,
+        title,
         onClose = onClose,
         actions = { GhostButton("全部", onMore, icon = ConcatIcons.Search, height = 32.dp, modifier = Modifier.padding(end = Spacing.sm)) },
         padding = androidx.compose.foundation.layout.PaddingValues(vertical = Spacing.xs),
     ) {
+        leading()
         when {
             !state.loaded -> PanelLabel("加载中…", Modifier.padding(horizontal = Spacing.lg))
             state.error != null -> PanelLabel(state.error ?: "", Modifier.padding(horizontal = Spacing.lg))
@@ -573,6 +569,37 @@ fun PackagePanel(
             LinkStrength(clip, newest.first, newest.second, newest.third, pkg, knob, editor)
         }
     }
+}
+
+/**
+ * The one effects entry: filters and effects share a panel, chosen by a row
+ * of two chips. The thin shelves stay one tap deep; the full catalogue is a
+ * deliberate 全部 that leaves the dock rather than stacking over it.
+ */
+@Composable
+fun EffectsPanel(
+    catalogue: CatalogueViewModel,
+    editor: EditorViewModel,
+    onMore: (Shelf) -> Unit,
+    onClose: () -> Unit,
+) {
+    var shelf by remember { mutableStateOf(Shelf.Effects) }
+    PackagePanel(
+        shelf,
+        catalogue,
+        editor,
+        onMore = { onMore(shelf) },
+        onClose = onClose,
+        title = "效果与滤镜",
+        leading = {
+            OptionRow(
+                options = listOf(Shelf.Effects, Shelf.Filters),
+                selected = shelf,
+                label = { if (it == Shelf.Effects) "特效" else "滤镜" },
+                onSelect = { shelf = it },
+            )
+        },
+    )
 }
 
 @Composable
@@ -701,8 +728,9 @@ fun AspectPanel(view: ProjectView, onPick: (AspectChoice) -> Unit, onClose: () -
 private val BACKGROUNDS = listOf("#000000", "#ffffff", "#1e1e22", "#cbf53f", "#ff375f", "#0a84ff", "#ffd60a", "#bf5af2")
 
 @Composable
-fun BackgroundPanel(onPick: (JSONObject) -> Unit, onPicture: (android.net.Uri?) -> Unit, onClose: () -> Unit) {
-    var blur by remember { mutableFloatStateOf(0.6f) }
+fun BackgroundPanel(current: JSONObject?, onPick: (JSONObject) -> Unit, onPicture: (android.net.Uri?) -> Unit, onClose: () -> Unit) {
+    val kind = current?.optString("kind").orEmpty()
+    var blur by remember(current?.toString()) { mutableFloatStateOf((current?.optDouble("amount", 0.6) ?: 0.6).toFloat()) }
     var hex by remember { mutableStateOf("") }
     val valid = Regex("^#[0-9a-fA-F]{6}$").matches(hex)
     val pickPicture = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -711,23 +739,28 @@ fun BackgroundPanel(onPick: (JSONObject) -> Unit, onPicture: (android.net.Uri?) 
     ToolPanel("画布背景", onClose = onClose, scope = "作用于：全片画布的最底层") {
         PanelLabel("位于主轨道下方，画面没铺满时的背景。")
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            ChoiceChip("无", selected = false, onClick = { onPick(JSONObject().put("kind", "none")) }, action = true)
-            ChoiceChip("图片", selected = false, onClick = {
+            ChoiceChip("无", selected = kind == "none" || kind.isBlank(), onClick = { onPick(JSONObject().put("kind", "none")) })
+            ChoiceChip("图片", selected = kind == "picture", onClick = {
                 pickPicture.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }, action = true)
+            })
         }
         SectionLabel("模糊主画面")
         ValueSlider("模糊", blur, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { blur = it }, onDone = {
             onPick(JSONObject().put("kind", "blur").put("amount", blur.toDouble()))
         })
         SectionLabel("颜色")
+        val pickedColour = current?.optString("color").orEmpty()
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for (colour in BACKGROUNDS) {
+                val picked = kind == "color" && colour.equals(pickedColour, ignoreCase = true)
                 Box(
                     Modifier.size(40.dp).clip(RoundedCornerShape(Radii.sm)).background(colourOf(colour))
-                        .border(1.dp, ConcatColors.lineStrong, RoundedCornerShape(Radii.sm))
+                        .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, RoundedCornerShape(Radii.sm))
                         .clickable(role = androidx.compose.ui.semantics.Role.Button) { onPick(JSONObject().put("kind", "color").put("color", colour)) }
-                        .semantics { contentDescription = "背景色：${colourName(colour)}" },
+                        .semantics {
+                            contentDescription = "背景色：${colourName(colour)}"
+                            if (picked) stateDescription = "已选"
+                        },
                 )
             }
         }

@@ -23,6 +23,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -256,7 +259,9 @@ fun CutoutSheet(
     }
     ToolPanel("智能抠像", onClose = onDismiss, padding = PaddingValues(0.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            ui.error?.let { Text(it, color = ConcatColors.warn, fontSize = 12.sp) }
+            ui.error?.let {
+                Text(it, color = ConcatColors.warn, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
             SectionLabel("主体")
             ChoiceChips(listOf("auto", "person", "object"), ui.subject, {
                 when (it) {

@@ -514,6 +514,7 @@ fun SpeechSheet(
     editor: EditorViewModel,
     onDismiss: () -> Unit,
     textClipId: String? = null,
+    title: String = "文字朗读",
 ) {
     val ui by speech.ui.collectAsStateWithLifecycle()
     val context = editor.getApplication<Application>()
@@ -556,7 +557,7 @@ fun SpeechSheet(
     }
 
     ToolPanel(
-        "文字朗读",
+        title,
         onClose = close,
         scroll = false,
         padding = PaddingValues(0.dp),
@@ -567,7 +568,7 @@ fun SpeechSheet(
         },
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding().heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ui.error?.let {

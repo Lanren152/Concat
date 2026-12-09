@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,12 +56,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.CollectionInfo
+import androidx.compose.ui.semantics.CollectionItemInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collectionInfo
+import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -74,6 +81,10 @@ import app.concat.editor.ui.theme.ConcatColors
 import app.concat.editor.ui.theme.ConcatType
 import app.concat.editor.ui.theme.Radii
 import app.concat.editor.ui.theme.Spacing
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /** One of the desktop's glyphs, tinted. */
 @Composable
@@ -97,10 +108,11 @@ fun IconAction(
         modifier
             .size(box)
             .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label }
             .alpha(if (enabled) 1f else 0.35f),
         contentAlignment = Alignment.Center,
-    ) { ConcatIcon(icon, tint = tint, size = size, label = label) }
+    ) { ConcatIcon(icon, tint = tint, size = size, label = null) }
 }
 
 /** The primary action: solid lime, dark ink. */
@@ -187,7 +199,13 @@ fun ChoiceChip(
     }
 }
 
-/** A labelled slider with its value on the right, lime on a dark rail. */
+/**
+ * A labelled slider with its value on the right and a step button at each end:
+ * the track for fingers, 减 / 加 for a reader. A step writes on release (a
+ * press repeats after 400ms), so one change is one undo, and the access
+ * actions write at once — a TalkBack action must reach the engine, not just
+ * the label.
+ */
 @Composable
 fun ValueSlider(
     label: String,
@@ -199,43 +217,155 @@ fun ValueSlider(
     steps: Int = 0,
     onDone: () -> Unit = {},
 ) {
+    val shown = value.coerceIn(range)
+    val span = (range.endInclusive - range.start).coerceAtLeast(1e-3f)
+    val tick = if (steps > 0) span / (steps + 1) else span / 20f
+    fun write(next: Float) = onChange(next.coerceIn(range))
     Column(modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = ConcatType.label, color = ConcatColors.fgMuted, modifier = Modifier.weight(1f).clearAndSetSemantics {})
-            Text(describe(value), style = ConcatType.timecode, color = ConcatColors.accent, modifier = Modifier.clearAndSetSemantics {})
+            Text(describe(shown), style = ConcatType.timecode, color = ConcatColors.accent, modifier = Modifier.clearAndSetSemantics {})
         }
-        Slider(
-            value = value.coerceIn(range),
-            onValueChange = onChange,
-            onValueChangeFinished = onDone,
-            valueRange = range,
-            steps = steps,
-            colors = SliderDefaults.colors(
-                thumbColor = ConcatColors.fgHot,
-                activeTrackColor = ConcatColors.accent,
-                inactiveTrackColor = ConcatColors.fieldActive,
-                activeTickColor = ConcatColors.onAccent,
-                inactiveTickColor = ConcatColors.fgDim,
-            ),
-            // The name and the formatted value are spoken by the slider itself:
-            // a reader hears "音量, 150%" on one focus, and can step it by action.
-            modifier = Modifier.height(36.dp).semantics {
-                contentDescription = label
-                stateDescription = describe(value.coerceIn(range))
-                val span = (range.endInclusive - range.start).coerceAtLeast(1e-3f)
-                val tick = if (steps > 0) span / (steps + 1) else span / 20f
-                customActions = listOf(
-                    CustomAccessibilityAction("增加") {
-                        onChange((value + tick).coerceAtMost(range.endInclusive))
-                        true
-                    },
-                    CustomAccessibilityAction("减小") {
-                        onChange((value - tick).coerceAtLeast(range.start))
-                        true
-                    },
-                )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            HoldStepButton("−", "${label}减一档", step = {
+                write((shown - tick).coerceAtLeast(range.start))
+            }, commit = onDone)
+            Slider(
+                value = shown,
+                onValueChange = onChange,
+                onValueChangeFinished = onDone,
+                valueRange = range,
+                steps = steps,
+                colors = SliderDefaults.colors(
+                    thumbColor = ConcatColors.fgHot,
+                    activeTrackColor = ConcatColors.accent,
+                    inactiveTrackColor = ConcatColors.fieldActive,
+                    activeTickColor = ConcatColors.onAccent,
+                    inactiveTickColor = ConcatColors.fgDim,
+                ),
+                // The name and the formatted value are spoken by the slider itself:
+                // a reader hears "音量, 150%" on one focus, and can step it by action.
+                modifier = Modifier.weight(1f).height(36.dp).semantics {
+                    contentDescription = label
+                    stateDescription = describe(shown)
+                    customActions = listOf(
+                        CustomAccessibilityAction("增加") {
+                            onChange((shown + tick).coerceAtMost(range.endInclusive))
+                            onDone()
+                            true
+                        },
+                        CustomAccessibilityAction("减小") {
+                            onChange((shown - tick).coerceAtLeast(range.start))
+                            onDone()
+                            true
+                        },
+                    )
+                },
+            )
+            HoldStepButton("+", "${label}加一档", step = {
+                write((shown + tick).coerceAtMost(range.endInclusive))
+            }, commit = onDone)
+        }
+    }
+}
+
+/**
+ * The − / + beside a track. The glyph is visual only; a reader hears the
+ * Chinese word. A tap steps once, a press past 400ms repeats every 120ms,
+ * and the write lands once on release so the undo stack stays one entry.
+ */
+@Composable
+private fun HoldStepButton(symbol: String, speak: String, step: () -> Unit, commit: () -> Unit) {
+    val currentStep by rememberUpdatedState(step)
+    val currentCommit by rememberUpdatedState(commit)
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(ConcatColors.raised)
+            .semantics {
+                contentDescription = speak
+                role = Role.Button
+                onClick(label = speak) { currentStep(); currentCommit(); true }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(onPress = {
+                    var repeats = 0
+                    coroutineScope {
+                        val repeater = launch {
+                            delay(400L)
+                            while (isActive) {
+                                currentStep()
+                                repeats++
+                                delay(120L)
+                            }
+                        }
+                        tryAwaitRelease()
+                        repeater.cancel()
+                    }
+                    if (repeats == 0) currentStep()
+                    currentCommit()
+                })
             },
-        )
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(symbol, style = ConcatType.label, color = ConcatColors.fg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+    }
+}
+
+/**
+ * A change of one step for a value that lives in rows rather than on a track:
+ * the timeline's 缩短 / 延长, a caption's 开始 / 时长. Visual glyph optional.
+ */
+@Composable
+fun StepAdjustButton(
+    text: String,
+    speak: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(Radii.sm))
+            .background(ConcatColors.raised)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = speak }
+            .alpha(if (enabled) 1f else 0.4f)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = ConcatType.caption, color = ConcatColors.fg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+    }
+}
+
+/** A setting that is on or off: a switch to a reader, never a chosen option. */
+@Composable
+fun ToggleChip(
+    text: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier
+            .height(32.dp)
+            .clip(shape)
+            .background(if (checked) ConcatColors.accentSoft else ConcatColors.raised)
+            .border(1.dp, if (checked) ConcatColors.accent else Color.Transparent, shape)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = { onToggle() })
+            .semantics {
+                contentDescription = text
+                stateDescription = if (checked) "已开启" else "已关闭"
+            }
+            .alpha(if (enabled) 1f else 0.4f)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = ConcatType.label, color = if (checked) ConcatColors.accent else ConcatColors.fg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -246,15 +376,24 @@ fun ValueSlider(
  */
 val LocalPanelScope = compositionLocalOf<String?> { null }
 
+/** The panel's height control, set once around every panel: only long ones offer it. */
+data class PanelChrome(
+    val expandable: Boolean = false,
+    val expanded: Boolean = false,
+    val onToggle: (() -> Unit)? = null,
+)
+
+val LocalPanelChrome = compositionLocalOf { PanelChrome() }
+
 /**
- * A tool's options. [page] false is the dock over the bottom of the timeline,
- * above the toolbar, so the preview stays in sight. True is a full page for a
- * tool that needs a list, the keyboard or a long job: its own header says
- * 返回编辑器, and it covers the editor while it is open.
+ * A tool's options, docked over the bottom of the timeline so the preview
+ * and the transport stay in sight. One header for every panel: the title
+ * (where a reader lands), the scope line, an optional expand control and
+ * one 完成 at the far right. Closing never hides which panel is open.
  *
- * [scope] says what the panel changes. A clip panel may leave it null and
- * take the one the editor set around every panel; everything else must pass
- * its own line, so no screen is ever silent about what it acts on.
+ * [onConfirm] marks a delayed commit (a text draft): 完成 saves, and the
+ * body gets a 取消. Without it, 完成 only closes, because every change
+ * already went to the engine.
  */
 @Composable
 fun ToolPanel(
@@ -262,45 +401,37 @@ fun ToolPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     onConfirm: (() -> Unit)? = null,
+    onCancel: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
     scroll: Boolean = true,
     padding: PaddingValues = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.xs),
-    page: Boolean = false,
     scope: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val line = scope ?: LocalPanelScope.current
+    val chrome = LocalPanelChrome.current
     val head = remember { FocusRequester() }
     // A panel is a pane: it names itself, takes the reader's focus when it
     // opens, and nothing behind it is read while it is up.
-    LaunchedEffect(title, page) {
+    LaunchedEffect(title) {
         runCatching { head.requestFocus() }
     }
     Column(
         modifier
-            .then(
-                if (page) Modifier.fillMaxSize().background(ConcatColors.launchPanel).imePadding()
-                else Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = Radii.xl, topEnd = Radii.xl)).background(ConcatColors.launchPanel),
-            )
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(topStart = Radii.xl, topEnd = Radii.xl))
+            .background(ConcatColors.launchPanel)
             // Taps on the panel stay on the panel, never reaching the timeline below.
             .pointerInput(Unit) { detectTapGestures { } }
             .semantics { paneTitle = title },
     ) {
-        if (!page) {
-            Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(ConcatColors.lineStrong))
-            }
+        Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(ConcatColors.lineStrong))
         }
         Row(
-            Modifier.fillMaxWidth().height(if (page) 56.dp else 44.dp).padding(horizontal = Spacing.xs),
+            Modifier.fillMaxWidth().height(44.dp).padding(horizontal = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconAction(
-                if (page) ConcatIcons.ChevronLeft else ConcatIcons.Close,
-                if (page) "返回编辑器" else "关闭",
-                onClose,
-                size = 20.dp,
-            )
             Text(
                 title,
                 style = ConcatType.heading,
@@ -315,13 +446,25 @@ fun ToolPanel(
                 overflow = TextOverflow.Ellipsis,
             )
             actions()
-            if (onConfirm != null) {
-                Box(
-                    Modifier.padding(end = Spacing.xs).size(34.dp).clip(CircleShape).background(ConcatColors.accent)
-                        .clickable(role = Role.Button, onClickLabel = "完成", onClick = onConfirm),
-                    contentAlignment = Alignment.Center,
-                ) { ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 20.dp, label = "完成") }
+            if (chrome.expandable) {
+                IconAction(
+                    if (chrome.expanded) ConcatIcons.ChevronDown else ConcatIcons.ChevronUp,
+                    if (chrome.expanded) "还原面板高度" else "展开面板",
+                    { chrome.onToggle?.invoke() },
+                    size = 20.dp,
+                    box = 36.dp,
+                )
             }
+            if (onCancel != null) {
+                Box(
+                    Modifier.height(32.dp).clip(RoundedCornerShape(16.dp))
+                        .clickable(role = Role.Button, onClick = onCancel)
+                        .semantics { contentDescription = "取消" }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text("取消", style = ConcatType.label, color = ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {}) }
+            }
+            IconAction(ConcatIcons.Check, "完成", onConfirm ?: onClose, size = 20.dp, box = 40.dp)
         }
         line?.takeIf { it.isNotBlank() }?.let { scopeLine ->
             Text(
@@ -335,11 +478,7 @@ fun ToolPanel(
         }
         // Weighted, so a body taller than the room left scrolls (or clips)
         // inside it rather than pushing the header out.
-        val body = if (page) {
-            Modifier.weight(1f).fillMaxWidth().padding(padding)
-        } else {
-            Modifier.weight(1f, fill = false).fillMaxWidth().padding(padding)
-        }
+        val body = Modifier.weight(1f, fill = false).fillMaxWidth().padding(padding)
         Column(
             if (scroll) body.verticalScroll(rememberScrollState()) else body,
             verticalArrangement = Arrangement.spacedBy(Spacing.md),
@@ -418,6 +557,8 @@ fun OptionChip(
     progress: Float? = null,
     status: String? = null,
     action: Boolean = false,
+    index: Int? = null,
+    count: Int? = null,
 ) {
     val shape = RoundedCornerShape(16.dp)
     Box(
@@ -431,6 +572,9 @@ fun OptionChip(
             .semantics {
                 contentDescription = if (status.isNullOrBlank()) text else "$text，$status"
                 if (selected && !action) stateDescription = "已选"
+                if (index != null && count != null) {
+                    collectionItemInfo = CollectionItemInfo(0, 1, index, 1)
+                }
             }
             .alpha(if (enabled) 1f else 0.4f),
         contentAlignment = Alignment.Center,
@@ -473,22 +617,24 @@ fun <T> OptionRow(
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when {
             !expanded && options.size <= OPTION_ROW_MAX -> Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .semantics { collectionInfo = CollectionInfo(1, options.size) },
                 horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
             ) {
-                for (option in options) {
-                    OptionChip(label(option), option == selected, { onSelect(option) }, enabled = enabled(option), progress = progress(option), status = status(option))
+                options.forEachIndexed { i, option ->
+                    OptionChip(label(option), option == selected, { onSelect(option) }, enabled = enabled(option), progress = progress(option), status = status(option), index = i, count = options.size)
                 }
             }
             !expanded -> MeasuredOptionRow(options, selected, label, onSelect, enabled, status, progress) { expanded = true }
             else -> {
                 options.chunked(OPTION_ROW_MAX).forEach { row ->
                     Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            .semantics { collectionInfo = CollectionInfo(1, row.size) },
                         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                     ) {
-                        for (option in row) {
-                            OptionChip(label(option), option == selected, { onSelect(option) }, enabled = enabled(option), progress = progress(option), status = status(option))
+                        row.forEachIndexed { i, option ->
+                            OptionChip(label(option), option == selected, { onSelect(option) }, enabled = enabled(option), progress = progress(option), status = status(option), index = i, count = row.size)
                         }
                     }
                 }
@@ -514,7 +660,7 @@ private fun <T> MeasuredOptionRow(
         val gap = Spacing.xs.roundToPx()
         val chips = options.mapIndexed { index, option ->
             subcompose(index) {
-                OptionChip(label(option), option == selected, { onSelect(option) }, enabled = enabled(option), progress = progress(option), status = status(option))
+                OptionChip(label(option), option == selected, { onSelect(option) }, enabled = enabled(option), progress = progress(option), status = status(option), index = index, count = options.size)
             }.first()
         }
         // Reserve the widest form of 更多, choose the chips that fit, then say how many actually hide.

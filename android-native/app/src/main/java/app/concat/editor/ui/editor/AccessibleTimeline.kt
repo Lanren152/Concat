@@ -59,6 +59,7 @@ import app.concat.editor.api.ProjectView
 import app.concat.editor.api.Track
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.ToolPanel
+import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.icons.ConcatIcons
 import kotlin.math.roundToInt
 import app.concat.editor.ui.shortTimecode
@@ -125,22 +126,13 @@ fun AccessibleTimeline(
             Modifier.fillMaxWidth().padding(vertical = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("播放位置", style = ConcatType.label, color = ConcatColors.fgMuted)
-            Spacer(Modifier.width(Spacing.sm))
-            Slider(
-                value = position.toFloat().coerceIn(0f, total.toFloat()),
-                onValueChange = { onScrub(it.toDouble()) },
-                valueRange = 0f..total.toFloat(),
-                modifier = Modifier.weight(1f).semantics {
-                    contentDescription = "播放位置"
-                    stateDescription = "${shortTimecode(position)}，全长 ${shortTimecode(view.duration)}"
-                },
-            )
-            Spacer(Modifier.width(Spacing.sm))
-            Text(
-                "${shortTimecode(position)} / ${shortTimecode(view.duration)}",
-                style = ConcatType.timecode,
-                color = ConcatColors.accent,
+            ValueSlider(
+                "播放位置",
+                position.toFloat().coerceIn(0f, total.toFloat()),
+                0f..total.toFloat(),
+                { "${shortTimecode(it.toDouble())}，全长 ${shortTimecode(view.duration)}" },
+                onChange = { onScrub(it.toDouble()) },
+                modifier = Modifier.weight(1f),
             )
         }
         val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
@@ -244,7 +236,7 @@ private fun TrackHeader(
             color = ConcatColors.fg,
             modifier = Modifier
                 .clickable(onClick = onRename, role = Role.Button)
-                .semantics { contentDescription = "$state，双击重命名轨道" }
+                .semantics { contentDescription = "$state，重命名轨道" }
                 .padding(vertical = 4.dp),
         )
         Spacer(Modifier.weight(1f))
@@ -348,6 +340,8 @@ fun ClipTimingPanel(
     onClose: () -> Unit,
     /** A caption sentence stays on its lane: no 上轨 / 下轨. */
     allowLaneMove: Boolean = true,
+    /** The entry that opened it: 调这句时间 for a caption, 位置与时长 otherwise. */
+    title: String = "位置与时长",
 ) {
     val stepOptions = listOf(0.1, 0.5, 1.0, 5.0)
     var step by remember { mutableStateOf(0.5) }
@@ -378,7 +372,7 @@ fun ClipTimingPanel(
     val above = sameKind.getOrNull(index + 1)
     val below = sameKind.getOrNull(index - 1)
     fun moveTo(track: Track?) = track?.let { onMove(clip.id, clip.start, LaneTarget.Existing(it.id)) }
-    ToolPanel("位置与时长", onClose = onClose) {
+    ToolPanel(title, onClose = onClose) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
@@ -527,7 +521,7 @@ private fun ActionButton(
     Column(
         modifier.height(56.dp).clip(shape)
             .border(1.dp, if (enabled) ConcatColors.lineStrong else ConcatColors.line, shape)
-            .clickable(enabled = enabled, onClickLabel = speak, role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = speak }
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -551,7 +545,7 @@ private fun ActionButton(
 private fun TrackToggle(label: String, onClick: () -> Unit, speak: String = label) {
     Box(
         Modifier.height(36.dp).clip(RoundedCornerShape(Radii.sm))
-            .clickable(onClickLabel = speak, role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = speak }
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
@@ -583,8 +577,8 @@ private fun laneKindOf(view: ProjectView, track: Track, clips: List<Clip>): Lane
 
 private fun trackState(label: String, track: Track, clips: List<Clip>): String {
     val parts = mutableListOf(label)
-    if (clips.any { it.kind == ClipKind.Video || it.kind == ClipKind.Image }) parts += if (track.visible) "已显示" else "已隐藏"
-    if (clips.any { it.kind.hasSound }) parts += if (track.muted) "已静音" else "未静音"
+    if (clips.any { it.kind == ClipKind.Video || it.kind == ClipKind.Image } && !track.visible) parts += "已隐藏"
+    if (clips.any { it.kind.hasSound } && track.muted) parts += "已静音"
     return parts.joinToString("，")
 }
 

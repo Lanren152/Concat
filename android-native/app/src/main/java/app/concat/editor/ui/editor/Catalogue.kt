@@ -67,6 +67,7 @@ import app.concat.editor.api.PackageInfo
 import app.concat.editor.api.ParamInfo
 import app.concat.editor.concat
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.components.ValueSlider
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -305,21 +306,17 @@ private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> 
             val high = param.max.toFloat().coerceAtLeast(low + 1e-3f)
             val step = if (param.type == "int") param.step.coerceAtLeast(1.0) else param.step
             val steps = if (step > 0) (((high - low) / step).roundToInt() - 1).coerceIn(0, 200) else 0
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                val shown = if (param.type == "int" || step >= 1) "%.0f".format(value) else "%.2f".format(value)
-                Text("$shown${param.unit}", color = Palette.accent, fontSize = 12.sp)
-            }
-            Slider(
-                value = value.toFloat().coerceIn(low, high),
-                onValueChange = { raw ->
+            ValueSlider(
+                label,
+                value.toFloat().coerceIn(low, high),
+                low..high,
+                { raw -> (if (param.type == "int" || step >= 1) "%.0f".format(raw) else "%.2f".format(raw)) + param.unit },
+                onChange = { raw ->
                     var next = raw.toDouble()
                     if (step > 0) next = param.min + ((next - param.min) / step).roundToInt() * step
                     onChange(next.coerceIn(param.min, param.max))
                 },
-                valueRange = low..high,
                 steps = steps,
-                modifier = Modifier.semantics { contentDescription = label },
             )
         }
     }

@@ -38,6 +38,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -191,6 +194,14 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
     ToolPanel(
         "录音配音",
         onClose = close,
+        onConfirm = {
+            if (ui.state is VoiceoverState.Recording) {
+                voiceover.stop(editor)
+                onDismiss()
+            } else {
+                close()
+            }
+        },
         scroll = false,
         padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
         scope = "作用于：当前项目（录音落在播放头处）",
@@ -200,7 +211,9 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            ui.error?.let { Text(it, color = ConcatColors.warn, fontSize = 12.sp) }
+            ui.error?.let {
+                Text(it, color = ConcatColors.warn, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
             when (val state = ui.state) {
                 VoiceoverState.Idle -> {
                     SectionLabel("从麦克风录音，落在播放头处。")

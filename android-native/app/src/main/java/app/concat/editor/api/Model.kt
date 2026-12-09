@@ -161,6 +161,8 @@ data class ProjectView(
     val timelineId: String = "",
     /** The cover as the document holds it (`{"kind":"frame","time":s}` or `{"kind":"picture","path":..}`), or none. */
     val cover: JSONObject? = null,
+    /** The canvas fill under the picture (`{"kind":"none"|"color"|"blur"|"picture",...}`), or none. */
+    val background: JSONObject? = null,
 ) {
     val fps: Double get() = rateNum.toDouble() / rateDen.coerceAtLeast(1)
     val duration: Double get() = clips.maxOfOrNull { it.end } ?: 0.0
@@ -192,6 +194,7 @@ data class ProjectView(
                 rateNum = video?.optLong("rateNum") ?: settings.optLong("rateNum", 30),
                 rateDen = (video?.optLong("rateDen") ?: settings.optLong("rateDen", 1)).coerceAtLeast(1),
                 cover = project.optJSONObject("cover"),
+                background = timeline.optJSONObject("background"),
                 canUndo = json.optBoolean("canUndo"),
                 canRedo = json.optBoolean("canRedo"),
                 media = (project.optJSONArray("media") ?: JSONArray()).objects().map {

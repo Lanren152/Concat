@@ -64,6 +64,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -180,7 +181,12 @@ private fun rememberThumb(uri: Uri, isVideo: Boolean): Bitmap? {
 fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var videos by remember { mutableStateOf(true) }
-    var grid by remember { mutableStateOf(true) }
+    // A reader starts on the list: a grid of unnamed squares is a maze.
+    val talkback = remember {
+        (context.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager)
+            ?.isTouchExplorationEnabled == true
+    }
+    var grid by remember { mutableStateOf(!talkback) }
     var rows by remember { mutableStateOf<List<MediaRow>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var granted by remember { mutableStateOf(hasMediaPermission(context)) }
@@ -326,8 +332,11 @@ private fun PickerTab(label: String, active: Boolean, onClick: () -> Unit) {
             .height(36.dp)
             .clip(shape)
             .background(if (active) ConcatColors.accentSoft else ConcatColors.raised)
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = if (active) "$label，已选中" else label }
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = label
+                if (active) stateDescription = "已选"
+            }
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -408,7 +417,7 @@ private fun describeMedia(row: MediaRow, picked: Boolean): String = buildString 
     if (row.isVideo && row.durationMs > 0) append("，时长 ${clockText(row.durationMs)}")
     append("，${java.text.SimpleDateFormat("M月d日", java.util.Locale.getDefault()).format(java.util.Date(row.dateMs))}")
     append("，${sizeText(row.size)}")
-    if (picked) append("，已选中")
+    if (picked) append("，已选")
 }
 
 /** One picked file, whole screen: a video with play, pause and a seek bar, a picture as it is. */

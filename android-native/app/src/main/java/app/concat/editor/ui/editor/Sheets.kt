@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -61,6 +62,10 @@ import app.concat.editor.export.EXPORT_PRESETS
 import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportState
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.components.ChoiceChip
+import app.concat.editor.ui.components.IconAction
+import app.concat.editor.ui.components.ToggleChip
+import app.concat.editor.ui.icons.ConcatIcons
 
 /** Presets, then progress and Cancel, then Share: the export from start to end. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,52 +103,56 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
         onDismiss()
     }
 
-    ModalBottomSheet(onDismissRequest = { if (state !is ExportState.Running) close() else onDismiss() }) {
+    ModalBottomSheet(
+        onDismissRequest = { if (state !is ExportState.Running) close() else onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxWidth().fillMaxHeight(0.72f).verticalScroll(rememberScrollState()).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("导出视频", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                IconAction(ConcatIcons.Check, "完成", onDismiss, size = 20.dp, box = 40.dp)
+            }
+            Text(
+                "作用于：当前项目「${model.ui.value.view?.name.orEmpty()}」，导出到 Movies/Concat",
+                color = Palette.muted,
+                fontSize = 12.sp,
+            )
             when (val now = state) {
                 ExportState.Idle -> {
-                    Text("导出", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (option in EXPORT_PRESETS) {
-                            FilterChip(selected = option == preset, onClick = { preset = option }, label = { Text(option.label) })
+                            ChoiceChip(option.label, selected = option == preset, onClick = { preset = option })
                         }
                     }
                     SectionLabel("编码")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for ((id, label) in listOf("h264" to "H.264", "hevc" to "HEVC", "av1" to "AV1")) {
-                            FilterChip(selected = codec == id, onClick = {
+                            ChoiceChip(label, selected = codec == id, onClick = {
                                 codec = id
                                 if (id == "h264") tenBit = false
-                            }, label = { Text(label) })
+                            })
                         }
                     }
                     SectionLabel("帧率")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for ((value, label) in listOf<Pair<Int?, String>>(null to "保持", 30 to "30", 60 to "60")) {
-                            FilterChip(selected = fps == value, onClick = { fps = value }, label = { Text(label) })
+                            ChoiceChip(label, selected = fps == value, onClick = { fps = value })
                         }
-                        FilterChip(
-                            selected = tenBit,
-                            enabled = codec != "h264",
-                            onClick = { tenBit = !tenBit },
-                            label = { Text(if (codec == "h264") "10 位（选 HEVC/AV1）" else "10 位") },
-                        )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !fullRange, onClick = { fullRange = false }, label = { Text("限制范围 16-235") })
-                        FilterChip(selected = fullRange, onClick = { fullRange = true }, label = { Text("全范围 0-255") })
-                    }
-                    Text(
-                        "${codec.uppercase()}，质量 ${preset.crf}，${preset.preset}" +
-                            (fps?.let { "，${it} 帧" } ?: "") +
-                            (if (tenBit) "，10 位" else ""),
-                        color = Palette.muted,
-                        fontSize = 12.sp,
+                    ToggleChip(
+                        if (codec == "h264") "10 位（先选 HEVC 或 AV1）" else "10 位色深",
+                        checked = tenBit,
+                        onToggle = { tenBit = !tenBit },
+                        enabled = codec != "h264",
                     )
-                    Button(onClick = ::start, modifier = Modifier.fillMaxWidth()) { Text("导出") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChoiceChip("限制范围 16-235", selected = !fullRange, onClick = { fullRange = false })
+                        ChoiceChip("全范围 0-255", selected = fullRange, onClick = { fullRange = true })
+                    }
+                    Button(onClick = ::start, modifier = Modifier.fillMaxWidth()) { Text("开始导出") }
                 }
                 is ExportState.Running -> {
                     Text("正在导出 ${now.title}", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
@@ -167,7 +176,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                     Button(onClick = { model.exports.dismiss() }, modifier = Modifier.fillMaxWidth()) { Text("返回预设") }
                 }
             }
-            Spacer(Modifier.height(8.dp).navigationBarsPadding())
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

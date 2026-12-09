@@ -13,6 +13,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -55,7 +56,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +82,7 @@ import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.LocalPanelScope
 import app.concat.editor.ui.components.OptionRow
 import app.concat.editor.ui.components.PanelLabel
+import app.concat.editor.ui.components.StepAdjustButton
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.theme.ConcatColors
@@ -286,6 +290,7 @@ fun CaptionTextPanel(clip: Clip, onSave: (String) -> Unit, onClose: () -> Unit) 
             if (text.isNotBlank()) onSave(text.trim())
             onClose()
         },
+        onCancel = onClose,
         scope = "作用于：当前这一句字幕（只改这一句，不动整轨样式）",
         modifier = Modifier.imePadding(),
     ) {
@@ -402,7 +407,9 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ui.error?.let { Text(it, color = ConcatColors.warn, fontSize = 12.sp) }
+            ui.error?.let {
+                Text(it, color = ConcatColors.warn, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
             when (ui.step) {
                 CaptionsStep.Setup -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (lines.isNotEmpty()) {
@@ -485,7 +492,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                         )
                     } else {
                         Column(
-                            Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             if (sound.isEmpty()) {
@@ -541,7 +548,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                 }
                 CaptionsStep.Review -> {
                     SectionLabel("识别到 ${ui.segments.size} 行，放入前可修改。")
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         itemsIndexed(ui.segments) { index, segment ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -593,7 +600,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
  * from its start, rewrite it in place, drop it, or step to the next.
  */
 @Composable
-private fun CaptionList(
+private fun ColumnScope.CaptionList(
     lines: List<Clip>,
     current: Int,
     fps: Double,
@@ -617,7 +624,7 @@ private fun CaptionList(
     onMerge: (Clip, Clip) -> Unit,
 ) {
     SectionLabel("点一句从那里播放；共 ${lines.size} 句。")
-    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         itemsIndexed(lines, key = { _, clip -> clip.id }) { index, clip ->
             val now = index == current
             Column(
@@ -660,30 +667,27 @@ private fun CaptionList(
                         fontSize = 11.sp,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        StepAdjustButton("开始 −0.1", "第 ${index + 1} 句：开始减 0.1 秒") { onShift(clip, -0.1) }
+                        StepAdjustButton("开始 +0.1", "第 ${index + 1} 句：开始加 0.1 秒") { onShift(clip, 0.1) }
                         TextButton(
-                            onClick = { onShift(clip, -0.1) },
-                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：开始减 0.1 秒" },
-                        ) { Text("开始 −0.1", fontSize = 12.sp) }
-                        TextButton(
-                            onClick = { onShift(clip, 0.1) },
-                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：开始加 0.1 秒" },
-                        ) { Text("开始 +0.1", fontSize = 12.sp) }
-                        TextButton(onClick = { onFromPlayhead(clip) }) { Text("用播放头", fontSize = 12.sp) }
+                            onClick = { onFromPlayhead(clip) },
+                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：用播放头时间" },
+                        ) { Text("用播放头", fontSize = 12.sp) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            onClick = { onLength(clip, -0.1) },
-                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：时长减 0.1 秒" },
-                        ) { Text("时长 −0.1", fontSize = 12.sp) }
-                        TextButton(
-                            onClick = { onLength(clip, 0.1) },
-                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：时长加 0.1 秒" },
-                        ) { Text("时长 +0.1", fontSize = 12.sp) }
+                        StepAdjustButton("时长 −0.1", "第 ${index + 1} 句：时长减 0.1 秒") { onLength(clip, -0.1) }
+                        StepAdjustButton("时长 +0.1", "第 ${index + 1} 句：时长加 0.1 秒") { onLength(clip, 0.1) }
                         if (playhead > clip.start + 0.05 && playhead < clip.end - 0.05) {
-                            TextButton(onClick = { onSplit(clip) }) { Text("在这里分开", fontSize = 12.sp) }
+                            TextButton(
+                                onClick = { onSplit(clip) },
+                                modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：在这里分开" },
+                            ) { Text("在这里分开", fontSize = 12.sp) }
                         }
                         lines.getOrNull(index + 1)?.let { next ->
-                            TextButton(onClick = { onMerge(clip, next) }) { Text("合并下一句", fontSize = 12.sp) }
+                            TextButton(
+                                onClick = { onMerge(clip, next) },
+                                modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：合并下一句" },
+                            ) { Text("合并下一句", fontSize = 12.sp) }
                         }
                     }
                     SectionLabel("播放头在 ${timecode(playhead, fps)}。")
@@ -732,7 +736,7 @@ private fun StyleChip(text: String, selected: Boolean, onPick: () -> Unit) =
  * restyles every caption on the lane through `setCaptionLook`.
  */
 @Composable
-private fun CaptionStyleEditor(lane: Track, editor: EditorViewModel) {
+private fun ColumnScope.CaptionStyleEditor(lane: Track, editor: EditorViewModel) {
     val captions = lane.captions ?: return
     val base = captions.optJSONObject("style") ?: JSONObject()
     var style by remember(lane.id) { mutableStateOf(JSONObject(base.toString())) }
@@ -757,7 +761,7 @@ private fun CaptionStyleEditor(lane: Track, editor: EditorViewModel) {
     val align = style.optString("align", "center")
 
     Column(
-        Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         SectionLabel("模板（一次改整条字幕轨）")
@@ -976,7 +980,7 @@ private fun CaptionRunDialog(clip: Clip, onApply: (JSONArray) -> Unit, onDismiss
  * sentence's edit.
  */
 @Composable
-private fun CaptionTidy(
+private fun ColumnScope.CaptionTidy(
     replacing: Boolean,
     onReplacing: (Boolean) -> Unit,
     find: String,
@@ -988,7 +992,7 @@ private fun CaptionTidy(
     onReplace: () -> Unit,
 ) {
     Column(
-        Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         SectionLabel("以下每一项都作用于整条字幕轨，不只是当前句。")
@@ -1026,7 +1030,7 @@ private fun CaptionTidy(
 private fun TidyRow(title: String, hint: String, onClick: () -> Unit) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ConcatColors.raised)
-            .clickable(role = Role.Button, onClickLabel = title, onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
