@@ -43,7 +43,14 @@ val EXPORT_PRESETS = listOf(
 
 sealed interface ExportState {
     data object Idle : ExportState
-    data class Running(val job: String, val title: String, val stage: String, val fraction: Float) : ExportState
+    data class Running(
+        val job: String,
+        val title: String,
+        val stage: String,
+        val fraction: Float,
+        /** The project folder being rendered; deleting it would break it. */
+        val projectPath: String = "",
+    ) : ExportState
     data class Done(val title: String, val file: File, val published: Uri?, val note: String?) : ExportState
     data class Failed(val title: String, val message: String, val cancelled: Boolean) : ExportState
 }
@@ -62,6 +69,11 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
     private val early = HashMap<String, ApiEvent>()
 
     init {
+        // A crash or a kill mid-export leaves its file in the cache, and
+        // the sheet that could have shared it is gone with the process.
+        runCatching {
+            File(context.cacheDir, "exports").listFiles()?.forEach { it.delete() }
+        }
         scope.launch { api.events.collect { handle(it) } }
     }
 
@@ -107,7 +119,7 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
                 fps = options.fps,
             )
             val caught = synchronized(this) {
-                _state.value = ExportState.Running(job, title, "starting", 0f)
+                _state.value = ExportState.Running(job, title, "starting", 0f, path)
                 early.remove(job)
             }
             caught?.let(::handle)
@@ -145,6 +157,9 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
                 }
             }
             _state.value = ExportState.Done(title, file, uri, note)
+            // Once the gallery holds it, the cache copy is dead weight:
+            // exports used to pile up in cacheDir forever.
+            if (uri != null) runCatching { file.delete() }
         }
     }
 

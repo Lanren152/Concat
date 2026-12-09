@@ -486,9 +486,19 @@ impl Api {
             Request::ProjectDocument { path } => Ok(Reply::Document(document_json(
                 &self.session(&path)?.document(),
             ))),
-            Request::ProjectMedia { path } => Ok(Reply::MediaPaths(PathList {
-                paths: concat_host::session::media_paths(&path).map_err(ApiError::failed)?,
-            })),
+            Request::ProjectMedia { path } => {
+                // An open session is the freshest edit there is: the disk
+                // document lags a debounced autosave by up to three
+                // seconds, and a caller that frees what nothing names
+                // would read a just-added clip's file as unused.
+                let paths = match self.sessions.get(&key_of(&path)) {
+                    Some(session) => Ok(concat_host::document_media_paths(&session.document())),
+                    None => concat_host::session::media_paths(&path),
+                };
+                Ok(Reply::MediaPaths(PathList {
+                    paths: paths.map_err(ApiError::failed)?,
+                }))
+            }
             Request::ProjectSave { path, name } => {
                 self.save(&path, name.as_deref())?;
                 Ok(Reply::Done(Done {}))

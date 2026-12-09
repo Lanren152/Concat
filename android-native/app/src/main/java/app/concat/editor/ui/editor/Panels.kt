@@ -223,12 +223,18 @@ fun KeyframePanel(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(label, color = ConcatColors.fg, modifier = Modifier.weight(1f))
                 Text("${keys.size} 点", color = ConcatColors.fgMuted)
-                androidx.compose.material3.TextButton(onClick = {
-                    val ease = org.json.JSONArray().apply { KEY_EASES[easeIndex].second.forEach { put(it) } }
-                    onToggle(property, ease)
-                }) { Text(if (here) "删这点" else "打点") }
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val ease = org.json.JSONArray().apply { KEY_EASES[easeIndex].second.forEach { put(it) } }
+                        onToggle(property, ease)
+                    },
+                    modifier = Modifier.semantics { contentDescription = "$label ${if (here) "删这点" else "打点"}" },
+                ) { Text(if (here) "删这点" else "打点") }
                 if (keys.isNotEmpty()) {
-                    androidx.compose.material3.TextButton(onClick = { onClear(property) }) { Text("清空") }
+                    androidx.compose.material3.TextButton(
+                        onClick = { onClear(property) },
+                        modifier = Modifier.semantics { contentDescription = "$label 清空" },
+                    ) { Text("清空") }
                 }
             }
         }

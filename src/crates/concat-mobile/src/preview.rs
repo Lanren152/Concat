@@ -64,6 +64,11 @@ impl Preview {
                 })?;
         }
         let (playback, clock) = audio()?;
+        // A project opens at its own start, stopped: the transport is the
+        // app's one, so it still carries the last project's position and
+        // play state, neither of which belong to this project.
+        playback.pause();
+        playback.seek(0.0);
         let renderer = render::Handle::start(Arc::clone(&playback));
         let preview = Arc::new(Preview {
             api,

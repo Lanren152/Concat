@@ -67,7 +67,7 @@ pub use enhance::{EnhanceRequest, Enhancers};
 pub use jobs::{Job, SingleFlight};
 pub use projects::ProjectInfo;
 pub use reverse::{ReverseRequest, Reversers};
-pub use session::{Change, ProjectSettings, Session, media_paths};
+pub use session::{Change, ProjectSettings, Session, document_media_paths, media_paths};
 pub use stabilize::{StabilizeRequest, Stabilizers};
 pub use titles::{TitleClip, Titles, font_families};
 

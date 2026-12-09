@@ -43,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -155,6 +156,44 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         })
     }
     private var lastPublished = ""
+    /**
+     * The phone's media focus. Asking for it keeps other players from
+     * quieting the preview, and losing it (a call, a voice message) stops
+     * playback instead of playing into a shut door.
+     */
+    private val audioManager by lazy {
+        getApplication<Application>().getSystemService(AudioManager::class.java)
+    }
+    private var focusRequest: android.media.AudioFocusRequest? = null
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            // A duck keeps playing, quieter; only a full or transient loss
+            // means the sound is wanted elsewhere.
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ->
+                if (_ui.value.playing) setPlaying(false)
+            else -> Unit
+        }
+    }
+
+    private fun requestAudioFocus() {
+        runCatching {
+            val attributes = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+            val request = focusRequest ?: android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attributes)
+                .setOnAudioFocusChangeListener(focusListener)
+                .build()
+                .also { focusRequest = it }
+            audioManager?.requestAudioFocus(request)
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        runCatching { focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) } }
+    }
     /** The main track's end, for the view it was counted on: the loop check runs every tick. */
     private var mainEndView: ProjectView? = null
     private var mainEnd = 0.0
@@ -166,8 +205,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             try {
                 val view = api.open(path)
                 _ui.update { it.copy(view = view) }
-                val made = withContext(Dispatchers.IO) { api.engine.preview(path).also { it.refresh() } }
+                val made = withContext(Dispatchers.IO) { api.engine.preview(path) }
                 preview = made
+                // The transport is the app's one: failures from the last
+                // project must not be announced again in this one.
+                seenAudioTrouble = runCatching { made.audioTrouble() }.getOrDefault(0L)
                 pending?.let { (surface, width, height) -> made.attachSurface(surface, width, height, MODE) }
             } catch (error: CancellationException) {
                 throw error
@@ -245,7 +287,14 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     if (trouble > seenAudioTrouble) {
                         seenAudioTrouble = trouble
                         Log.w(TAG, "sound trouble: $said")
-                        say("声音出了问题：有一段音频没能读出来。")
+                        // Decode failures and output failures are different
+                        // promises: one clip, or the whole stream.
+                        val what = if (said.startsWith("audio decode failed")) {
+                            "有一段音频没能读出来。"
+                        } else {
+                            "声音输出出了问题。"
+                        }
+                        say("声音出了问题：$what")
                     }
                 }
                 if (shown != null && SystemClock.uptimeMillis() - scrubbedAt > 300) {
@@ -328,6 +377,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         wantedPlay = target
         wantedAt = transportAt
         _ui.update { it.copy(playing = target) }
+        if (target) requestAudioFocus() else abandonAudioFocus()
         publishPlayback()
         viewModelScope.launch(Dispatchers.IO) {
             transport.withLock {
@@ -792,15 +842,27 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     /**
      * Takes unused files out of the bin. The files themselves stay: only
-     * the storage page deletes, and only what no project names.
+     * the storage page deletes, and only what no project names. The list
+     * is checked again here under the edit lock, so a clip added since the
+     * scan keeps its file.
      */
     fun purgeMedia(items: List<MediaItem>) {
         if (items.isEmpty()) return
         change("清理素材") {
+            val used = runCatching { api.mediaPaths(path) }.getOrNull()
+                ?: run {
+                    say("这份工程的素材读不出来，先不清理。")
+                    return@change null
+                }
+            val named = used.mapTo(mutableSetOf()) { canonical(it) }
             var view: ProjectView? = null
+            var removed = 0
             for (item in items) {
+                if (canonical(item.path) in named) continue
                 view = apply(Commands.removeMedia(item.id))
+                removed += 1
             }
+            if (removed == 0) say("这些素材正在使用，没有移除。")
             view
         }
     }
@@ -835,26 +897,39 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val output = File(getApplication<Application>().filesDir, "media/compressed-$stamp.mp4")
         output.parentFile?.mkdirs()
         var projectPath: String? = null
+        var encoder: String? = null
         return try {
             projectPath = api.createProject(folder.absolutePath, "c$stamp", width, height, 30)
             val imported = api.import(projectPath, source.absolutePath)
             val mediaId = imported.createdId ?: imported.media.lastOrNull()?.id ?: return null
             api.apply(projectPath, Commands.addClipsInSequence(listOf(mediaId), 0.0))
             val job = api.exportRun(projectPath, output.absolutePath, width, height, 23, "veryfast")
-            val finished = CompletableDeferred<Boolean>()
-            val watcher = viewModelScope.launch {
-                api.events.collect { event ->
-                    if (event.job != job) return@collect
-                    when (event) {
-                        is ApiEvent.Done -> finished.complete(File(event.output).exists())
-                        is ApiEvent.Failed -> finished.complete(false)
-                        else -> Unit
+            encoder = job
+            coroutineScope {
+                val finished = CompletableDeferred<Boolean>()
+                val watcher = launch {
+                    api.events.collect { event ->
+                        if (event.job != job) return@collect
+                        when (event) {
+                            is ApiEvent.Done -> finished.complete(File(event.output).exists())
+                            is ApiEvent.Failed -> finished.complete(false)
+                            else -> Unit
+                        }
                     }
                 }
+                val ok = withTimeoutOrNull(30 * 60_000L) { finished.await() } ?: false
+                watcher.cancel()
+                if (ok && output.length() > 0) CompressedVideo(output, width, height) else null
             }
-            val ok = withTimeoutOrNull(30 * 60_000L) { finished.await() } ?: false
-            watcher.cancel()
-            if (ok && output.length() > 0) CompressedVideo(output, width, height) else null
+        } catch (error: CancellationException) {
+            // A cancelled import must stop the encoder too: otherwise it
+            // keeps the export lane busy and leaves a half-written file,
+            // and the caller goes on to import the original anyway.
+            withContext(NonCancellable) {
+                encoder?.let { runCatching { api.exportCancel(it) } }
+                runCatching { output.delete() }
+            }
+            throw error
         } catch (_: Exception) {
             null
         } finally {
@@ -1567,6 +1642,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                                 compressed += 1
                                 lastSmall = "${small.width}×${small.height}"
                             }
+                            // The compression may have taken minutes; a
+                            // cancel that arrived while it ran must stop
+                            // here, not import the original anyway.
+                            ensureActive()
                         }
                         _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
                         val after = api.import(path, file.absolutePath)
@@ -1678,11 +1757,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             .trim()
             .ifBlank { "picked" }
         if (cleaned.toByteArray().size <= 180) return cleaned
+        // A real extension is short and near the end; a dot early in the
+        // name belongs to the name. Keeping the last dot of a long stem
+        // as an "extension" used to leave no budget at all and never end.
         val dot = cleaned.lastIndexOf('.')
-        val extension = if (dot in 1..8) cleaned.substring(dot) else ""
+        val extension = if (dot > 0) {
+            cleaned.substring(dot).takeIf { it.length in 2..9 && it.toByteArray().size <= 20 }
+                ?: ""
+        } else {
+            ""
+        }
         var stem = cleaned.removeSuffix(extension)
-        while (stem.toByteArray().size > 180 - extension.toByteArray().size) stem = stem.dropLast(1)
-        return stem + extension
+        val budget = (180 - extension.toByteArray().size).coerceAtLeast(1)
+        while (stem.isNotEmpty() && stem.toByteArray().size > budget) stem = stem.dropLast(1)
+        return (stem.ifEmpty { "picked" }) + extension
     }
 
     /** Same length and the same bytes at both ends: the same file, near enough. */
@@ -1691,35 +1779,54 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val freshHead = resolver.openInputStream(uri)?.use { headOf(it) } ?: return@runCatching false
         val wasHead = existing.inputStream().use { headOf(it) }
         if (!freshHead.contentEquals(wasHead)) return@runCatching false
-        val freshTail = resolver.openInputStream(uri)?.use { tailOf(it, existing.length()) } ?: return@runCatching false
-        val wasTail = existing.inputStream().use { tailOf(it, existing.length()) }
+        val keep = minOf(existing.length(), 256L * 1024).toInt()
+        if (keep <= 0) return@runCatching true
+        // Seek to the tail instead of reading the file through: this runs
+        // before every import, and a duplicate of a 1.5 GB video used to
+        // cost three gigabytes of I/O to compare 512 KB.
+        val freshTail = resolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+            // A duplicate: the stream closes its own handle, and the
+            // descriptor the resolver handed us closes its own.
+            java.io.FileInputStream(descriptor.parcelFileDescriptor.dup().fileDescriptor).use { stream ->
+                val base = if (descriptor.startOffset > 0) descriptor.startOffset else 0L
+                stream.channel.position(base + existing.length() - keep)
+                readFully(stream, keep)
+            }
+        } ?: return@runCatching false
+        val wasTail = java.io.RandomAccessFile(existing, "r").use { file ->
+            file.seek(existing.length() - keep)
+            readFully(file, keep)
+        }
         freshTail.contentEquals(wasTail)
     }.getOrDefault(false)
 
-    private fun headOf(stream: java.io.InputStream, max: Int = 256 * 1024): ByteArray {
-        val out = ByteArray(max)
+    private fun readFully(stream: java.io.InputStream, count: Int): ByteArray {
+        val out = ByteArray(count)
         var total = 0
-        while (total < max) {
-            val read = stream.read(out, total, max - total)
+        while (total < count) {
+            val read = stream.read(out, total, count - total)
             if (read <= 0) break
             total += read
         }
         return out.copyOf(total)
     }
 
-    private fun tailOf(stream: java.io.InputStream, length: Long, max: Int = 256 * 1024): ByteArray {
-        val keep = minOf(length, max.toLong()).toInt()
-        var remaining = length - keep
-        val buffer = ByteArray(64 * 1024)
-        while (remaining > 0) {
-            val read = stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-            if (read <= 0) return ByteArray(0)
-            remaining -= read
-        }
-        val out = ByteArray(keep)
+    private fun readFully(file: java.io.RandomAccessFile, count: Int): ByteArray {
+        val out = ByteArray(count)
         var total = 0
-        while (total < keep) {
-            val read = stream.read(out, total, keep - total)
+        while (total < count) {
+            val read = file.read(out, total, count - total)
+            if (read <= 0) break
+            total += read
+        }
+        return out.copyOf(total)
+    }
+
+    private fun headOf(stream: java.io.InputStream, max: Int = 256 * 1024): ByteArray {
+        val out = ByteArray(max)
+        var total = 0
+        while (total < max) {
+            val read = stream.read(out, total, max - total)
             if (read <= 0) break
             total += read
         }
@@ -1866,9 +1973,17 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     override fun onCleared() {
         mediaSession.isActive = false
         mediaSession.release()
+        abandonAudioFocus()
         val shown = preview
         preview = null
-        if (shown != null) app.scope.launch(Dispatchers.IO) { shown.release() }
+        if (shown != null) {
+            app.scope.launch(Dispatchers.IO) {
+                // The transport outlives this editor; stop it before the
+                // preview goes, or it would play on over the next screen.
+                runCatching { shown.pause() }
+                shown.release()
+            }
+        }
     }
 
     fun dismissMessage() = _ui.update { it.copy(message = null) }

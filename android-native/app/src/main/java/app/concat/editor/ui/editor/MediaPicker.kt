@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -64,6 +65,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -181,12 +183,16 @@ private fun rememberThumb(uri: Uri, isVideo: Boolean): Bitmap? {
 fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var videos by remember { mutableStateOf(true) }
-    // A reader starts on the list: a grid of unnamed squares is a maze.
-    val talkback = remember {
-        (context.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager)
-            ?.isTouchExplorationEnabled == true
+    // The grid is the default for everyone, readers included: every cell
+    // carries the same spoken description, and sixteen to twenty of them
+    // fit a screen where the list fits nine. Whoever switches to the list
+    // keeps that choice for the next visit.
+    val prefs = remember { context.getSharedPreferences("media-picker", android.content.Context.MODE_PRIVATE) }
+    var grid by remember { mutableStateOf(prefs.getBoolean("grid", true)) }
+    fun showGrid(on: Boolean) {
+        grid = on
+        prefs.edit().putBoolean("grid", on).apply()
     }
-    var grid by remember { mutableStateOf(!talkback) }
     var rows by remember { mutableStateOf<List<MediaRow>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var granted by remember { mutableStateOf(hasMediaPermission(context)) }
@@ -241,9 +247,9 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
                     Spacer(Modifier.size(8.dp))
                     PickerTab("图片", !videos) { videos = false }
                     Spacer(Modifier.weight(1f))
-                    PickerTab("网格", grid) { grid = true }
+                    PickerTab("网格", grid) { showGrid(true) }
                     Spacer(Modifier.size(8.dp))
-                    PickerTab("列表", !grid) { grid = false }
+                    PickerTab("列表", !grid) { showGrid(false) }
                 }
                 Spacer(Modifier.height(Spacing.xs))
                 Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -263,19 +269,42 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
                         rows.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("没有找到", style = ConcatType.body, color = ConcatColors.fgMuted)
                         }
-                        grid -> LazyVerticalGrid(
-                            columns = GridCells.Fixed(4),
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            itemsIndexed(rows, key = { _, row -> row.uri.toString() }) { index, row ->
-                                MediaGridItem(
-                                    row = row,
-                                    picked = row.uri in picked,
-                                    onClick = { toggle(row.uri) },
-                                    onLongClick = { previewIndex = index },
-                                )
+                        grid -> {
+                            // Grouped by the day each was taken: a reader
+                            // can jump by heading instead of counting
+                            // squares down a month.
+                            val days = remember(rows) { rowsByDay(rows) }
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(4),
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                days.forEach { (label, items) ->
+                                    item(
+                                        key = "day-$label",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                    ) {
+                                        Text(
+                                            label,
+                                            style = ConcatType.label,
+                                            color = ConcatColors.fgMuted,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = Spacing.md, vertical = 6.dp)
+                                                .semantics { heading() },
+                                        )
+                                    }
+                                    items(items.size, key = { items[it].first.toString() }) { at ->
+                                        val (index, row) = items[at]
+                                        MediaGridItem(
+                                            row = row,
+                                            picked = row.uri in picked,
+                                            onClick = { toggle(row.uri) },
+                                            onLongClick = { previewIndex = index },
+                                        )
+                                    }
+                                }
                             }
                         }
                         else -> LazyColumn(Modifier.fillMaxSize()) {
@@ -294,7 +323,7 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
                     Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = Spacing.sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PickerTab("原画", original) { original = !original }
+                    PickerTab("原画", original, role = androidx.compose.ui.semantics.Role.Switch) { original = !original }
                     if (picked.size == 1) {
                         Spacer(Modifier.size(8.dp))
                         TextButton(onClick = { previewIndex = rows.indexOfFirst { it.uri in picked }.takeIf { it >= 0 } }) {
@@ -325,14 +354,19 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
 }
 
 @Composable
-private fun PickerTab(label: String, active: Boolean, onClick: () -> Unit) {
+private fun PickerTab(
+    label: String,
+    active: Boolean,
+    role: androidx.compose.ui.semantics.Role = androidx.compose.ui.semantics.Role.Button,
+    onClick: () -> Unit,
+) {
     val shape = RoundedCornerShape(16.dp)
     Box(
         Modifier
             .height(36.dp)
             .clip(shape)
             .background(if (active) ConcatColors.accentSoft else ConcatColors.raised)
-            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .clickable(role = role, onClick = onClick)
             .semantics {
                 contentDescription = label
                 if (active) stateDescription = "已选"
@@ -348,14 +382,22 @@ private fun PickerTab(label: String, active: Boolean, onClick: () -> Unit) {
 @Composable
 private fun MediaGridItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val thumb = rememberThumb(row.uri, row.isVideo)
-    val description = describeMedia(row, picked)
+    val description = describeMedia(row)
     Box(
         Modifier
             .aspectRatio(0.78f)
             .clip(RoundedCornerShape(4.dp))
             .background(ConcatColors.raised)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "预览")
-            .semantics { contentDescription = description },
+            .combinedClickable(
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = "预览",
+            )
+            .semantics {
+                contentDescription = description
+                if (picked) stateDescription = "已选"
+            },
     ) {
         if (thumb != null) {
             Image(thumb.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -365,7 +407,8 @@ private fun MediaGridItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, o
         }
         Box(
             Modifier.align(Alignment.TopEnd).padding(4.dp).size(18.dp).clip(CircleShape)
-                .background(if (picked) ConcatColors.accent else Color.Black.copy(alpha = 0.45f)),
+                .background(if (picked) ConcatColors.accent else Color.Black.copy(alpha = 0.45f))
+                .clearAndSetSemantics {},
             contentAlignment = Alignment.Center,
         ) {
             if (picked) ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 12.dp)
@@ -379,7 +422,8 @@ private fun MediaGridItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, o
                     .padding(3.dp)
                     .clip(RoundedCornerShape(3.dp))
                     .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                    .clearAndSetSemantics {},
             )
         }
     }
@@ -388,14 +432,22 @@ private fun MediaGridItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, o
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MediaRowItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
-    val description = describeMedia(row, picked)
+    val description = describeMedia(row)
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radii.sm))
             .background(if (picked) ConcatColors.accentSoft else ConcatColors.raised)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "预览")
-            .semantics { contentDescription = description }
+            .combinedClickable(
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = "预览",
+            )
+            .semantics {
+                contentDescription = description
+                if (picked) stateDescription = "已选"
+            }
             .padding(horizontal = Spacing.md, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -410,14 +462,36 @@ private fun MediaRowItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, on
     }
 }
 
-private fun describeMedia(row: MediaRow, picked: Boolean): String = buildString {
+private fun describeMedia(row: MediaRow): String = buildString {
     append(if (row.isVideo) "视频" else "图片")
     append("，")
     append(row.name)
     if (row.isVideo && row.durationMs > 0) append("，时长 ${clockText(row.durationMs)}")
     append("，${java.text.SimpleDateFormat("M月d日", java.util.Locale.getDefault()).format(java.util.Date(row.dateMs))}")
     append("，${sizeText(row.size)}")
-    if (picked) append("，已选")
+}
+
+/// Media by the day it was taken, in the order the query returned it.
+private fun rowsByDay(rows: List<MediaRow>): List<Pair<String, List<Pair<Int, MediaRow>>>> =
+    rows.withIndex()
+        .groupBy { dayLabel(it.value.dateMs) }
+        .map { (label, group) -> label to group.map { it.index to it.value } }
+
+/// "今天", "昨天", then the date.
+private fun dayLabel(ms: Long): String {
+    fun midnight(at: Long) = java.util.Calendar.getInstance().apply {
+        timeInMillis = at
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val days = ((midnight(System.currentTimeMillis()).timeInMillis - midnight(ms).timeInMillis) / 86_400_000L).toInt()
+    return when (days) {
+        0 -> "今天"
+        1 -> "昨天"
+        else -> java.text.SimpleDateFormat("M月d日", java.util.Locale.getDefault()).format(java.util.Date(ms))
+    }
 }
 
 /** One picked file, whole screen: a video with play, pause and a seek bar, a picture as it is. */
@@ -478,15 +552,22 @@ private fun VideoPreview(uri: Uri) {
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(texture) {
+    var surfaceHandle by remember { mutableStateOf<android.view.Surface?>(null) }
+    // A new row is a new uri: without it on the key, next/previous kept
+    // playing the first file under the next one's name.
+    LaunchedEffect(texture, uri) {
         val surface = texture
         player?.release()
         player = null
+        surfaceHandle?.release()
+        surfaceHandle = null
         if (surface == null) return@LaunchedEffect
         val media = MediaPlayer()
         try {
             media.setDataSource(context, uri)
-            media.setSurface(android.view.Surface(surface))
+            val handle = android.view.Surface(surface)
+            surfaceHandle = handle
+            media.setSurface(handle)
             media.setOnPreparedListener { ready ->
                 duration = ready.duration.toLong()
                 ready.start()
@@ -505,13 +586,19 @@ private fun VideoPreview(uri: Uri) {
         }
     }
     DisposableEffect(Unit) {
-        onDispose { player?.release() }
+        onDispose {
+            player?.release()
+            surfaceHandle?.release()
+        }
     }
     LaunchedEffect(player) {
         while (true) {
             delay(250)
             val media = player ?: continue
-            if (media.isPlaying) position = media.currentPosition.toLong()
+            // An error state makes isPlaying throw; a stopped clock is the
+            // right answer then.
+            val at = runCatching { if (media.isPlaying) media.currentPosition.toLong() else null }.getOrNull()
+            if (at != null) position = at
         }
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
@@ -549,12 +636,11 @@ private fun VideoPreview(uri: Uri) {
                 onClick = {
                     val media = player
                     if (media != null) {
-                        if (media.isPlaying) {
-                            media.pause()
-                            playing = false
+                        val nowPlaying = runCatching { media.isPlaying }.getOrDefault(false)
+                        if (nowPlaying) {
+                            if (runCatching { media.pause() }.isSuccess) playing = false
                         } else {
-                            media.start()
-                            playing = true
+                            if (runCatching { media.start() }.isSuccess) playing = true
                         }
                     }
                 },

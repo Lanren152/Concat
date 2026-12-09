@@ -222,6 +222,14 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             var note = ""
             try {
+                // A folder being rendered is read by the encoder as it
+                // goes; deleting it now fails the export and loses the work.
+                val rendering = app.exports.state.value as? ExportState.Running
+                if (rendering != null && canonical(rendering.projectPath) == canonical(project.path)) {
+                    deleting = false
+                    _ui.update { it.copy(message = "这个工程正在导出，先等它结束或取消再删。") }
+                    return@launch
+                }
                 // Every media file any project names, read from the documents
                 // on disk: the recents list is capped at forty, the folders
                 // are not. If a folder cannot be read, no media is deleted.
@@ -229,7 +237,7 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
                 var complete = own != null
                 val elsewhere = mutableSetOf<String>()
                 val others = app.projectsDir.listFiles().orEmpty().filter { dir ->
-                    dir.isDirectory && File(dir.path).absolutePath != File(project.path).absolutePath &&
+                    dir.isDirectory && canonical(dir.path) != canonical(project.path) &&
                         (File(dir, "project.concat").exists() || File(dir, "concat.json").exists() || File(dir, "wolfcut.json").exists())
                 }
                 for (dir in others) {

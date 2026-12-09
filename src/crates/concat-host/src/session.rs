@@ -53,7 +53,7 @@ use concat_doc::file::Note;
 use std::num::NonZeroU32;
 
 use concat_doc::model::{
-    Background, Color, ColorSpace, Content, Cover, Frame, ItemId, Model, ModelChanges, SequenceId,
+    Background, Color, ColorSpace, Cover, Frame, ItemId, Model, ModelChanges, SequenceId,
 };
 use concat_doc::{Budget, Document, Entry, History, Origin};
 
@@ -665,11 +665,17 @@ pub fn media_paths(root: &str) -> Result<Vec<String>, String> {
         return Err(format!("{} holds parts this build cannot read", from.display()));
     }
     let document = opened.document;
+    Ok(document_media_paths(&document))
+}
+
+/// Every file a document names: each item's own cut, an enhanced copy of
+/// it, a still behind it, each sequence's background picture, and a
+/// picture cover. The same set `removeMedia` clears, so a caller that
+/// frees what nothing names never names a file still in use.
+pub fn document_media_paths(document: &Document<Model>) -> Vec<String> {
     let mut ids = Vec::new();
     for (_, item) in document.items.iter() {
-        if let Content::Media(cut) = &item.content {
-            ids.push(cut.media);
-        }
+        ids.extend(item.media());
     }
     for (_, sequence) in document.sequences.iter() {
         if let Background::Image(media) = &sequence.background {
@@ -688,7 +694,7 @@ pub fn media_paths(root: &str) -> Result<Vec<String>, String> {
             paths.push(media.path.clone());
         }
     }
-    Ok(paths)
+    paths
 }
 
 /// The document of the project folder `root`, read for a look and not

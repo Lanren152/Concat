@@ -643,6 +643,7 @@ fn fine_timer(on: bool) {
 }
 
 /// One decode waiting for a worker.
+#[derive(Clone)]
 struct DecodeJob {
     spec: ClipSpec,
     project: PathBuf,
@@ -816,6 +817,54 @@ pub struct Playback {
     last_active: Arc<Mutex<Vec<ActiveClip>>>,
     /// Whether this holds the fine timer; see [`fine_timer`].
     fine: AtomicBool,
+    /// Wakes a supervisor that is waiting out a failed rebuild, so asking
+    /// for playback never means waiting the backoff out in silence.
+    wake: Arc<Wake>,
+}
+
+/// A nudge from the window into the stream supervisor.
+struct Wake {
+    epoch: Mutex<u64>,
+    clock: Condvar,
+}
+
+impl Wake {
+    fn new() -> Wake {
+        Wake {
+            epoch: Mutex::new(0),
+            clock: Condvar::new(),
+        }
+    }
+
+    /// Something wants sound now: a stream that failed is worth another try.
+    fn nudge(&self) {
+        *locked(&self.epoch) += 1;
+        self.clock.notify_all();
+    }
+
+    /// Sleeps up to `span`; true when a nudge cut the wait short.
+    fn wait(&self, span: std::time::Duration) -> bool {
+        let mut epoch = locked(&self.epoch);
+        let seen = *epoch;
+        let deadline = std::time::Instant::now() + span;
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, timeout) = self
+                .clock
+                .wait_timeout(epoch, deadline - now)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            epoch = next;
+            if *epoch != seen {
+                return true;
+            }
+            if timeout.timed_out() {
+                return false;
+            }
+        }
+    }
 }
 
 /// A playback failure the user would otherwise experience as unexplained
@@ -844,14 +893,16 @@ impl Playback {
         let (tx, rx) = mpsc::channel::<Msg>();
         let shared = Arc::new(Shared::new());
         let last_active: Arc<Mutex<Vec<ActiveClip>>> = Arc::new(Mutex::new(Vec::new()));
+        let wake = Arc::new(Wake::new());
 
         {
             let shared = Arc::clone(&shared);
             let events = Arc::clone(&events);
             let last_active = Arc::clone(&last_active);
+            let wake = Arc::clone(&wake);
             std::thread::Builder::new()
                 .name("audio-output".into())
-                .spawn(move || supervise_stream(rx, shared, events, last_active))
+                .spawn(move || supervise_stream(rx, shared, events, last_active, wake))
                 .map_err(|error| format!("could not spawn the audio thread: {error}"))?;
         }
 
@@ -890,6 +941,7 @@ impl Playback {
             }),
             last_active,
             fine: AtomicBool::new(false),
+            wake,
         });
 
         for index in 0..DECODE_WORKERS {
@@ -905,6 +957,10 @@ impl Playback {
 
     /// Starts playing from `position` seconds.
     pub fn play(&self, position: f64) {
+        // A supervisor waiting out a failed stream hears this and tries
+        // again now, instead of leaving the first second or half a minute
+        // of the play silent.
+        self.wake.nudge();
         if !self.fine.swap(true, Ordering::Relaxed) {
             fine_timer(true);
         }
@@ -1151,12 +1207,16 @@ fn decode_worker(playback: &Arc<Playback>) {
         };
 
         // A span queued by an edit that has since been edited again is dead
-        // weight; skip it before paying for FFmpeg.
+        // weight; skip it before paying for FFmpeg. The span can come back
+        // (the edit undone) in the instant between the check and the
+        // bookkeeping below; asking the set again after forgetting the key
+        // means it is queued again rather than lost.
         let wanted = locked(&playback.specs)
             .iter()
             .any(|spec| decode_key(spec) == job.key);
         if !wanted {
             locked(&playback.decoding).remove(&job.key);
+            playback.arm_missing();
             continue;
         }
 
@@ -1180,15 +1240,28 @@ fn decode_worker(playback: &Arc<Playback>) {
                         "audio decode failed for {} (try {attempts}): {error}; retrying",
                         job.spec.path
                     );
-                    std::thread::sleep(DECODE_RETRY[usize::from(attempts) - 1]);
-                    // The key stays in `decoding`: no edit can queue it a
-                    // second time while this retry waits.
-                    let mut jobs = locked(&playback.queue.jobs);
-                    jobs.push_back(DecodeJob {
+                    // Waiting on another thread: a retry must not hold this
+                    // worker while other spans are waiting to decode.
+                    let this = Arc::clone(playback);
+                    let retry = DecodeJob {
                         attempt: attempts,
-                        ..job
-                    });
-                    playback.queue.available.notify_one();
+                        ..job.clone()
+                    };
+                    let delay = DECODE_RETRY[usize::from(attempts) - 1];
+                    let queued = retry.clone();
+                    let spawned = std::thread::Builder::new()
+                        .name("audio-decode-retry".into())
+                        .spawn(move || {
+                            std::thread::sleep(delay);
+                            let mut jobs = locked(&this.queue.jobs);
+                            jobs.push_back(queued);
+                            this.queue.available.notify_one();
+                        });
+                    if spawned.is_err() {
+                        let mut jobs = locked(&playback.queue.jobs);
+                        jobs.push_back(retry);
+                        playback.queue.available.notify_one();
+                    }
                     continue;
                 }
                 report(
@@ -1440,12 +1513,28 @@ fn decode(
     )
     .map_err(|error| error.to_string())?;
 
-    write_span(&directory, key, &destination, |file, writer| {
+    let mut decoded: u64 = 0;
+    let pcm = write_span(&directory, key, &destination, |file, writer| {
         while let Some(frame) = decoder.next_frame().map_err(|error| error.to_string())? {
-            writer.write(file, &decoder.bytes_of(&frame))?;
+            let bytes = decoder.bytes_of(&frame);
+            decoded += (bytes.len() / 4) as u64;
+            writer.write(file, &bytes)?;
         }
         Ok(())
-    })
+    })?;
+    if decoded == 0 && spec.duration > 0.05 && spec.source_start <= 0.05 {
+        // A span with time on the timeline and no samples: the decoder saw
+        // an empty window, not a quiet one. A cached 0-frame WAV would be
+        // silence forever - the cache is keyed by the span, so no retry,
+        // no edit and no reopen would ever decode it again. Fail instead:
+        // `arm_missing` tries once more on the next play.
+        let _ = std::fs::remove_file(&destination);
+        return Err(format!(
+            "no samples decoded for {} at {:.2}s",
+            spec.path, spec.source_start
+        ));
+    }
+    Ok(pcm)
 }
 
 /// Writes a span's cache file through `fill`, under a temporary name until
@@ -1573,6 +1662,7 @@ fn supervise_stream(
     shared: Arc<Shared>,
     events: Arc<dyn PlaybackEvents>,
     last_active: Arc<Mutex<Vec<ActiveClip>>>,
+    wake: Arc<Wake>,
 ) {
     use cpal::traits::HostTrait;
 
@@ -1669,8 +1759,13 @@ fn supervise_stream(
                         }
                     }
                 }
-                std::thread::sleep(backoff);
-                backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
+                // A stream that could not be built waits, unless someone
+                // asks for playback: then it tries again at once.
+                if wake.wait(backoff) {
+                    backoff = std::time::Duration::from_secs(1);
+                } else {
+                    backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
+                }
             }
         }
     }
@@ -1848,8 +1943,28 @@ where
                 let failed = Arc::clone(&failed);
                 let shared = Arc::clone(&unheard);
                 move |error| {
+                    // Not every error means the stream is gone. A missed
+                    // buffer deadline (Xrun, which AAudio reports whenever
+                    // its counter grows - common while an export or a
+                    // screen reader competes for the CPU), a route the
+                    // backend followed, and a realtime callback the device
+                    // cannot honour all leave the next buffers playing.
+                    // Rebuilding for those turns a hiccup into a second of
+                    // silence, and a busy phone produces Xruns in runs.
+                    match error.kind() {
+                        cpal::ErrorKind::Xrun => return,
+                        cpal::ErrorKind::DeviceChanged => {
+                            log::info!("audio route changed under the stream");
+                            return;
+                        }
+                        cpal::ErrorKind::RealtimeDenied => {
+                            log::info!("audio stream did not get the low-latency mode");
+                            return;
+                        }
+                        _ => {}
+                    }
                     // The supervisor rebuilds on this flag; the report says
-                    // why the sound hiccuped.
+                    // why the sound stopped.
                     report(events.as_ref(), format!("audio stream error: {error}"));
                     failed.store(true, Ordering::Relaxed);
                     // At once, not at the supervisor's next look: the

@@ -274,14 +274,24 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(zhPackageName(link.id, pkg?.name ?: link.id), color = Palette.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            val name = zhPackageName(link.id, pkg?.name ?: link.id)
+            Text(name, color = Palette.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             if (clip.kind != ClipKind.Transition) {
-                Switch(checked = enabled, onCheckedChange = {
-                    enabled = it
-                    send()
-                })
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = {
+                        enabled = it
+                        send()
+                    },
+                    modifier = Modifier.semantics { contentDescription = "启用$name" },
+                )
             }
-            if (removable) TextButton(onClick = { editor.removeLink(clip.id, field, index) }) { Text("移除") }
+            if (removable) {
+                TextButton(
+                    onClick = { editor.removeLink(clip.id, field, index) },
+                    modifier = Modifier.semantics { contentDescription = "移除$name" },
+                ) { Text("移除") }
+            }
         }
         val params = pkg?.params?.filter { it.sliderable }.orEmpty()
         if (params.isEmpty()) SectionLabel(pkg?.description?.ifBlank { null } ?: "没有可调整的。")
@@ -301,7 +311,11 @@ private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> 
     when (param.type) {
         "bool" -> Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Switch(checked = value != 0.0, onCheckedChange = { onChange(if (it) 1.0 else 0.0) })
+            Switch(
+                checked = value != 0.0,
+                onCheckedChange = { onChange(if (it) 1.0 else 0.0) },
+                modifier = Modifier.semantics { contentDescription = label },
+            )
         }
         "enum" -> Column {
             SectionLabel(label)

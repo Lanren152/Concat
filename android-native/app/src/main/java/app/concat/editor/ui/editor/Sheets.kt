@@ -51,6 +51,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -113,7 +117,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("导出视频", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                IconAction(ConcatIcons.Check, "完成", onDismiss, size = 20.dp, box = 40.dp)
+                IconAction(ConcatIcons.Check, "完成", close, size = 20.dp, box = 40.dp)
             }
             Text(
                 "作用于：当前项目「${model.ui.value.view?.name.orEmpty()}」，导出到 Movies/Concat",
@@ -157,7 +161,19 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                 is ExportState.Running -> {
                     Text("正在导出 ${now.title}", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     LinearProgressIndicator(progress = { now.fraction }, modifier = Modifier.fillMaxWidth())
-                    Text("${(now.fraction * 100).toInt()}% - ${now.stage}", color = Palette.muted, fontSize = 12.sp)
+                    // Announced in tens: the raw fraction changes every
+                    // frame event, and a reader that follows it says
+                    // nothing useful.
+                    val tenth = ((now.fraction * 100).toInt() / 10) * 10
+                    Text(
+                        "${(now.fraction * 100).toInt()}% - ${now.stage}",
+                        color = Palette.muted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.semantics {
+                            liveRegion = LiveRegionMode.Polite
+                            contentDescription = "已完成 $tenth%，${now.stage}"
+                        },
+                    )
                     Text("离开应用后仍会继续。", color = Palette.muted, fontSize = 12.sp)
                     OutlinedButton(onClick = model.exports::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
                 }

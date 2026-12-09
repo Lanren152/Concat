@@ -63,6 +63,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -256,6 +257,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             val clip = ui.selected?.let(v::clip)
             if (clip != null && clip.trackId == mainId) clip.end else v.pictureEnd
         }
+        pickingOverlay = false
         pickingMedia = true
     }
     var exporting by remember { mutableStateOf(false) }
@@ -281,6 +283,9 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
         when {
             pickingMedia -> {
                 pickingMedia = false
+                // Leaving the picker any way cancels what it was opened for:
+                // otherwise the next main-track pick lands as an overlay.
+                pickingOverlay = false
                 insertAt = null
             }
             inlineEdit != null -> inlineEdit = null
@@ -728,16 +733,20 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 delay(3500)
                 model.dismissMessage()
             }
-            Box(
-                Modifier.align(Alignment.TopCenter).padding(top = Dimens.topBar + 8.dp).padding(horizontal = 24.dp)
-                    .clip(RoundedCornerShape(Radii.lg)).background(ConcatColors.launchRaised)
-                    .semantics {
-                        liveRegion = LiveRegionMode.Polite
-                        contentDescription = message
-                    }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Text(message, style = ConcatType.caption, color = ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
+            // A new stamp rebuilds the node, so the same words twice in a
+            // row are spoken twice instead of silently replaced.
+            key(ui.messageStamp) {
+                Box(
+                    Modifier.align(Alignment.TopCenter).padding(top = Dimens.topBar + 8.dp).padding(horizontal = 24.dp)
+                        .clip(RoundedCornerShape(Radii.lg)).background(ConcatColors.launchRaised)
+                        .semantics {
+                            liveRegion = LiveRegionMode.Polite
+                            contentDescription = message
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(message, style = ConcatType.caption, color = ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
+                }
             }
         }
         if (moreTools.isNotEmpty()) {
