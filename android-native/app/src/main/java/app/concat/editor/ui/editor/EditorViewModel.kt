@@ -32,6 +32,7 @@ import app.concat.editor.concat
 import app.concat.editor.engine.PreviewBridge
 import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportPreset
+import app.concat.editor.models.sizeLabel
 import app.concat.editor.ui.spokenSeconds
 import java.io.File
 import java.io.IOException
@@ -1483,15 +1484,18 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     var view: ProjectView? = null
                     val ids = mutableListOf<String>()
                     var compressed = 0
+                    var savedBytes = 0L
                     var lastSmall: String? = null
                     for ((index, uri) in uris.withIndex()) {
                         ensureActive()
                         var file = withContext(Dispatchers.IO) { copyIn(uri) }
                         if (!audio && !original && file.length() > compressOverBytes) {
                             _ui.update { it.copy(importing = Importing(done, uris.size, "过大，压缩到 1080p：${file.name}")) }
+                            val before = file.length()
                             val small = compressVideo(file)
                             if (small != null) {
                                 runCatching { file.delete() }
+                                savedBytes += (before - small.file.length()).coerceAtLeast(0)
                                 file = small.file
                                 compressed += 1
                                 lastSmall = "${small.width}×${small.height}"
@@ -1520,7 +1524,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     val landed = apply(Commands.addClipsInSequence(ids, start, if (!audio && insertAt != null) mainId else null))
                     withContext(Dispatchers.IO) { preview?.refresh() }
                     scheduleAutoSave()
-                    val note = if (compressed > 0) "（$compressed 个压缩到 $lastSmall）" else ""
+                    val note = if (compressed > 0) "（$compressed 个压缩到 $lastSmall，省 ${sizeLabel(savedBytes)}）" else ""
                     _ui.update { it.copy(view = landed, importing = null, message = "已导入 ${ids.size} 个素材$note") }
                 }
             } catch (error: CancellationException) {
@@ -1563,14 +1567,46 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private fun copyIn(uri: Uri): File {
         val resolver = getApplication<Application>().contentResolver
         var name = "picked-${System.currentTimeMillis()}"
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) name = it.getString(0) ?: name
+        var size = -1L
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst()) {
+                name = it.getString(0) ?: name
+                size = if (it.isNull(1)) -1L else it.getLong(1)
+            }
         }
-        // Each pick its own file: two picks of one name are two files.
-        val target = File(app.mediaDir, "${System.currentTimeMillis()}-${name.replace('/', '_')}")
+        val safe = name.replace('/', '_')
+        if (size > 0) {
+            // Picking the same file again reuses the copy already in the bin.
+            val same = app.mediaDir.listFiles()
+                ?.firstOrNull { it.length() == size && it.name.endsWith("-$safe") }
+            if (same != null && sameContent(uri, same)) return same
+        }
+        // Each new pick its own file.
+        val target = File(app.mediaDir, "${System.currentTimeMillis()}-$safe")
         val input = resolver.openInputStream(uri) ?: throw IOException("无法打开文件 $uri")
         input.use { stream -> target.outputStream().use { stream.copyTo(it, 1 shl 20) } }
         return target
+    }
+
+    /** The size and the first quarter megabyte agree: the same file, near enough. */
+    private fun sameContent(uri: Uri, existing: File): Boolean = runCatching {
+        val resolver = getApplication<Application>().contentResolver
+        resolver.openInputStream(uri)?.use { stream ->
+            val fresh = headOf(stream)
+            val was = existing.inputStream().use { headOf(it) }
+            fresh.contentEquals(was)
+        } ?: false
+    }.getOrDefault(false)
+
+    private fun headOf(stream: java.io.InputStream, max: Int = 256 * 1024): ByteArray {
+        val out = ByteArray(max)
+        var total = 0
+        while (total < max) {
+            val read = stream.read(out, total, max - total)
+            if (read <= 0) break
+            total += read
+        }
+        return out.copyOf(total)
     }
 
     // -- export --

@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,9 +58,11 @@ import app.concat.editor.ui.Palette
 import app.concat.editor.ui.editor.ModelFacts
 import app.concat.editor.ui.icons.ConcatIcons
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application.concat
@@ -67,6 +70,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val fake get() = app.api.engine.isFake
     private val _version = MutableStateFlow<VersionInfo?>(null)
     val version: StateFlow<VersionInfo?> = _version
+    private val _storage = MutableStateFlow<StorageReport?>(null)
+    val storage: StateFlow<StorageReport?> = _storage
+    private val _scanning = MutableStateFlow(false)
+    val scanning: StateFlow<Boolean> = _scanning
 
     fun load() {
         models.refresh()
@@ -78,6 +85,112 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
         }
     }
+
+    /** Walks every project and the shared media pool; opens each project to read its bin. */
+    fun scanStorage() {
+        if (_scanning.value) return
+        _scanning.value = true
+        viewModelScope.launch {
+            _storage.value = withContext(Dispatchers.IO) { readStorage() }
+            _scanning.value = false
+        }
+    }
+
+    /** Deletes media files no clip in any project names. Refuses when a project cannot be read. */
+    fun cleanUnused(onResult: (String) -> Unit) {
+        if (_scanning.value) return
+        _scanning.value = true
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.IO) { readStorage() }
+            if (!report.complete) {
+                _storage.value = report
+                _scanning.value = false
+                onResult("有工程读不出来，为了安全没有删除任何素材。")
+                return@launch
+            }
+            var deleted = 0
+            var bytes = 0L
+            withContext(Dispatchers.IO) {
+                for (path in report.unusedPaths) {
+                    val file = File(path)
+                    val length = file.length()
+                    if (runCatching { file.delete() }.getOrDefault(false)) {
+                        deleted += 1
+                        bytes += length
+                    }
+                }
+            }
+            _storage.value = withContext(Dispatchers.IO) { readStorage() }
+            _scanning.value = false
+            onResult(
+                when {
+                    deleted == 0 -> "没有可清理的素材。"
+                    else -> "已删除 $deleted 个未使用素材，释放 ${storageLabel(bytes)}。"
+                },
+            )
+        }
+    }
+
+    private suspend fun readStorage(): StorageReport {
+        val dirs = app.projectsDir.listFiles()
+            ?.filter { it.isDirectory && File(it, "project.concat").exists() }
+            .orEmpty()
+        val projects = mutableListOf<ProjectStorage>()
+        val used = mutableSetOf<String>()
+        var complete = true
+        for (dir in dirs) {
+            var mediaCount = 0
+            var mediaBytes = 0L
+            try {
+                val view = app.api.open(dir.path)
+                runCatching { app.api.close(dir.path, save = false) }
+                val byId = view.media.associateBy { it.id }
+                view.clips.mapNotNullTo(used) { byId[it.mediaId]?.path }
+                mediaCount = view.media.size
+                mediaBytes = view.media.map { it.path }.distinct().sumOf { File(it).length() }
+            } catch (_: Exception) {
+                // A project that cannot be read might use any file: no cleanup.
+                complete = false
+            }
+            projects += ProjectStorage(dir.name, folderBytes(dir), mediaCount, mediaBytes)
+        }
+        val pool = app.mediaDir.listFiles()?.filter { it.isFile }.orEmpty()
+        val unused = pool.filter { it.absolutePath !in used }
+        return StorageReport(
+            projects = projects.sortedBy { it.name },
+            folderBytes = projects.sumOf { it.folderBytes },
+            mediaCount = pool.size,
+            mediaBytes = pool.sumOf { it.length() },
+            unusedCount = unused.size,
+            unusedBytes = unused.sumOf { it.length() },
+            unusedPaths = unused.map { it.absolutePath },
+            complete = complete,
+        )
+    }
+
+    private fun folderBytes(dir: File): Long =
+        runCatching { dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }.getOrDefault(0L)
+}
+
+data class ProjectStorage(val name: String, val folderBytes: Long, val mediaCount: Int, val mediaBytes: Long)
+
+data class StorageReport(
+    val projects: List<ProjectStorage>,
+    val folderBytes: Long,
+    val mediaCount: Int,
+    val mediaBytes: Long,
+    val unusedCount: Int,
+    val unusedBytes: Long,
+    val unusedPaths: List<String>,
+    val complete: Boolean,
+)
+
+/** Bytes as a person reads them; zero is "0 B", not a model's "内置". */
+private fun storageLabel(bytes: Long): String = when {
+    bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
+    bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1e6)
+    bytes >= 1_000 -> "${(bytes / 1000).coerceAtLeast(1)} KB"
+    else -> "$bytes B"
 }
 
 /**
@@ -183,6 +296,8 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                     Text("Key 用系统密钥库加密，只存在这台手机；云端朗读会把文字发到小米服务器。", color = Palette.muted, fontSize = 11.sp)
                 }
             }
+            item { Heading("存储管理") }
+            item { StorageSection(model) }
             item { Heading("关于") }
             item {
                 Column(
@@ -226,6 +341,69 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             onDismissRequest = model.models::dismissError,
             confirmButton = { TextButton(onClick = model.models::dismissError) { Text("确定") } },
             text = { Text(message) },
+        )
+    }
+}
+
+@Composable
+private fun StorageSection(model: SettingsViewModel) {
+    val report by model.storage.collectAsStateWithLifecycle()
+    val scanning by model.scanning.collectAsStateWithLifecycle()
+    val view = LocalView.current
+    var confirming by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { if (model.storage.value == null) model.scanStorage() }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (report == null) {
+            Text(if (scanning) "正在计算占用…" else "还没有计算。", color = Palette.muted, fontSize = 12.sp)
+        }
+        report?.let { r ->
+            Text("工程文件夹：${storageLabel(r.folderBytes)}", color = Palette.text, fontSize = 13.sp)
+            Text("素材库：${r.mediaCount} 个文件 · ${storageLabel(r.mediaBytes)}", color = Palette.text, fontSize = 13.sp)
+            Text(
+                if (r.complete) "没有被任何工程使用：${r.unusedCount} 个 · ${storageLabel(r.unusedBytes)}"
+                else "有工程读不出来，为了安全暂时不能清理。",
+                color = if (r.complete) Palette.muted else Palette.accent,
+                fontSize = 12.sp,
+            )
+            for (p in r.projects) {
+                Text(
+                    "${p.name} · 工程 ${storageLabel(p.folderBytes)} · 素材 ${p.mediaCount} 个",
+                    color = Palette.muted,
+                    fontSize = 12.sp,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { model.scanStorage() }, enabled = !scanning) {
+                    Text(if (scanning) "正在计算…" else "重新计算")
+                }
+                OutlinedButton(
+                    onClick = { confirming = true },
+                    enabled = !scanning && r.complete && r.unusedCount > 0,
+                ) { Text("清理未使用素材") }
+            }
+        }
+        result?.let { Text(it, color = Palette.muted, fontSize = 12.sp) }
+    }
+    if (confirming && report != null) {
+        val r = report!!
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text("清理未使用素材") },
+            text = { Text("删除 ${r.unusedCount} 个没有被任何工程使用的素材？可释放 ${storageLabel(r.unusedBytes)}，删除后不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = false
+                    model.cleanUnused { message ->
+                        result = message
+                        view.announceForAccessibility(message)
+                    }
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("保留") } },
         )
     }
 }

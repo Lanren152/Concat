@@ -207,20 +207,37 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
         return "$base $n"
     }
 
+    /** Every media path a project names; null when the project cannot be read. */
+    private suspend fun mediaPathsOf(path: String): Set<String>? = try {
+        val paths = app.api.open(path).media.mapTo(mutableSetOf()) { it.path }
+        runCatching { app.api.close(path, save = false) }
+        paths
+    } catch (_: Exception) {
+        null
+    }
+
     fun delete(project: ProjectInfo) {
         viewModelScope.launch {
             try {
-                val mediaPaths = try {
-                    app.api.open(project.path).media.map { it.path }
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                try {
-                    app.api.close(project.path, save = false)
-                } catch (_: Exception) {
+                // A copy of a project shares its media files with the original;
+                // only files no other project names may go. If another project
+                // cannot be read, keep every file: a wrong delete is forever.
+                val own = mediaPathsOf(project.path)
+                var complete = own != null
+                val elsewhere = buildSet {
+                    for (other in _ui.value.projects.map { it.info }.filter { it.path != project.path }) {
+                        val paths = mediaPathsOf(other.path)
+                        if (paths == null) {
+                            complete = false
+                            break
+                        }
+                        addAll(paths)
+                    }
                 }
                 withContext(Dispatchers.IO) {
-                    mediaPaths.forEach { runCatching { File(it).delete() } }
+                    if (complete) {
+                        own.orEmpty().filterNot { it in elsewhere }.forEach { runCatching { File(it).delete() } }
+                    }
                     File(project.path).deleteRecursively()
                 }
             } catch (error: Exception) {
