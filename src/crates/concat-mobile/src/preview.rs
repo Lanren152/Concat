@@ -19,6 +19,25 @@ use concat_host::playback::Playback;
 
 use crate::{Clock, MobileError, Stats, audio_specs, render};
 
+/// The app's one audio output, shared by every preview: opening another
+/// project replaces the clip set, not the stream. A stream per preview
+/// leaked one output each time the editor opened, and the system's own
+/// limit on open outputs turns that leak into silence.
+static AUDIO: Mutex<Option<(Arc<Playback>, Arc<Clock>)>> = Mutex::new(None);
+
+fn audio() -> Result<(Arc<Playback>, Arc<Clock>), MobileError> {
+    let mut slot = AUDIO
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((playback, clock)) = slot.as_ref() {
+        return Ok((Arc::clone(playback), Arc::clone(clock)));
+    }
+    let clock = Arc::new(Clock::new());
+    let playback = Playback::start(clock.clone())?;
+    *slot = Some((Arc::clone(&playback), Arc::clone(&clock)));
+    Ok((playback, clock))
+}
+
 /// The picture and sound of one open project.
 #[derive(uniffi::Object)]
 pub struct Preview {
@@ -44,8 +63,7 @@ impl Preview {
                     reason: error.message,
                 })?;
         }
-        let clock = Arc::new(Clock::new());
-        let playback = Playback::start(clock.clone())?;
+        let (playback, clock) = audio()?;
         let renderer = render::Handle::start(Arc::clone(&playback));
         let preview = Arc::new(Preview {
             api,
