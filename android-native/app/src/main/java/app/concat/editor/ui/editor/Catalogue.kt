@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -213,7 +214,13 @@ private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit)
 
 /** The selected clip's links of [kinds], newest first, each with its knobs. */
 @Composable
-internal fun AdjustChain(clip: Clip?, kinds: List<String>, catalogue: CatalogueViewModel, editor: EditorViewModel) {
+internal fun ColumnScope.AdjustChain(
+    clip: Clip?,
+    kinds: List<String>,
+    catalogue: CatalogueViewModel,
+    editor: EditorViewModel,
+    fill: Boolean = false,
+) {
     if (clip == null) {
         SectionLabel("先选中一个片段再调整。")
         return
@@ -235,7 +242,8 @@ internal fun AdjustChain(clip: Clip?, kinds: List<String>, catalogue: CatalogueV
         SectionLabel("还没有应用任何效果，在“浏览”里选一个。")
         return
     }
-    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val sizing = if (fill) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().heightIn(max = 480.dp)
+    LazyColumn(sizing, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(links, key = { "${clip.id}/${it.first}/${it.second}/${it.third.id}" }) { (field, index, link) ->
             LinkCard(clip, field, index, link, catalogue.find(link.id), editor, removable = clip.kind != ClipKind.Transition)
         }

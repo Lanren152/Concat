@@ -71,6 +71,18 @@ class ConcatApi(val engine: EngineBridge) {
     suspend fun get(path: String) = view(method("project.get").put("path", path))
     suspend fun save(path: String) = request(method("project.save").put("path", path))
 
+    /**
+     * Every file the project's document refers to: clips on all timelines,
+     * background pictures and a picture cover. Read from the disk without
+     * opening the project, so the recents order and any open session stay
+     * as they are.
+     */
+    suspend fun mediaPaths(path: String): List<String> {
+        val reply = request(method("project.media").put("path", path)) as? JSONObject ?: return emptyList()
+        val paths = reply.optJSONArray("paths") ?: return emptyList()
+        return (0 until paths.length()).mapNotNull { index -> paths.optString(index).ifBlank { null } }
+    }
+
     /** Writes the document under a new name: `project.save` with `name`. */
     suspend fun rename(path: String, name: String) = request(method("project.save").put("path", path).put("name", name))
 

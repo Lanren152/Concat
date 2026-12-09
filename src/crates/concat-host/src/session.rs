@@ -52,7 +52,9 @@ use concat_doc::commands::{self, Applied, Command};
 use concat_doc::file::Note;
 use std::num::NonZeroU32;
 
-use concat_doc::model::{Color, ColorSpace, Frame, ItemId, Model, ModelChanges, SequenceId};
+use concat_doc::model::{
+    Background, Color, ColorSpace, Content, Cover, Frame, ItemId, Model, ModelChanges, SequenceId,
+};
 use concat_doc::{Budget, Document, Entry, History, Origin};
 
 use crate::projects;
@@ -628,6 +630,65 @@ pub(crate) fn upgrade_links(document: Document<Model>) -> (Document<Model>, Vec<
 /// The document's file in the project folder `root`.
 pub fn document_path(root: &Path) -> PathBuf {
     root.join(DOCUMENT)
+}
+
+/// Every file the project folder's document refers to: the media of every
+/// clip on every timeline, every timeline's background picture, and a
+/// picture cover. Read from the document on disk, a save left waiting
+/// beside it counting as the document. Nothing is opened or written: no
+/// session, no recents entry. A document this build cannot fully read is
+/// an error, never a shorter list: a caller that frees what nothing names
+/// must treat "cannot say" as "may be used".
+pub fn media_paths(root: &str) -> Result<Vec<String>, String> {
+    let folder = Path::new(root);
+    let file = document_path(folder);
+    let waiting = concat_doc::save::pending(&file);
+    let from = waiting.as_deref().unwrap_or(&file);
+    if !from.is_file() {
+        // A project made moments ago has a settings-only manifest and no
+        // media; one of an earlier Concat holds its edit in the manifest,
+        // and this read cannot name its files: say so rather than "none".
+        return match projects::read_document_as_stored(root)? {
+            Some((manifest, _)) if projects::is_settings_only(&manifest) => Ok(Vec::new()),
+            Some(_) => Err(format!(
+                "{} is a project of an earlier Concat; opening it once converts it",
+                folder.display()
+            )),
+            None => Err(format!("{} holds no project", folder.display())),
+        };
+    }
+    let bytes =
+        std::fs::read(from).map_err(|error| format!("could not read {}: {error}", from.display()))?;
+    let opened = concat_doc::file::read(&bytes)
+        .map_err(|error| format!("{} cannot be read: {error}", from.display()))?;
+    if !opened.document.held.is_empty() {
+        return Err(format!("{} holds parts this build cannot read", from.display()));
+    }
+    let document = opened.document;
+    let mut ids = Vec::new();
+    for (_, item) in document.items.iter() {
+        if let Content::Media(cut) = &item.content {
+            ids.push(cut.media);
+        }
+    }
+    for (_, sequence) in document.sequences.iter() {
+        if let Background::Image(media) = &sequence.background {
+            ids.push(*media);
+        }
+    }
+    if let Some(Cover::Picture { media }) = document.cover.as_ref() {
+        ids.push(*media);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut paths = Vec::new();
+    for id in ids {
+        if let Some(media) = document.media.get(id)
+            && seen.insert(media.path.clone())
+        {
+            paths.push(media.path.clone());
+        }
+    }
+    Ok(paths)
 }
 
 /// The document of the project folder `root`, read for a look and not

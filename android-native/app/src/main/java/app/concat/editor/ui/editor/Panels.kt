@@ -159,11 +159,12 @@ private fun roundSpeed(value: Double) = (value * 100).toInt() / 100.0
 
 /** The frame under the playhead held for a chosen length. */
 @Composable
-fun FreezePanel(onApply: (Double) -> Unit, onClose: () -> Unit) {
+fun FreezePanel(onApply: (Double) -> Boolean, onClose: () -> Unit) {
     var seconds by remember { mutableFloatStateOf(3.0f) }
-    ToolPanel("定格画面", onClose = onClose, onConfirm = {
-        onApply(seconds.toDouble())
-        onClose()
+    ToolPanel("定格画面", onClose = onClose, onCancel = onClose, onConfirm = {
+        // A playhead at the clip's edge makes nothing: the panel stays up
+        // with the reason said, instead of closing on a no-op.
+        if (onApply(seconds.toDouble())) onClose()
     }) {
         PanelLabel("播放头停住的那一帧，按选定时长接在片段后面。")
         ValueSlider("时长", seconds, 0.2f..10f, { "%.1fs".format(it) }, onChange = { seconds = it })
@@ -174,7 +175,7 @@ fun FreezePanel(onApply: (Double) -> Unit, onClose: () -> Unit) {
 @Composable
 fun TransitionDurationPanel(clip: Clip, onDuration: (Double) -> Unit, onClose: () -> Unit) {
     var seconds by remember(clip.id, clip.duration) { mutableFloatStateOf(clip.duration.toFloat().coerceIn(0.1f, 5f)) }
-    ToolPanel("转场时长", onClose = onClose, onConfirm = {
+    ToolPanel("转场时长", onClose = onClose, onCancel = onClose, onConfirm = {
         onDuration(seconds.toDouble())
         onClose()
     }) {
@@ -543,10 +544,12 @@ fun PackagePanel(
         onClose = onClose,
         actions = { GhostButton("全部", onMore, icon = ConcatIcons.Search, height = 32.dp, modifier = Modifier.padding(end = Spacing.sm)) },
         padding = androidx.compose.foundation.layout.PaddingValues(vertical = Spacing.xs),
+        // The applied chain is a list of its own: one scroll, not one inside another.
+        scroll = !showApplied,
     ) {
         leading()
         if (showApplied) {
-            AdjustChain(clip, listOf("effect", "filter", "audio", "transition"), catalogue, editor)
+            AdjustChain(clip, listOf("effect", "filter", "audio", "transition"), catalogue, editor, fill = true)
             return@ToolPanel
         }
         when {
@@ -604,6 +607,13 @@ fun EffectsPanel(
     var tab by remember { mutableStateOf(EffectsTab.Effects) }
     val editorUi by editor.ui.collectAsStateWithLifecycle()
     val clip = editorUi.view?.clip(editorUi.selected)
+    // Sound has no picture to filter: no cost in showing an empty tab.
+    val tabs = if (clip?.kind == ClipKind.Audio) {
+        listOf(EffectsTab.Effects, EffectsTab.Applied)
+    } else {
+        EffectsTab.entries.toList()
+    }
+    if (tab !in tabs) tab = EffectsTab.Effects
     val count = clip?.let { it.filters.size + it.videoEffects.size } ?: 0
     val shelf = if (tab == EffectsTab.Filters) Shelf.Filters else Shelf.Effects
     PackagePanel(
@@ -616,7 +626,7 @@ fun EffectsPanel(
         showApplied = tab == EffectsTab.Applied,
         leading = {
             OptionRow(
-                options = EffectsTab.entries,
+                options = tabs,
                 selected = tab,
                 label = {
                     when (it) {

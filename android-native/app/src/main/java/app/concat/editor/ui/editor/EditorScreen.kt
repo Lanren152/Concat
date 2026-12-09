@@ -67,6 +67,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,6 +110,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipKind
+import app.concat.editor.api.MediaItem
 import app.concat.editor.api.ProjectView
 import app.concat.editor.concat
 import app.concat.editor.ui.components.AccentButton
@@ -129,6 +131,7 @@ import app.concat.editor.ui.theme.Motion
 import app.concat.editor.ui.theme.Radii
 import app.concat.editor.ui.theme.Spacing
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /** A tool's options, open above the toolbar or as a page of its own. */
@@ -208,6 +211,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     )
     val ui by model.ui.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var panel by remember {
         mutableStateOf(
             when (startTool) {
@@ -238,6 +242,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     var addSheet by remember { mutableStateOf(false) }
     var canvasSheet by remember { mutableStateOf(false) }
     var purgeOpen by remember { mutableStateOf(false) }
+    var purgeItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var pickingMedia by remember { mutableStateOf(false) }
     var pickingOverlay by remember { mutableStateOf(false) }
     // Where a main-track add lands: after the selected clip, none for the
@@ -309,9 +314,6 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     // Global sound layers (denoise) are settings, not tracks: they never
     // reach the timeline, so nobody can select one and find clip actions on it.
     val view = ui.view?.withoutSoundLayers()
-    val unusedMedia = remember(view) {
-        view?.let { v -> v.media.filter { media -> v.clips.none { it.mediaId == media.id } } }.orEmpty()
-    }
     val coverImage = remember(ui.cover) { ui.cover?.asImageBitmap() }
     val selected = view?.clip(ui.selected)
     val mainTrackId = view?.let { v -> v.tracks.getOrNull(mainTrackIndex(v))?.id }
@@ -512,11 +514,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 val pct = (fraction.coerceIn(0f, 1f) * 10).toInt() * 10
                 Row(
                     Modifier.fillMaxWidth().background(ConcatColors.raised)
-                        .padding(horizontal = Spacing.md, vertical = 4.dp)
-                        .semantics {
-                            liveRegion = LiveRegionMode.Polite
-                            contentDescription = "正在倒放，$pct%"
-                        },
+                        .padding(horizontal = Spacing.md, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LinearProgressIndicator(
@@ -529,7 +527,12 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                         "正在倒放 $pct%",
                         style = ConcatType.caption,
                         color = ConcatColors.fg,
-                        modifier = Modifier.clearAndSetSemantics {},
+                        // The progress speaks; the cancel beside it stays a
+                        // button of its own, not part of the announcement.
+                        modifier = Modifier.semantics {
+                            liveRegion = LiveRegionMode.Polite
+                            contentDescription = "正在倒放，$pct%"
+                        },
                     )
                     TextButton(onClick = model::cancelReverse) { Text("取消倒放") }
                 }
@@ -858,12 +861,16 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     panel = Panel.Cover
                 },
                 SheetEntry(
-                    "清理未使用素材（${unusedMedia.size} 个）",
-                    if (unusedMedia.isEmpty()) "现在没有可清理的素材" else "删掉时间轴已经不再引用的文件",
-                    enabled = unusedMedia.isNotEmpty(),
+                    "清理未使用素材",
+                    "从素材库里移除时间轴没在用的条目，文件在设置页统一回收",
                 ) {
                     canvasSheet = false
-                    purgeOpen = unusedMedia.isNotEmpty()
+                    scope.launch {
+                        val list = model.unusedMedia()
+                        if (list.isEmpty()) model.say("没有未使用的素材。")
+                        purgeItems = list
+                        purgeOpen = list.isNotEmpty()
+                    }
                 },
                 SheetEntry("重命名项目", "改项目名字，不碰内容") {
                     canvasSheet = false
@@ -878,14 +885,15 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             onDismissRequest = { purgeOpen = false },
             containerColor = ConcatColors.launchRaised,
             title = { Text("清理未使用素材", style = ConcatType.title) },
-            text = { Text("删除 ${unusedMedia.size} 个已不在时间轴上的素材文件？删除后不可恢复。") },
+            text = { Text("从素材库移除 ${purgeItems.size} 个时间轴已经不再引用的条目？文件会留在手机里，可以稍后在设置 → 存储管理里回收空间。") },
             confirmButton = {
                 TextButton(onClick = {
-                    model.purgeMedia(unusedMedia)
+                    model.purgeMedia(purgeItems)
+                    purgeItems = emptyList()
                     purgeOpen = false
-                }) { Text("删除") }
+                }) { Text("移除") }
             },
-            dismissButton = { TextButton(onClick = { purgeOpen = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { purgeOpen = false }) { Text("保留") } },
         )
     }
     if (renaming && view != null) {

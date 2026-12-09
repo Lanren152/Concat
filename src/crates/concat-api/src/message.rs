@@ -100,6 +100,13 @@ pub enum Request {
         /// The project folder.
         path: String,
     },
+    /// Every file the project's document refers to, read from the document
+    /// on disk. Opens nothing: no session, no recents entry, no writes.
+    #[serde(rename = "project.media")]
+    ProjectMedia {
+        /// The project folder.
+        path: String,
+    },
     /// Writes the document to the project folder.
     #[serde(rename = "project.save")]
     ProjectSave {
@@ -666,6 +673,8 @@ pub enum Reply {
     Projects(Vec<ProjectInfo>),
     /// [`Request::ProjectDocument`].
     Document(Value),
+    /// [`Request::ProjectMedia`].
+    MediaPaths(PathList),
     /// [`Request::MediaProbe`].
     Media(MediaSummary),
     /// [`Request::CatalogueList`].
@@ -696,6 +705,14 @@ pub enum Reply {
     Bounds(Vec<ClipBounds>),
     /// [`Request::MediaPeaks`].
     Peaks(PeaksInfo),
+}
+
+/// [`Request::ProjectMedia`]: the files a project's document refers to.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct PathList {
+    /// Absolute paths, each once.
+    pub paths: Vec<String>,
 }
 
 /// One title's or shape's painted block, in fractions of the frame, before

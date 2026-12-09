@@ -69,6 +69,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.concat.editor.api.ProjectInfo
 import app.concat.editor.concat
+import app.concat.editor.export.ExportState
 import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.IconAction
@@ -208,41 +209,61 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Every media path a project names; null when the project cannot be read. */
-    private suspend fun mediaPathsOf(path: String): Set<String>? = try {
-        val paths = app.api.open(path).media.mapTo(mutableSetOf()) { it.path }
-        runCatching { app.api.close(path, save = false) }
-        paths
-    } catch (_: Exception) {
-        null
-    }
+    private suspend fun mediaPathsOf(path: String): Set<String>? =
+        runCatching { app.api.mediaPaths(path).mapTo(mutableSetOf()) { canonical(it) } }.getOrNull()
+
+    private fun canonical(path: String): String = runCatching { File(path).canonicalPath }.getOrDefault(path)
+
+    private var deleting = false
 
     fun delete(project: ProjectInfo) {
+        if (deleting) return
+        deleting = true
         viewModelScope.launch {
+            var note = ""
             try {
-                // A copy of a project shares its media files with the original;
-                // only files no other project names may go. If another project
-                // cannot be read, keep every file: a wrong delete is forever.
+                // Every media file any project names, read from the documents
+                // on disk: the recents list is capped at forty, the folders
+                // are not. If a folder cannot be read, no media is deleted.
                 val own = mediaPathsOf(project.path)
                 var complete = own != null
-                val elsewhere = buildSet {
-                    for (other in _ui.value.projects.map { it.info }.filter { it.path != project.path }) {
-                        val paths = mediaPathsOf(other.path)
-                        if (paths == null) {
-                            complete = false
-                            break
-                        }
-                        addAll(paths)
-                    }
+                val elsewhere = mutableSetOf<String>()
+                val others = app.projectsDir.listFiles().orEmpty().filter { dir ->
+                    dir.isDirectory && File(dir.path).absolutePath != File(project.path).absolutePath &&
+                        (File(dir, "project.concat").exists() || File(dir, "concat.json").exists() || File(dir, "wolfcut.json").exists())
                 }
+                for (dir in others) {
+                    val paths = mediaPathsOf(dir.path)
+                    if (paths == null) {
+                        complete = false
+                        break
+                    }
+                    elsewhere += paths
+                }
+                val running = app.exports.state.value is ExportState.Running
+                var removed = 0
                 withContext(Dispatchers.IO) {
-                    if (complete) {
-                        own.orEmpty().filterNot { it in elsewhere }.forEach { runCatching { File(it).delete() } }
+                    if (complete && !running) {
+                        // Only files inside the app's own bin, and only ones
+                        // no other project names.
+                        val pool = canonical(app.mediaDir.absolutePath) + File.separator
+                        own.orEmpty()
+                            .filter { it !in elsewhere && it.startsWith(pool) }
+                            .forEach { if (runCatching { File(it).delete() }.getOrDefault(false)) removed += 1 }
                     }
                     File(project.path).deleteRecursively()
                 }
+                note = when {
+                    running -> "正在导出，工程已删除，素材先保留。"
+                    !complete -> "有工程读不出来，素材已保留。"
+                    removed > 0 -> "已删除工程，并清掉 $removed 个只被它使用的素材。"
+                    else -> "已删除工程。"
+                }
             } catch (error: Exception) {
-                _ui.update { it.copy(message = error.message) }
+                note = error.message ?: "删除没有完成。"
             }
+            deleting = false
+            _ui.update { it.copy(message = note) }
             reload()
         }
     }
@@ -352,14 +373,20 @@ fun ProjectsScreen(
             onDismissRequest = { deleting = null },
             containerColor = ConcatColors.launchRaised,
             title = { Text("删除 \"${project.name}\"？", style = ConcatType.title) },
-            text = { Text("项目和它的文件夹会被永久删除。从手机选的素材仍留在手机上。", style = ConcatType.body, color = ConcatColors.fgMuted) },
+            text = {
+                Text(
+                    "项目文件夹，以及只被它使用的应用内素材（含录音和朗读音频），会被永久删除，无法恢复。从手机相册选的原文件不受影响。",
+                    style = ConcatType.body,
+                    color = ConcatColors.fgMuted,
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     model.delete(project)
                     deleting = null
-                }) { Text("删除", color = ConcatColors.danger) }
+                }) { Text("永久删除", color = ConcatColors.danger) }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("保留") } },
         )
     }
     ui.message?.let { message ->
@@ -486,7 +513,7 @@ private fun ProjectTile(card: ProjectCard, onOpen: () -> Unit, onRename: () -> U
                     .clip(RoundedCornerShape(Radii.xs)).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 5.dp, vertical = 2.dp).clearAndSetSemantics {},
             )
             Box(Modifier.align(Alignment.TopEnd)) {
-                IconAction(ConcatIcons.More, "更多", { menu = true }, tint = Color.White, size = 18.dp, box = 36.dp)
+                IconAction(ConcatIcons.More, "${project.name}，更多操作", { menu = true }, tint = Color.White, size = 18.dp, box = 36.dp)
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = ConcatColors.launchRaised) {
                     DropdownMenuItem(text = { Text("重命名") }, leadingIcon = { ConcatIcon(ConcatIcons.TextMark, size = 18.dp) }, onClick = {
                         menu = false

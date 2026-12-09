@@ -62,8 +62,8 @@ pub use wire::{Command, VideoSettings};
 pub use message::{
     API_VERSION, ApiError, CaptionSegment, ClipBounds, Dirs, Done, EditorView, ErrorCode, Event,
     ExportSpec, Fill, FontFamilies, JobState, JobStatus, ModelInfo, ModelsInfo, PackageInfo,
-    ParamInfo, PeaksInfo, Picture, Reply, Request, Response, SettingsView, ShapeCard, SoundFile,
-    Started, VersionInfo, VoiceItem, Written,
+    ParamInfo, PathList, PeaksInfo, Picture, Reply, Request, Response, SettingsView, ShapeCard,
+    SoundFile, Started, VersionInfo, VoiceItem, Written,
 };
 
 /// The export sheet's middle quality, and what an export gets when the
@@ -486,6 +486,9 @@ impl Api {
             Request::ProjectDocument { path } => Ok(Reply::Document(document_json(
                 &self.session(&path)?.document(),
             ))),
+            Request::ProjectMedia { path } => Ok(Reply::MediaPaths(PathList {
+                paths: concat_host::session::media_paths(&path).map_err(ApiError::failed)?,
+            })),
             Request::ProjectSave { path, name } => {
                 self.save(&path, name.as_deref())?;
                 Ok(Reply::Done(Done {}))

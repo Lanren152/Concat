@@ -129,6 +129,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private var saveJob: Job? = null
     private var dirtySince = 0L
     private var lastAutoSave = 0L
+    private var autoSaveFailures = 0
     /**
      * Where the playhead is, read by the timeline's draw: a tick redraws the
      * playhead and the picture strip, not the whole screen.
@@ -239,6 +240,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         uiPositionAt = now
                         wantedPlay = null
                         _ui.update { it.copy(position = loopAt, playing = false, previewSlower = slower) }
+                        say("已到结尾，${spokenSeconds(loopAt)}")
                     } else {
                         // A tap in flight outranks the engine's older answer,
                         // until the engine agrees or three seconds pass.
@@ -730,25 +732,35 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    /** Media no clip uses any more: the files that can be freed. */
-    fun unusedMedia(): List<MediaItem> {
+    /**
+     * Media in the bin that no timeline names: every clip on every
+     * timeline, every background picture and a picture cover count as
+     * used. The list comes from the document on disk, so a scan that
+     * cannot be made frees nothing rather than guessing.
+     */
+    suspend fun unusedMedia(): List<MediaItem> {
         val view = _ui.value.view ?: return emptyList()
-        val used = view.clips.mapNotNull { it.mediaId.ifBlank { null } }.toSet()
-        return view.media.filter { it.id !in used }
+        val used = runCatching { api.mediaPaths(path) }.getOrNull() ?: return emptyList()
+        val named = used.mapTo(mutableSetOf()) { canonical(it) }
+        return view.media.filter { canonical(it.path) !in named }
     }
 
-    /** Removes unused files from the bin and deletes their copies from the app's storage. */
+    /**
+     * Takes unused files out of the bin. The files themselves stay: only
+     * the storage page deletes, and only what no project names.
+     */
     fun purgeMedia(items: List<MediaItem>) {
         if (items.isEmpty()) return
         change("清理素材") {
             var view: ProjectView? = null
             for (item in items) {
                 view = apply(Commands.removeMedia(item.id))
-                withContext(Dispatchers.IO) { runCatching { File(item.path).delete() } }
             }
             view
         }
     }
+
+    private fun canonical(path: String): String = runCatching { File(path).canonicalPath }.getOrDefault(path)
 
     /** Re-encodes a big file through the engine's own export at 1080p; null when it fails. */
     private suspend fun compressVideo(source: File): CompressedVideo? {
@@ -920,19 +932,23 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /**
      * The picture under the playhead held for [duration] seconds:
      * `clips.freeze`, the hold left selected. The playhead has to be
-     * inside the clip.
+     * inside the clip; false says it is not and nothing was made.
      */
-    fun freeze(duration: Double = 3.0) {
-        val clip = selectedClip() ?: return
+    fun freeze(duration: Double = 3.0): Boolean {
+        val clip = selectedClip() ?: return false
         val at = playhead.value
         val edge = 1.0 / (_ui.value.view?.fps ?: 30.0)
-        if (at <= clip.start + edge || at >= clip.end - edge) return say("把播放头移到片段内部再定格。")
+        if (at <= clip.start + edge || at >= clip.end - edge) {
+            say("把播放头移到片段内部再定格。")
+            return false
+        }
         change("定格") {
             val view = api.clipsFreeze(path, clip.id, at, duration.coerceIn(0.2, 10.0))
             view.clips.firstOrNull { it.trackId == clip.trackId && kotlin.math.abs(it.start - at) < 1e-6 }
                 ?.let { hold -> _ui.update { it.copy(selected = hold.id) } }
             view
         }
+        return true
     }
 
     /** A picked file in place of the selected clip's, its place, length and look kept. */
@@ -940,7 +956,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val clip = selectedClip() ?: return
         if (uri == null) return
         change("替换") {
-            val file = withContext(Dispatchers.IO) { copyIn(uri) }
+            val file = withContext(Dispatchers.IO) { copyIn(uri).file }
             api.clipsReplace(path, clip.id, file.absolutePath)
         }
     }
@@ -992,8 +1008,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             "reverse.done" -> {
                 reverses.stop()
                 _ui.update { it.copy(reversing = null) }
-                change("倒放") { api.clipsUseReversed(path, event) }
-                say("倒放完成，已换成倒放片段。")
+                change("倒放") {
+                    val swapped = api.clipsUseReversed(path, event)
+                    say("倒放完成，已换成倒放片段。")
+                    swapped
+                }
             }
             "reverse.failed" -> {
                 reverses.stop()
@@ -1171,7 +1190,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         if (uri == null) return
         val view = _ui.value.view ?: return
         change("背景") {
-            val file = withContext(Dispatchers.IO) { copyIn(uri) }
+            val file = withContext(Dispatchers.IO) { copyIn(uri).file }
             val after = api.import(path, file.absolutePath)
             val mediaId = after.createdId
                 ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
@@ -1447,7 +1466,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun setCoverPicture(uri: Uri?) {
         if (uri == null) return
         change("封面") {
-            val file = withContext(Dispatchers.IO) { copyIn(uri) }
+            val file = withContext(Dispatchers.IO) { copyIn(uri).file }
             apply(Commands.setCover(picture = file.absolutePath))
         }
     }
@@ -1488,13 +1507,16 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     var lastSmall: String? = null
                     for ((index, uri) in uris.withIndex()) {
                         ensureActive()
-                        var file = withContext(Dispatchers.IO) { copyIn(uri) }
+                        val copy = withContext(Dispatchers.IO) { copyIn(uri) }
+                        var file = copy.file
                         if (!audio && !original && file.length() > compressOverBytes) {
                             _ui.update { it.copy(importing = Importing(done, uris.size, "过大，压缩到 1080p：${file.name}")) }
                             val before = file.length()
                             val small = compressVideo(file)
                             if (small != null) {
-                                runCatching { file.delete() }
+                                // A reused file belongs to another project as well: the
+                                // compressed copy replaces it here, and the original stays.
+                                if (!copy.reused) runCatching { file.delete() }
                                 savedBytes += (before - small.file.length()).coerceAtLeast(0)
                                 file = small.file
                                 compressed += 1
@@ -1528,6 +1550,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     _ui.update { it.copy(view = landed, importing = null, message = "已导入 ${ids.size} 个素材$note") }
                 }
             } catch (error: CancellationException) {
+                if (done > 0) scheduleAutoSave()
                 _ui.update { it.copy(importing = null, message = "已取消，已导入 $done 个") }
                 throw error
             } catch (error: Exception) {
@@ -1551,7 +1574,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         change("叠加") {
             var view: ProjectView? = null
             for (uri in uris) {
-                val file = withContext(Dispatchers.IO) { copyIn(uri) }
+                val file = withContext(Dispatchers.IO) { copyIn(uri).file }
                 val after = api.import(path, file.absolutePath)
                 val id = after.createdId ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
                     ?: continue
@@ -1564,7 +1587,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    private fun copyIn(uri: Uri): File {
+    /** A copy in the bin: the file, and whether it was already there. */
+    private data class CopyResult(val file: File, val reused: Boolean)
+
+    private fun copyIn(uri: Uri): CopyResult {
         val resolver = getApplication<Application>().contentResolver
         var name = "picked-${System.currentTimeMillis()}"
         var size = -1L
@@ -1574,28 +1600,55 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 size = if (it.isNull(1)) -1L else it.getLong(1)
             }
         }
-        val safe = name.replace('/', '_')
+        val safe = safeFileName(name)
         if (size > 0) {
-            // Picking the same file again reuses the copy already in the bin.
+            // Picking the same file again reuses the copy already in the bin:
+            // the same length and the same bytes at both ends. Every candidate
+            // is tried, not just the first.
             val same = app.mediaDir.listFiles()
-                ?.firstOrNull { it.length() == size && it.name.endsWith("-$safe") }
-            if (same != null && sameContent(uri, same)) return same
+                ?.filter { it.isFile && it.length() == size && it.name.endsWith("-$safe") }
+                ?.firstOrNull { sameContent(uri, it) }
+            if (same != null) return CopyResult(same, reused = true)
         }
-        // Each new pick its own file.
+        // Each new pick its own file, written beside the target and renamed
+        // into place so a cancel or a crash leaves no half file in the bin.
         val target = File(app.mediaDir, "${System.currentTimeMillis()}-$safe")
-        val input = resolver.openInputStream(uri) ?: throw IOException("无法打开文件 $uri")
-        input.use { stream -> target.outputStream().use { stream.copyTo(it, 1 shl 20) } }
-        return target
+        val temporary = File(app.mediaDir, "${target.name}.tmp")
+        try {
+            val input = resolver.openInputStream(uri) ?: throw IOException("无法打开文件 $uri")
+            input.use { stream -> temporary.outputStream().use { stream.copyTo(it, 1 shl 20) } }
+            if (!temporary.renameTo(target)) throw IOException("无法保存文件 $safe")
+        } catch (error: Exception) {
+            runCatching { temporary.delete() }
+            throw error
+        }
+        return CopyResult(target, reused = false)
     }
 
-    /** The size and the first quarter megabyte agree: the same file, near enough. */
+    /** A name the file system and the engine's path parsing both take. */
+    private fun safeFileName(name: String): String {
+        val cleaned = name
+            .map { character -> if (character in "\\/:*?\"<>|\u0000") '_' else character }
+            .joinToString("")
+            .trim()
+            .ifBlank { "picked" }
+        if (cleaned.toByteArray().size <= 180) return cleaned
+        val dot = cleaned.lastIndexOf('.')
+        val extension = if (dot in 1..8) cleaned.substring(dot) else ""
+        var stem = cleaned.removeSuffix(extension)
+        while (stem.toByteArray().size > 180 - extension.toByteArray().size) stem = stem.dropLast(1)
+        return stem + extension
+    }
+
+    /** Same length and the same bytes at both ends: the same file, near enough. */
     private fun sameContent(uri: Uri, existing: File): Boolean = runCatching {
         val resolver = getApplication<Application>().contentResolver
-        resolver.openInputStream(uri)?.use { stream ->
-            val fresh = headOf(stream)
-            val was = existing.inputStream().use { headOf(it) }
-            fresh.contentEquals(was)
-        } ?: false
+        val freshHead = resolver.openInputStream(uri)?.use { headOf(it) } ?: return@runCatching false
+        val wasHead = existing.inputStream().use { headOf(it) }
+        if (!freshHead.contentEquals(wasHead)) return@runCatching false
+        val freshTail = resolver.openInputStream(uri)?.use { tailOf(it, existing.length()) } ?: return@runCatching false
+        val wasTail = existing.inputStream().use { tailOf(it, existing.length()) }
+        freshTail.contentEquals(wasTail)
     }.getOrDefault(false)
 
     private fun headOf(stream: java.io.InputStream, max: Int = 256 * 1024): ByteArray {
@@ -1609,20 +1662,46 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         return out.copyOf(total)
     }
 
+    private fun tailOf(stream: java.io.InputStream, length: Long, max: Int = 256 * 1024): ByteArray {
+        val keep = minOf(length, max.toLong()).toInt()
+        var remaining = length - keep
+        val buffer = ByteArray(64 * 1024)
+        while (remaining > 0) {
+            val read = stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (read <= 0) return ByteArray(0)
+            remaining -= read
+        }
+        val out = ByteArray(keep)
+        var total = 0
+        while (total < keep) {
+            val read = stream.read(out, total, keep - total)
+            if (read <= 0) break
+            total += read
+        }
+        return out.copyOf(total)
+    }
+
     // -- export --
 
     fun export(preset: ExportPreset, options: ExportOptions = ExportOptions()) {
         val view = _ui.value.view ?: return
         pause()
+        saveJob?.cancel()
         viewModelScope.launch {
             // The document on disk first: what renders is what was saved.
-            try {
-                api.save(path)
-            } catch (error: Exception) {
-                Log.w(TAG, "save before export failed", error)
+            // The save and the start share the edit lock, so no change can
+            // slip in between them.
+            edits.withLock {
+                try {
+                    api.save(path)
+                    lastAutoSave = SystemClock.uptimeMillis()
+                    dirtySince = 0L
+                } catch (error: Exception) {
+                    Log.w(TAG, "save before export failed", error)
+                }
+                exports.start(path, view.name.ifBlank { "Concat" }, view.width, view.height, preset, options)
+                    .onFailure { say(it.message ?: "导出没有启动。") }
             }
-            exports.start(path, view.name.ifBlank { "Concat" }, view.width, view.height, preset, options)
-                .onFailure { say(it.message ?: "导出没有启动。") }
         }
     }
 
@@ -1633,6 +1712,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         saveJob?.cancel()
         app.scope.launch {
             edits.withLock {
+                if (closed) return@withLock
                 try {
                     api.save(path)
                     lastAutoSave = SystemClock.uptimeMillis()
@@ -1645,27 +1725,37 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
-     * A change landed: write once the edits pause for a breath, and never
-     * more often than a few seconds apart while a slider is being dragged.
-     * A crash loses at most this window, not the whole session.
+     * A change landed: write once the edits pause for a breath, at most a
+     * few seconds into a run of them, and never more often than a few
+     * seconds apart. A crash loses at most this window, not the session.
      */
     private fun scheduleAutoSave() {
         if (closed) return
         val now = SystemClock.uptimeMillis()
         if (dirtySince == 0L) dirtySince = now
         saveJob?.cancel()
-        val due = maxOf(dirtySince + AUTO_SAVE_IDLE_MS, lastAutoSave + AUTO_SAVE_MIN_GAP_MS)
+        val quiet = now + AUTO_SAVE_IDLE_MS
+        val longest = dirtySince + AUTO_SAVE_MAX_WAIT_MS
+        val gap = if (autoSaveFailures >= 3) AUTO_SAVE_RETRY_MS else AUTO_SAVE_MIN_GAP_MS
+        val due = maxOf(minOf(quiet, longest), lastAutoSave + gap)
         saveJob = viewModelScope.launch {
             delay((due - SystemClock.uptimeMillis()).coerceAtLeast(0L))
             if (closed) return@launch
             edits.withLock {
                 if (closed) return@withLock
-                withContext(Dispatchers.IO) {
-                    runCatching { api.save(path) }
-                        .onFailure { Log.w(TAG, "autosave failed", it) }
-                }
+                val saved = withContext(Dispatchers.IO) { runCatching { api.save(path) } }
                 lastAutoSave = SystemClock.uptimeMillis()
-                dirtySince = 0L
+                if (saved.isSuccess) {
+                    dirtySince = 0L
+                    autoSaveFailures = 0
+                } else {
+                    // The document stays dirty and is tried again; a run of
+                    // failures is worth telling the person about.
+                    Log.w(TAG, "autosave failed", saved.exceptionOrNull())
+                    autoSaveFailures += 1
+                    if (autoSaveFailures == 3) say("自动保存失败，请检查手机存储空间。")
+                    scheduleAutoSave()
+                }
             }
         }
     }
@@ -1678,14 +1768,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val shown = preview
         preview = null
         viewModelScope.launch {
-            withContext(NonCancellable + Dispatchers.IO) {
-                try {
-                    shown?.pause()
-                    shown?.release()
-                    writeCard()
-                    api.close(path, save = true)
-                } catch (error: Exception) {
-                    Log.w(TAG, "close failed", error)
+            // Let a change still running land before the last save: closing
+            // under it would save half the edit.
+            withContext(NonCancellable) {
+                edits.withLock {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            shown?.pause()
+                            shown?.release()
+                            writeCard()
+                            api.close(path, save = true)
+                        } catch (error: Exception) {
+                            Log.w(TAG, "close failed", error)
+                        }
+                    }
                 }
             }
             done()
@@ -1734,15 +1830,19 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     /** What other screens (the speech sheet) want read out, in the editor's live region. */
     fun announce(message: String) = say(message)
-    private fun say(message: String) = _ui.update { it.copy(message = message, messageStamp = System.nanoTime()) }
+    fun say(message: String) = _ui.update { it.copy(message = message, messageStamp = System.nanoTime()) }
     private fun selectedClip() = _ui.value.view?.clip(_ui.value.selected)
 
     companion object {
         private const val TAG = "concat-editor"
         /** How long the edits must pause before the first autosave. */
         private const val AUTO_SAVE_IDLE_MS = 1200L
+        /** The most a run of edits may put off a save. */
+        private const val AUTO_SAVE_MAX_WAIT_MS = 3000L
         /** The least time between two autosaves while edits keep coming. */
         private const val AUTO_SAVE_MIN_GAP_MS = 3000L
+        /** Between tries once a run of saves has failed. */
+        private const val AUTO_SAVE_RETRY_MS = 30_000L
         /** Vulkan, falling back to OpenGL ES inside the engine. */
         private const val MODE = "vulkan"
         /** The projects screen's card for a project: its frame and its facts, in its folder. */
