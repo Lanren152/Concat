@@ -41,3 +41,23 @@ fun shortTimecode(seconds: Double): String {
 /** "3.2s", as a clip's duration badge reads. */
 fun secondsLabel(seconds: Double): String =
     if (seconds >= 60) "%d:%04.1f".format((seconds / 60).toInt(), seconds % 60) else "%.1fs".format(seconds)
+
+/**
+ * The time as a reader hears it: tenths, dropping the ".0" on a whole second.
+ * Past a minute it says the minutes too, so a long clip's end is not a bare
+ * count of seconds.
+ */
+fun spokenSeconds(seconds: Double): String {
+    val tenths = kotlin.math.round(seconds.coerceAtLeast(0.0) * 10.0).toLong()
+    val whole = tenths / 10
+    val part = (tenths % 10).toInt()
+    return if (whole >= 60) {
+        val minutes = whole / 60
+        val rest = whole % 60
+        if (part == 0) "%d 分 %d 秒".format(minutes, rest) else "%d 分 %d.%d 秒".format(minutes, rest, part)
+    } else if (part == 0) {
+        "%d 秒".format(whole)
+    } else {
+        "%d.%d 秒".format(whole, part)
+    }
+}

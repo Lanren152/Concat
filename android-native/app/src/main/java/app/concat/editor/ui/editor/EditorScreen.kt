@@ -121,6 +121,7 @@ import app.concat.editor.ui.components.ToolButton
 import app.concat.editor.ui.timecode
 import app.concat.editor.ui.icons.ConcatIcons
 import app.concat.editor.ui.shortTimecode
+import app.concat.editor.ui.spokenSeconds
 import app.concat.editor.ui.theme.ConcatColors
 import app.concat.editor.ui.theme.ConcatType
 import app.concat.editor.ui.theme.Dimens
@@ -980,7 +981,7 @@ private fun Transport(
         Box(
             Modifier.clip(RoundedCornerShape(Radii.sm))
                 .clickable(enabled = duration > 0, onClick = onJump)
-                .semantics { contentDescription = "当前 ${position.toInt()} 秒，全长 ${duration.toInt()} 秒，跳转时间" }
+                .semantics { contentDescription = "当前 ${spokenSeconds(position)}，全长 ${spokenSeconds(duration)}，跳转时间" }
                 .padding(horizontal = Spacing.xs, vertical = 6.dp),
         ) {
             Text(

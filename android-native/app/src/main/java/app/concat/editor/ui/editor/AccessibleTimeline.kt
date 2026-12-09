@@ -63,6 +63,7 @@ import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.icons.ConcatIcons
 import kotlin.math.roundToInt
 import app.concat.editor.ui.shortTimecode
+import app.concat.editor.ui.spokenSeconds
 import app.concat.editor.ui.theme.ConcatColors
 import app.concat.editor.ui.theme.ConcatType
 import app.concat.editor.ui.theme.Radii
@@ -130,7 +131,7 @@ fun AccessibleTimeline(
                 "播放位置",
                 position.toFloat().coerceIn(0f, total.toFloat()),
                 0f..total.toFloat(),
-                { "${shortTimecode(it.toDouble())}，全长 ${shortTimecode(view.duration)}" },
+                { "${spokenSeconds(it.toDouble())}，全长 ${spokenSeconds(view.duration)}" },
                 onChange = { onScrub(it.toDouble()) },
                 stepSize = 1f,
                 modifier = Modifier.weight(1f),
@@ -598,8 +599,8 @@ private fun describe(clip: Clip): String {
     return buildString {
         append(kind)
         if (clip.name.isNotBlank()) append("，${clip.name}")
-        append("，从 ${clip.start.roundToInt()} 秒到 ${clip.end.roundToInt()} 秒")
-        append("，时长 ${clip.duration.roundToInt()} 秒")
+        append("，从 ${spokenSeconds(clip.start)}到 ${spokenSeconds(clip.end)}")
+        append("，时长 ${spokenSeconds(clip.duration)}")
         if (clip.muted) append("，已静音")
     }
 }

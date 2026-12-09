@@ -32,6 +32,7 @@ import app.concat.editor.concat
 import app.concat.editor.engine.PreviewBridge
 import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportPreset
+import app.concat.editor.ui.spokenSeconds
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -138,8 +139,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /** Media keys reach the preview through this: TalkBack's play/pause gesture and headset buttons. */
     private val mediaSession = MediaSession(getApplication(), "Concat,preview").apply {
         setCallback(object : MediaSession.Callback() {
-            override fun onPlay() = setPlaying(true)
-            override fun onPause() = setPlaying(false)
+            override fun onPlay() = setPlaying(true, announce = true)
+            override fun onPause() = setPlaying(false, announce = true)
             override fun onStop() = setPlaying(false)
             override fun onSeekTo(pos: Long) = scrubTo(pos / 1000.0)
         })
@@ -274,12 +275,12 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     // -- transport --
 
-    fun togglePlay() = setPlaying(!_ui.value.playing)
+    fun togglePlay() = setPlaying(!_ui.value.playing, announce = true)
 
     fun pause() = setPlaying(false)
 
     /** Play or pause, answering at once; the engine catches up in order. */
-    private fun setPlaying(target: Boolean) {
+    private fun setPlaying(target: Boolean, announce: Boolean = false) {
         if (preview == null) return
         transportAt = SystemClock.uptimeMillis()
         wantedPlay = target
@@ -300,6 +301,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     }
                 }
                 runCatching { if (target) shown.play() else shown.pause() }
+                    .onSuccess {
+                        if (announce) {
+                            if (target) {
+                                say("从 ${spokenSeconds(playhead.value)} 播放")
+                            } else {
+                                // The engine stops a frame or two after the tap:
+                                // speak where it actually stopped, not where it was.
+                                val at = runCatching { shown.position() }.getOrDefault(playhead.value)
+                                playhead.value = at
+                                _ui.update { it.copy(position = at) }
+                                say("已暂停，${spokenSeconds(at)}")
+                            }
+                        }
+                    }
                     .onFailure { error ->
                         // A refused play must not leave the button lying.
                         Log.w(TAG, "preview ${if (target) "play" else "pause"} failed", error)
