@@ -213,7 +213,7 @@ private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit)
 
 /** The selected clip's links of [kinds], newest first, each with its knobs. */
 @Composable
-private fun AdjustChain(clip: Clip?, kinds: List<String>, catalogue: CatalogueViewModel, editor: EditorViewModel) {
+internal fun AdjustChain(clip: Clip?, kinds: List<String>, catalogue: CatalogueViewModel, editor: EditorViewModel) {
     if (clip == null) {
         SectionLabel("先选中一个片段再调整。")
         return

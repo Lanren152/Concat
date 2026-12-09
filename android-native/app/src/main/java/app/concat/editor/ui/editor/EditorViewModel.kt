@@ -226,11 +226,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     val now = SystemClock.uptimeMillis()
                     val loopAt = mainTrackEnd()
                     if (playing && loopAt > 0.05 && at >= loopAt - 0.03) {
-                        // The main track is the edit: its end loops the preview.
-                        withContext(Dispatchers.IO) { shown.seek(0.0) }
-                        playhead.value = 0.0
+                        // The edit ends here: stop and hold the last frame.
+                        // Play from the end starts over (setPlaying seeks 0).
+                        withContext(Dispatchers.IO) { shown.pause() }
+                        playhead.value = loopAt
                         uiPositionAt = now
-                        _ui.update { it.copy(position = 0.0, previewSlower = slower) }
+                        wantedPlay = null
+                        _ui.update { it.copy(position = loopAt, playing = false, previewSlower = slower) }
                     } else {
                         // A tap in flight outranks the engine's older answer,
                         // until the engine agrees or three seconds pass.
@@ -287,6 +289,16 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         viewModelScope.launch(Dispatchers.IO) {
             transport.withLock {
                 val shown = preview ?: return@withLock
+                if (target) {
+                    // Play at the end of the edit starts from the top.
+                    val end = mainTrackEnd()
+                    val at = maxOf(playhead.value, _ui.value.position)
+                    if (end > 0.05 && at >= end - 0.05) {
+                        runCatching { shown.seek(0.0) }
+                        playhead.value = 0.0
+                        _ui.update { it.copy(position = 0.0) }
+                    }
+                }
                 runCatching { if (target) shown.play() else shown.pause() }
                     .onFailure { error ->
                         // A refused play must not leave the button lying.
@@ -594,7 +606,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
         val clip = selectedClip() ?: return say("请先选中一个片段。")
         val field = if (kind == "audio") "filters" else "videoEffects"
-        val chain = (if (kind == "audio") clip.filters else clip.videoEffects).map { it.raw }
+        val links = if (kind == "audio") clip.filters else clip.videoEffects
+        // Tapping a package already on the clip must not stack a second copy.
+        if (links.any { it.id == packageId }) return say("这个效果已经加过了。")
+        val chain = links.map { it.raw }
         change(name) { apply(Commands.setChain(clip.id, field, chain + AppliedEffect.fresh(packageId))) }
     }
 
@@ -637,6 +652,16 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val clip = _ui.value.view?.clip(clipId) ?: return
         if (clip.kind != ClipKind.Transition) return
         change("转场参数") { apply(Commands.setTransitionParams(clipId, params)) }
+    }
+
+    /** How long the transition runs: the clip's tail trimmed, its head where it is. */
+    fun setTransitionDuration(seconds: Double) {
+        val clip = selectedClip() ?: return
+        if (clip.kind != ClipKind.Transition) return
+        val target = seconds.coerceIn(0.1, 5.0)
+        val delta = target - clip.duration
+        if (kotlin.math.abs(delta) < 1e-3) return
+        change("转场时长") { apply(Commands.trimClip(clip.id, "end", delta, ripple = false)) }
     }
 
     fun removeLink(clipId: String, field: String, index: Int) {
@@ -797,7 +822,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             null
         }
         _ui.update { it.copy(selected = null) }
-        change("删除", seekTo = seekTo) { apply(Commands.removeClips(listOf(clip.id), ripple = true)) }
+        // Only the main lane closes its gap; a cut on another lane leaves the
+        // rest where it is, so already-synced overlays and captions stay put.
+        change("删除", seekTo = seekTo) {
+            apply(Commands.removeClips(listOf(clip.id), ripple = mainId != null && clip.trackId == mainId))
+        }
     }
 
     /** The sound layer carrying the denoise treatment, when it is on. */
@@ -871,7 +900,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * `clips.freeze`, the hold left selected. The playhead has to be
      * inside the clip.
      */
-    fun freeze(duration: Double = 1.0) {
+    fun freeze(duration: Double = 3.0) {
         val clip = selectedClip() ?: return
         val at = playhead.value
         val edge = 1.0 / (_ui.value.view?.fps ?: 30.0)
@@ -942,11 +971,12 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 reverses.stop()
                 _ui.update { it.copy(reversing = null) }
                 change("倒放") { api.clipsUseReversed(path, event) }
+                say("倒放完成，已换成倒放片段。")
             }
             "reverse.failed" -> {
                 reverses.stop()
                 _ui.update { it.copy(reversing = null) }
-                if (!event.wasCancelled()) say(event.errorMessage())
+                if (event.wasCancelled()) say("已取消倒放。") else say(event.errorMessage())
             }
         }
     }

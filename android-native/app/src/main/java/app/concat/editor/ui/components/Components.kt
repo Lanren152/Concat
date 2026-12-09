@@ -216,10 +216,12 @@ fun ValueSlider(
     modifier: Modifier = Modifier,
     steps: Int = 0,
     onDone: () -> Unit = {},
+    /** A fixed step for the buttons and the reader's actions; null splits the range in twenty. */
+    stepSize: Float? = null,
 ) {
     val shown = value.coerceIn(range)
     val span = (range.endInclusive - range.start).coerceAtLeast(1e-3f)
-    val tick = if (steps > 0) span / (steps + 1) else span / 20f
+    val tick = stepSize?.coerceAtMost(span) ?: if (steps > 0) span / (steps + 1) else span / 20f
     fun write(next: Float) = onChange(next.coerceIn(range))
     Column(modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -286,7 +288,7 @@ private fun HoldStepButton(symbol: String, speak: String, step: () -> Unit, comm
             .semantics {
                 contentDescription = speak
                 role = Role.Button
-                onClick(label = speak) { currentStep(); currentCommit(); true }
+                onClick { currentStep(); currentCommit(); true }
             }
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {

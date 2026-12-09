@@ -23,7 +23,7 @@
 //! | Field | What it is |
 //! |---|---|
 //! | `activeTimelineId` | the timeline showing; absent when there is none |
-//! | `timelines` | every timeline: `id`, `name`, `video` (`width`, `height`, `rateNum`, `rateDen`, as `project.setVideo` takes it); the one showing also has `tracks` and `clips` |
+//! | `timelines` | every timeline: `id`, `name`, `video` (`width`, `height`, `rateNum`, `rateDen`, as `project.setVideo` takes it), `background` (`kind` `none`/`blur`/`color`/`image`, with `amount`, `color` or `mediaId`); the one showing also has `tracks` and `clips` |
 //! | `media` | the bin: `id`, `path`, `name`, `kind` (`video`, `audio`, `image`, `unknown`), `duration` in seconds when the file has a length, `width` and `height` when it has a picture |
 //! | `cover` | `{"kind":"frame","time":s}` or `{"kind":"picture","path":..}`; absent for none |
 //!
@@ -67,7 +67,7 @@ use concat_api::wire;
 use concat_api::{EditorView, Response};
 use concat_doc::Tick;
 use concat_doc::model::{
-    Animated, BrushTool, Content, Cover, CutoutMode, Ease, Effect, Entry, Item, ItemId, Key, Lane,
+    Animated, Background, BrushTool, Content, Cover, CutoutMode, Ease, Effect, Entry, Item, ItemId, Key, Lane,
     LaneId, Mask, MaskMode, MaskShape, MaskSource, Media, MediaId, MediaKind, Model, Motion,
     Sequence, SequenceId, Subject, Take, TimeMap,
 };
@@ -133,6 +133,7 @@ fn timeline(document: &Model, id: SequenceId, sequence: &Sequence, showing: bool
         "video".into(),
         serde_json::to_value(wire::VideoSettings::of(&sequence.frame)).unwrap_or_default(),
     );
+    out.insert("background".into(), background(&sequence.background));
     if showing {
         // The index walks the stack from the bottom, as the app lists it.
         let lanes: Vec<LaneId> = document
@@ -156,8 +157,21 @@ fn timeline(document: &Model, id: SequenceId, sequence: &Sequence, showing: bool
     Value::Object(out)
 }
 
-fn track(id: LaneId, lane: &Lane) -> Value {
-    let mut out = json!({
+/// What fills the frame behind the pictures, as the background panel reads it.
+fn background(background: &Background) -> Value {
+    match background {
+        Background::None => json!({ "kind": "none" }),
+        Background::Blur { amount } => json!({ "kind": "blur", "amount": amount }),
+        Background::Color(color) => json!({
+            "kind": "color",
+            "color": format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b),
+        }),
+        Background::Image(media) => json!({ "kind": "image", "mediaId": media.to_string() }),
+        Background::Unknown(_) => json!({ "kind": "unknown" }),
+    }
+}
+
+fn track(id: LaneId, lane: &Lane) -> Value {    let mut out = json!({
         "id": id.to_string(),
         "visible": lane.visible,
         "muted": lane.muted,

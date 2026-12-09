@@ -160,14 +160,26 @@ private fun roundSpeed(value: Double) = (value * 100).toInt() / 100.0
 /** The frame under the playhead held for a chosen length. */
 @Composable
 fun FreezePanel(onApply: (Double) -> Unit, onClose: () -> Unit) {
-    var seconds by remember { mutableFloatStateOf(1.0f) }
-    ToolPanel("定格画面", onClose = onClose) {
+    var seconds by remember { mutableFloatStateOf(3.0f) }
+    ToolPanel("定格画面", onClose = onClose, onConfirm = {
+        onApply(seconds.toDouble())
+        onClose()
+    }) {
         PanelLabel("播放头停住的那一帧，按选定时长接在片段后面。")
         ValueSlider("时长", seconds, 0.2f..10f, { "%.1fs".format(it) }, onChange = { seconds = it })
-        Button(onClick = {
-            onApply(seconds.toDouble())
-            onClose()
-        }, modifier = Modifier.fillMaxWidth()) { Text("在当前画面定格") }
+    }
+}
+
+/** A transition clip's length: the tail moves, the cut stays where it is. */
+@Composable
+fun TransitionDurationPanel(clip: Clip, onDuration: (Double) -> Unit, onClose: () -> Unit) {
+    var seconds by remember(clip.id, clip.duration) { mutableFloatStateOf(clip.duration.toFloat().coerceIn(0.1f, 5f)) }
+    ToolPanel("转场时长", onClose = onClose, onConfirm = {
+        onDuration(seconds.toDouble())
+        onClose()
+    }) {
+        PanelLabel("转场在接缝处占用的时长，越长过渡越缓。")
+        ValueSlider("时长", seconds, 0.1f..5f, { "%.1fs".format(it) }, onChange = { seconds = it })
     }
 }
 
@@ -236,10 +248,10 @@ fun ClipAudioPanel(
     var fadeIn by remember(clip.id) { mutableFloatStateOf(clip.fadeIn.toFloat().coerceAtMost(most)) }
     var fadeOut by remember(clip.id) { mutableFloatStateOf(clip.fadeOut.toFloat().coerceAtMost(most)) }
     ToolPanel("片段声音", onClose = onClose) {
-        ValueSlider("音量", value, 0f..2f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onVolume(value.toDouble()) })
+        ValueSlider("音量", value, 0f..4f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onVolume(value.toDouble()) })
         OptionRow(
-            options = listOf(0.0, 0.5, 1.0, 1.5, 2.0),
-            selected = listOf(0.0, 0.5, 1.0, 1.5, 2.0).firstOrNull { abs(clip.volume - it) < 1e-3 },
+            options = listOf(0.0, 0.5, 1.0, 2.0, 3.0, 4.0),
+            selected = listOf(0.0, 0.5, 1.0, 2.0, 3.0, 4.0).firstOrNull { abs(clip.volume - it) < 1e-3 },
             label = { "${(it * 100).toInt()}%" },
             onSelect = { preset ->
                 value = preset.toFloat()
@@ -504,6 +516,8 @@ fun PackagePanel(
     onMore: () -> Unit,
     onClose: () -> Unit,
     title: String = shelf.title,
+    /** The panel shows the clip's applied links, each with its knobs and a remove. */
+    showApplied: Boolean = false,
     leading: @Composable ColumnScope.() -> Unit = {},
 ) {
     val state by catalogue.ui.collectAsStateWithLifecycle()
@@ -531,6 +545,10 @@ fun PackagePanel(
         padding = androidx.compose.foundation.layout.PaddingValues(vertical = Spacing.xs),
     ) {
         leading()
+        if (showApplied) {
+            AdjustChain(clip, listOf("effect", "filter", "audio", "transition"), catalogue, editor)
+            return@ToolPanel
+        }
         when {
             !state.loaded -> PanelLabel("加载中…", Modifier.padding(horizontal = Spacing.lg))
             state.error != null -> PanelLabel(state.error ?: "", Modifier.padding(horizontal = Spacing.lg))
@@ -583,7 +601,11 @@ fun EffectsPanel(
     onMore: (Shelf) -> Unit,
     onClose: () -> Unit,
 ) {
-    var shelf by remember { mutableStateOf(Shelf.Effects) }
+    var tab by remember { mutableStateOf(EffectsTab.Effects) }
+    val editorUi by editor.ui.collectAsStateWithLifecycle()
+    val clip = editorUi.view?.clip(editorUi.selected)
+    val count = clip?.let { it.filters.size + it.videoEffects.size } ?: 0
+    val shelf = if (tab == EffectsTab.Filters) Shelf.Filters else Shelf.Effects
     PackagePanel(
         shelf,
         catalogue,
@@ -591,16 +613,25 @@ fun EffectsPanel(
         onMore = { onMore(shelf) },
         onClose = onClose,
         title = "效果与滤镜",
+        showApplied = tab == EffectsTab.Applied,
         leading = {
             OptionRow(
-                options = listOf(Shelf.Effects, Shelf.Filters),
-                selected = shelf,
-                label = { if (it == Shelf.Effects) "特效" else "滤镜" },
-                onSelect = { shelf = it },
+                options = EffectsTab.entries,
+                selected = tab,
+                label = {
+                    when (it) {
+                        EffectsTab.Effects -> "特效"
+                        EffectsTab.Filters -> "滤镜"
+                        EffectsTab.Applied -> "已加效果（$count）"
+                    }
+                },
+                onSelect = { tab = it },
             )
         },
     )
 }
+
+private enum class EffectsTab { Effects, Filters, Applied }
 
 @Composable
 private fun LinkStrength(
@@ -740,7 +771,7 @@ fun BackgroundPanel(current: JSONObject?, onPick: (JSONObject) -> Unit, onPictur
         PanelLabel("位于主轨道下方，画面没铺满时的背景。")
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             ChoiceChip("无", selected = kind == "none" || kind.isBlank(), onClick = { onPick(JSONObject().put("kind", "none")) })
-            ChoiceChip("图片", selected = kind == "picture", onClick = {
+            ChoiceChip("图片", selected = kind == "image", onClick = {
                 pickPicture.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
             })
         }

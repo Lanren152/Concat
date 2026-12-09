@@ -133,7 +133,7 @@ import org.json.JSONObject
 /** A tool's options, open above the toolbar or as a page of its own. */
 private enum class Panel {
     Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, Animation, Freeze, Keyframes,
-    TextNew, TextEdit, CaptionText, Effects, Transitions, Aspect, Background,
+    TextNew, TextEdit, CaptionText, Effects, Transitions, TransitionDuration, Aspect, Background,
     Captions, Speech, Voiceover, Stickers, Cover, Denoise,
 }
 
@@ -151,7 +151,7 @@ private const val ORDER_TOOLBAR = 5f
 private val CLIP_PANELS = setOf(
     Panel.Speed, Panel.ClipAudio, Panel.ClipTiming, Panel.Transform, Panel.Crop, Panel.Mask,
     Panel.Cutout, Panel.Animation, Panel.Freeze, Panel.Keyframes, Panel.TextEdit, Panel.CaptionText,
-    Panel.Effects, Panel.Transitions,
+    Panel.Effects, Panel.Transitions, Panel.TransitionDuration,
 )
 
 /** The panels long enough to earn the expand control; the rest stay docked. */
@@ -424,6 +424,9 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 catalogueShelf = Shelf.Transitions
                 panel = null
             }, onClose = closePanel)
+            Panel.TransitionDuration -> selected?.let { clip ->
+                TransitionDurationPanel(clip, model::setTransitionDuration, closePanel)
+            }
             Panel.Aspect -> view?.let { v -> AspectPanel(v, { model.setAspect(it.width, it.height) }, closePanel) }
             Panel.Background -> BackgroundPanel(view?.background, model::setBackground, model::setBackgroundPicture, closePanel)
             Panel.Cover -> CoverPanel(
@@ -501,6 +504,34 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = "处理中" },
                 )
+            }
+            // A reverse outlives the sheet that started it: it stays on screen
+            // with its own cancel until the engine hands back the clip.
+            ui.reversing?.let { (_, fraction) ->
+                val pct = (fraction.coerceIn(0f, 1f) * 10).toInt() * 10
+                Row(
+                    Modifier.fillMaxWidth().background(ConcatColors.raised)
+                        .padding(horizontal = Spacing.md, vertical = 4.dp)
+                        .semantics {
+                            liveRegion = LiveRegionMode.Polite
+                            contentDescription = "正在倒放，$pct%"
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LinearProgressIndicator(
+                        progress = { fraction.coerceIn(0f, 1f) },
+                        modifier = Modifier.weight(1f).height(4.dp).clearAndSetSemantics {},
+                        color = ConcatColors.accent,
+                    )
+                    Spacer(Modifier.width(Spacing.sm))
+                    Text(
+                        "正在倒放 $pct%",
+                        style = ConcatType.caption,
+                        color = ConcatColors.fg,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                    TextButton(onClick = model::cancelReverse) { Text("取消倒放") }
+                }
             }
 
             // The preview, letterboxed on the page.
@@ -639,6 +670,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 if (!imeVisible) {
                     val tools = toolsFor(
                         selected = selected,
+                        view = view,
                         mainTrackId = mainTrackId,
                         captionIndex = captionIndex,
                         panel = panel,
@@ -1223,6 +1255,7 @@ private const val GROUP_MAIN = "主轨衔接"
 /** The toolbar: five project tools when nothing is picked, four core plus 更多 when something is. */
 private fun toolsFor(
     selected: Clip?,
+    view: ProjectView?,
     mainTrackId: String?,
     captionIndex: Int,
     panel: Panel?,
@@ -1248,6 +1281,7 @@ private fun toolsFor(
             back,
             Tool(ConcatIcons.Transition, "更换转场", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)),
             Tool(ConcatIcons.Sliders, "转场参数", onClick = { a.catalogue(Shelf.Transitions, true) }),
+            Tool(ConcatIcons.Rows, "转场时长", active = panel == Panel.TransitionDuration, onClick = open(Panel.TransitionDuration)),
             Tool(ConcatIcons.Copy, "复制转场", onClick = m::duplicate),
             Tool(ConcatIcons.Trash, "删除转场", onClick = m::delete),
         )
@@ -1307,6 +1341,9 @@ private fun toolsFor(
             add(Tool(ConcatIcons.Wand, "画面变换", active = panel == Panel.Transform, onClick = open(Panel.Transform), group = GROUP_PICTURE, hint = "缩放、位置、旋转、不透明度与翻转。"))
         }
         if (picture) {
+            if (selected.kind == ClipKind.Video) {
+                add(Tool(ConcatIcons.Frame, "画面裁剪", active = panel == Panel.Crop, onClick = open(Panel.Crop), group = GROUP_PICTURE, hint = "裁去画面上下左右边缘。"))
+            }
             add(Tool(ConcatIcons.MaskCircle, "画面蒙版", active = panel == Panel.Mask, onClick = open(Panel.Mask), group = GROUP_PICTURE, hint = "只让画面的一部分露出来。"))
             add(Tool(ConcatIcons.Cutout, "智能抠像", active = panel == Panel.Cutout, onClick = open(Panel.Cutout), group = GROUP_PICTURE, hint = "去掉背景，留下人或物。"))
         }
@@ -1315,8 +1352,16 @@ private fun toolsFor(
             add(Tool(ConcatIcons.Keyframe, "属性关键帧", active = panel == Panel.Keyframes, onClick = open(Panel.Keyframes), group = GROUP_LOOK, hint = "给缩放、位置、旋转、不透明度打点。"))
         }
         add(Tool(ConcatIcons.Sparkle, "效果与滤镜", active = panel == Panel.Effects, onClick = open(Panel.Effects), group = GROUP_LOOK, hint = "滤镜、画面特效与音频特效，面板里切换。"))
-        if (picture && selected.trackId == mainTrackId && selected.start > 0.01) {
-            add(Tool(ConcatIcons.Transition, "段前加转场", active = panel == Panel.Transitions, onClick = open(Panel.Transitions), group = GROUP_MAIN, hint = "在这一段开头和前一段之间加转场。"))
+        if (picture && selected.trackId == mainTrackId) {
+            // Only a clip whose predecessor ends exactly where it starts has a
+            // seam to put a transition on.
+            val adjacent = view?.clips?.any { other ->
+                other.trackId == mainTrackId && other.id != selected.id &&
+                    kotlin.math.abs(other.end - selected.start) < 0.05
+            } == true
+            if (adjacent) {
+                add(Tool(ConcatIcons.Transition, "段前加转场", active = panel == Panel.Transitions, onClick = open(Panel.Transitions), group = GROUP_MAIN, hint = "在这一段开头和前一段之间加转场。"))
+            }
         }
     }
     return core + more
