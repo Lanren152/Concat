@@ -124,6 +124,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private val edits = Mutex()
     /** Play and pause run one at a time, so a quick double tap cannot interleave. */
     private val transport = Mutex()
+    /** The pending write: a change starts it, a pause in the edits lets it land. */
+    private var saveJob: Job? = null
+    private var dirtySince = 0L
+    private var lastAutoSave = 0L
     /**
      * Where the playhead is, read by the timeline's draw: a tick redraws the
      * playhead and the picture strip, not the whole screen.
@@ -413,6 +417,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                                 position = at,
                             )
                         }
+                        scheduleAutoSave()
                         if (seekTo != null) {
                             scrubbedAt = SystemClock.uptimeMillis()
                             seeks.trySend(at)
@@ -638,6 +643,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         val view = apply(Commands.setChain(clipId, field, chain))
                         withContext(Dispatchers.IO) { preview?.refresh() }
                         _ui.update { it.copy(view = view) }
+                        scheduleAutoSave()
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
@@ -1513,6 +1519,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     val mainId = view?.let { v -> v.tracks.getOrNull(mainTrackIndex(v))?.id }
                     val landed = apply(Commands.addClipsInSequence(ids, start, if (!audio && insertAt != null) mainId else null))
                     withContext(Dispatchers.IO) { preview?.refresh() }
+                    scheduleAutoSave()
                     val note = if (compressed > 0) "（$compressed 个压缩到 $lastSmall）" else ""
                     _ui.update { it.copy(view = landed, importing = null, message = "已导入 ${ids.size} 个素材$note") }
                 }
@@ -1587,11 +1594,42 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     fun save() {
         if (closed) return
+        saveJob?.cancel()
         app.scope.launch {
-            try {
-                api.save(path)
-            } catch (error: Exception) {
-                Log.w(TAG, "save failed", error)
+            edits.withLock {
+                try {
+                    api.save(path)
+                    lastAutoSave = SystemClock.uptimeMillis()
+                    dirtySince = 0L
+                } catch (error: Exception) {
+                    Log.w(TAG, "save failed", error)
+                }
+            }
+        }
+    }
+
+    /**
+     * A change landed: write once the edits pause for a breath, and never
+     * more often than a few seconds apart while a slider is being dragged.
+     * A crash loses at most this window, not the whole session.
+     */
+    private fun scheduleAutoSave() {
+        if (closed) return
+        val now = SystemClock.uptimeMillis()
+        if (dirtySince == 0L) dirtySince = now
+        saveJob?.cancel()
+        val due = maxOf(dirtySince + AUTO_SAVE_IDLE_MS, lastAutoSave + AUTO_SAVE_MIN_GAP_MS)
+        saveJob = viewModelScope.launch {
+            delay((due - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+            if (closed) return@launch
+            edits.withLock {
+                if (closed) return@withLock
+                withContext(Dispatchers.IO) {
+                    runCatching { api.save(path) }
+                        .onFailure { Log.w(TAG, "autosave failed", it) }
+                }
+                lastAutoSave = SystemClock.uptimeMillis()
+                dirtySince = 0L
             }
         }
     }
@@ -1600,6 +1638,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun close(done: () -> Unit) {
         if (closed) return done()
         closed = true
+        saveJob?.cancel()
         val shown = preview
         preview = null
         viewModelScope.launch {
@@ -1664,6 +1703,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     companion object {
         private const val TAG = "concat-editor"
+        /** How long the edits must pause before the first autosave. */
+        private const val AUTO_SAVE_IDLE_MS = 1200L
+        /** The least time between two autosaves while edits keep coming. */
+        private const val AUTO_SAVE_MIN_GAP_MS = 3000L
         /** Vulkan, falling back to OpenGL ES inside the engine. */
         private const val MODE = "vulkan"
         /** The projects screen's card for a project: its frame and its facts, in its folder. */
