@@ -282,12 +282,12 @@ fun CaptionTextPanel(clip: Clip, onSave: (String) -> Unit, onClose: () -> Unit) 
     ToolPanel(
         "改这句文字",
         onClose = onClose,
-        page = true,
         onConfirm = {
             if (text.isNotBlank()) onSave(text.trim())
             onClose()
         },
         scope = "作用于：当前这一句字幕（只改这一句，不动整轨样式）",
+        modifier = Modifier.imePadding(),
     ) {
         OutlinedTextField(
             value = text,
@@ -397,9 +397,9 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
     }
 
     CompositionLocalProvider(LocalPanelScope provides "作用于：整条字幕轨 · 共 ${lines.size} 句") {
-    ToolPanel("整轨字幕", onClose = onDismiss, scroll = false, page = true, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+    ToolPanel("整轨字幕", onClose = onDismiss, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ui.error?.let { Text(it, color = ConcatColors.warn, fontSize = 12.sp) }
@@ -660,13 +660,25 @@ private fun CaptionList(
                         fontSize = 11.sp,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { onShift(clip, -0.1) }) { Text("开始 −0.1", fontSize = 12.sp) }
-                        TextButton(onClick = { onShift(clip, 0.1) }) { Text("开始 +0.1", fontSize = 12.sp) }
+                        TextButton(
+                            onClick = { onShift(clip, -0.1) },
+                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：开始减 0.1 秒" },
+                        ) { Text("开始 −0.1", fontSize = 12.sp) }
+                        TextButton(
+                            onClick = { onShift(clip, 0.1) },
+                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：开始加 0.1 秒" },
+                        ) { Text("开始 +0.1", fontSize = 12.sp) }
                         TextButton(onClick = { onFromPlayhead(clip) }) { Text("用播放头", fontSize = 12.sp) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { onLength(clip, -0.1) }) { Text("时长 −0.1", fontSize = 12.sp) }
-                        TextButton(onClick = { onLength(clip, 0.1) }) { Text("时长 +0.1", fontSize = 12.sp) }
+                        TextButton(
+                            onClick = { onLength(clip, -0.1) },
+                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：时长减 0.1 秒" },
+                        ) { Text("时长 −0.1", fontSize = 12.sp) }
+                        TextButton(
+                            onClick = { onLength(clip, 0.1) },
+                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：时长加 0.1 秒" },
+                        ) { Text("时长 +0.1", fontSize = 12.sp) }
                         if (playhead > clip.start + 0.05 && playhead < clip.end - 0.05) {
                             TextButton(onClick = { onSplit(clip) }) { Text("在这里分开", fontSize = 12.sp) }
                         }

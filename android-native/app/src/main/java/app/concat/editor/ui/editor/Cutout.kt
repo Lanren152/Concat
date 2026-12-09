@@ -254,7 +254,7 @@ fun CutoutSheet(
     LaunchedEffect(ui.finished) {
         if (ui.finished) editor.refreshPreview()
     }
-    ToolPanel("智能抠像", onClose = onDismiss, page = true, padding = PaddingValues(0.dp)) {
+    ToolPanel("智能抠像", onClose = onDismiss, padding = PaddingValues(0.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             ui.error?.let { Text(it, color = ConcatColors.warn, fontSize = 12.sp) }
             SectionLabel("主体")

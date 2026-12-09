@@ -192,7 +192,6 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
         "录音配音",
         onClose = close,
         scroll = false,
-        page = true,
         padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
         scope = "作用于：当前项目（录音落在播放头处）",
     ) {

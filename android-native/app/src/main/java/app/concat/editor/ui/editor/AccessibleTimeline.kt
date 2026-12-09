@@ -496,13 +496,10 @@ private fun StepChip(label: String, selected: Boolean, action: Boolean = false, 
         Modifier.height(36.dp).clip(shape)
             .background(if (selected && !action) ConcatColors.accentSoft else ConcatColors.raised)
             .border(1.dp, if (selected && !action) ConcatColors.accent else Color.Transparent, shape)
-            .then(
-                if (action) Modifier.clickable(onClick = onClick, role = Role.Button)
-                else Modifier.clickable(onClick = onClick, role = Role.RadioButton),
-            )
+            .clickable(onClick = onClick, role = Role.Button)
             .semantics {
                 contentDescription = label
-                if (selected && !action) this.selected = true
+                if (selected && !action) stateDescription = "已选"
             }
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,

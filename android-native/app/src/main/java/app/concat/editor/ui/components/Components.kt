@@ -173,14 +173,12 @@ fun ChoiceChip(
             .clip(shape)
             .background(if (selected) ConcatColors.accentSoft else ConcatColors.raised)
             .border(1.dp, if (selected && !action) ConcatColors.accent else Color.Transparent, shape)
-            .then(
-                if (action) {
-                    Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                } else {
-                    Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-                },
-            )
-            .semantics { contentDescription = text }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            // Only a picked option says so; an unpicked one reads its name alone.
+            .semantics {
+                contentDescription = text
+                if (selected && !action) stateDescription = "已选"
+            }
             .padding(horizontal = 14.dp)
             .alpha(if (enabled) 1f else 0.4f),
         contentAlignment = Alignment.Center,
@@ -428,14 +426,12 @@ fun OptionChip(
             .clip(shape)
             .background(if (selected && !action) ConcatColors.accentSoft else ConcatColors.raised)
             .border(1.dp, if (selected && !action) ConcatColors.accent else Color.Transparent, shape)
-            .then(
-                if (action) {
-                    Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                } else {
-                    Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-                },
-            )
-            .semantics { contentDescription = if (status.isNullOrBlank()) text else "$text，$status" }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            // Only a picked option says so; an unpicked one reads its name alone.
+            .semantics {
+                contentDescription = if (status.isNullOrBlank()) text else "$text，$status"
+                if (selected && !action) stateDescription = "已选"
+            }
             .alpha(if (enabled) 1f else 0.4f),
         contentAlignment = Alignment.Center,
     ) {

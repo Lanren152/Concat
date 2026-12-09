@@ -49,6 +49,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -395,7 +397,7 @@ fun TextPanel(
         if (existing == null) "添加文字" else "改字与样式",
         onClose = onClose,
         onConfirm = ::save,
-        page = true,
+        modifier = Modifier.imePadding(),
         scope = if (existing == null) "作用于：新建文字片段（放在播放头）" else "作用于：当前文字片段「${existing.name.take(16)}」",
     ) {
         BasicTextField(
@@ -448,8 +450,11 @@ fun TextPanel(
                         .padding(if (picked) 4.dp else 0.dp)
                         .clip(CircleShape)
                         .background(colourOf(hex))
-                        .selectable(selected = picked, role = androidx.compose.ui.semantics.Role.RadioButton) { put { it.put("color", hex) } }
-                        .semantics { contentDescription = colourName(hex) },
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { put { it.put("color", hex) } }
+                        .semantics {
+                            contentDescription = colourName(hex)
+                            if (picked) stateDescription = "已选"
+                        },
                 )
             }
         }
@@ -527,7 +532,6 @@ fun PackagePanel(
     ToolPanel(
         shelf.title,
         onClose = onClose,
-        page = true,
         actions = { GhostButton("全部", onMore, icon = ConcatIcons.Search, height = 32.dp, modifier = Modifier.padding(end = Spacing.sm)) },
         padding = androidx.compose.foundation.layout.PaddingValues(vertical = Spacing.xs),
     ) {
@@ -615,8 +619,12 @@ private fun tileColour(pkg: PackageInfo): Brush {
 @Composable
 private fun PackageTileSmall(name: String, tint: Brush?, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Column(
-        Modifier.width(64.dp).selectable(selected = selected, enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = name },
+        Modifier.width(64.dp)
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = name
+                if (selected) stateDescription = "已选"
+            },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val shape = RoundedCornerShape(Radii.md)
@@ -665,8 +673,11 @@ fun AspectPanel(view: ProjectView, onPick: (AspectChoice) -> Unit, onClose: () -
                 val picked = view.width * choice.height == view.height * choice.width
                 Column(
                     Modifier.clip(RoundedCornerShape(Radii.md))
-                        .selectable(selected = picked, role = androidx.compose.ui.semantics.Role.RadioButton) { onPick(choice) }
-                        .semantics { contentDescription = "${choice.label}，${choice.width}×${choice.height}" }
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { onPick(choice) }
+                        .semantics {
+                            contentDescription = "${choice.label}，${choice.width}×${choice.height}"
+                            if (picked) stateDescription = "已选"
+                        }
                         .padding(Spacing.xs),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {

@@ -129,12 +129,6 @@ private enum class Panel {
     Captions, Speech, Voiceover, Stickers, Cover, Denoise,
 }
 
-/** Panels that need a page: lists, the keyboard, a long job or the full frame. */
-private val PAGE_PANELS = setOf(
-    Panel.Captions, Panel.Speech, Panel.Voiceover, Panel.TextNew, Panel.TextEdit,
-    Panel.CaptionText, Panel.Cutout, Panel.Effects, Panel.Filters, Panel.Transitions,
-)
-
 /**
  * The screen reader's reading order: the sections of the editor, top to
  * bottom, pinned so a moved or overlaying child cannot reorder them.
@@ -457,7 +451,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             Modifier.fillMaxSize().then(
                 // While a picker or a full page covers the editor, nothing
                 // under it is read out or tapped: the covering thing is the screen.
-                if (pickingMedia || panel in PAGE_PANELS) Modifier.clearAndSetSemantics {} else Modifier,
+                if (pickingMedia) Modifier.clearAndSetSemantics {} else Modifier,
             ),
         ) {
             TopBar(
@@ -592,7 +586,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                             )
                         }
                     }
-                    if (panel != null && panel !in PAGE_PANELS) {
+                    if (panel != null) {
                         PanelSlot(
                             visible = true,
                             modifier = Modifier.align(Alignment.BottomCenter).semantics { traversalIndex = 1f },
@@ -692,16 +686,6 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             )
         }
 
-        // A page is the screen: the editor's own nodes are silent under it,
-        // and its own header is where the reader lands.
-        if (panel != null && panel in PAGE_PANELS) {
-            Box(
-                Modifier.matchParentSize().background(ConcatColors.page)
-                    .semantics { traversalIndex = 4f },
-            ) {
-                CompositionLocalProvider(LocalPanelScope provides panelScope) { panelContent(shownPanel) }
-            }
-        }
     }
 
     catalogueShelf?.let { shelf ->
@@ -1009,31 +993,32 @@ private fun MoreToolsSheet(tools: List<Tool>, onPick: (Tool) -> Unit, onDismiss:
             verticalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
             Text("更多工具（${tools.size}）", style = ConcatType.heading, color = ConcatColors.fg)
-            Text("按功能分组，每一项都说明自己做什么。", style = ConcatType.caption, color = ConcatColors.fgMuted)
-            // One column, grouped: a reader can hear where one group ends.
+            Text("按功能分组，小格排布；每一项的说明用读屏听。", style = ConcatType.caption, color = ConcatColors.fgMuted)
+            // Small squares, four to a row, under one heading per group: the
+            // whole set stays in view without filling the screen.
             val groups = tools.groupBy { it.group ?: "其他" }
             for ((group, items) in groups) {
                 Text(
                     group,
                     style = ConcatType.label,
                     color = ConcatColors.fgMuted,
-                    modifier = Modifier.padding(top = Spacing.sm, bottom = 2.dp).semantics { heading() },
+                    modifier = Modifier.padding(top = Spacing.xs, bottom = 2.dp).semantics { heading() },
                 )
-                for (tool in items) {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                            .clip(RoundedCornerShape(Radii.md))
-                            .clickable(enabled = tool.enabled, role = androidx.compose.ui.semantics.Role.Button) { onPick(tool) }
-                            .semantics { contentDescription = tool.label + (tool.hint?.let { "，$it" } ?: "") }
-                            .padding(horizontal = Spacing.sm, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ConcatIcon(tool.icon, tint = if (tool.active) ConcatColors.accent else ConcatColors.fg, size = 22.dp)
-                        Spacer(Modifier.width(Spacing.sm))
-                        Column(Modifier.weight(1f)) {
-                            Text(tool.label, style = ConcatType.label, color = if (tool.enabled) ConcatColors.fg else ConcatColors.fgDim)
-                            tool.hint?.let { Text(it, style = ConcatType.caption, color = ConcatColors.fgMuted, maxLines = 2) }
+                for (row in items.chunked(4)) {
+                    Row(Modifier.fillMaxWidth().height(62.dp), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                        for (tool in row) {
+                            ToolButton(
+                                tool.icon,
+                                tool.label,
+                                { onPick(tool) },
+                                modifier = Modifier.weight(1f),
+                                active = tool.active,
+                                enabled = tool.enabled,
+                                width = null,
+                                speak = tool.label + (tool.hint?.let { "，$it" } ?: ""),
+                            )
                         }
+                        for (i in row.size until 4) Spacer(Modifier.weight(1f))
                     }
                 }
             }
