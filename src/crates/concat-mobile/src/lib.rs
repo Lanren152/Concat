@@ -158,6 +158,12 @@ impl Engine {
         // As the Slint window's settings pane does on open (panes/settings.rs):
         // decode on MediaCodec, a file it will not take in software.
         concat_media::set_hardware_decode(true);
+        // hf-mirror first: huggingface.co is often unreachable from a
+        // phone in mainland China, and every model here has a mirror there.
+        concat_host::models::set_preference(
+            concat_host::models::SourcePreference::HfMirror,
+            "",
+        );
         let projects = storage.join("projects");
         std::fs::create_dir_all(&projects)
             .map_err(|error| format!("could not create {}: {error}", projects.display()))?;

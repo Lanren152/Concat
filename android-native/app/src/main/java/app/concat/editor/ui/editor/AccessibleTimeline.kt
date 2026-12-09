@@ -82,6 +82,7 @@ fun AccessibleTimeline(
     onMove: (clipId: String, start: Double, target: LaneTarget) -> Unit,
     onTrim: (clipId: String, edge: String, delta: Double) -> Unit,
     onAddMedia: () -> Unit,
+    onAddToMain: () -> Unit,
     onCover: () -> Unit,
     onTrackVisible: (trackId: String, visible: Boolean) -> Unit,
     onTrackMuted: (trackId: String, muted: Boolean) -> Unit,
@@ -120,7 +121,7 @@ fun AccessibleTimeline(
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TrackToggle("添加媒体", onAddMedia)
+            TrackToggle("快捷添加", onAddMedia)
             Spacer(Modifier.weight(1f))
             Text("缩放", style = ConcatType.caption, color = ConcatColors.fgMuted)
             for (level in listOf(1, 2, 4, 8)) {
@@ -149,14 +150,22 @@ fun AccessibleTimeline(
         val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
         val ordered = remember(view) {
             val all = view.tracks.map { track -> track to view.clips.filter { it.trackId == track.id }.sortedBy { it.start } }
-            all.filter { it.first.id == mainId } + all.filter { it.first.id != mainId }.sortedByDescending { view.tracks.indexOf(it.first) }
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            val topFirst = all.filter { it.first.id == mainId } + all.filter { it.first.id != mainId }.sortedByDescending { view.tracks.indexOf(it.first) }
+            // Numbers count every lane, shown or not, so a lane keeps its
+            // name when the empty ones above it come and go.
             val counters = mutableMapOf<LaneKind, Int>()
-            for ((track, clips) in ordered) {
+            topFirst.map { (track, clips) ->
                 val kind = laneKindOf(view, track, clips)
                 val number = if (kind == LaneKind.Main) 0 else (counters[kind] ?: 0) + 1
                 if (kind != LaneKind.Main) counters[kind] = number
+                Triple(track, clips, kind to number)
+            }
+        }
+        // The main track always; the others once they hold something.
+        val shown = ordered.filter { (track, clips, _) -> track.id == mainId || clips.isNotEmpty() }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            for ((track, clips, kindNumber) in shown) {
+                val (kind, number) = kindNumber
                 val label = aliases[track.id] ?: if (kind == LaneKind.Main) kind.label else "${kind.label} $number"
                 item(key = "head-${track.id}") {
                     TrackHeader(
@@ -172,7 +181,15 @@ fun AccessibleTimeline(
                     )
                 }
                 item(key = "strip-${track.id}") {
-                    ClipStrip(view, clips, selected, pxPerSecond, stripScroll, onSelect)
+                    ClipStrip(
+                        view = view,
+                        clips = clips,
+                        selected = selected,
+                        pxPerSecond = pxPerSecond,
+                        scroll = stripScroll,
+                        onSelect = onSelect,
+                        addAtEnd = if (track.id == mainId) onAddToMain else null,
+                    )
                 }
             }
             item(key = "cover") {
@@ -272,22 +289,53 @@ private fun TrackHeader(
 
 /** One lane's clips laid across it in time, at [pxPerSecond]; scrolls sideways. */
 @Composable
-private fun ClipStrip(view: ProjectView, clips: List<Clip>, selected: String?, pxPerSecond: Float, scroll: ScrollState, onSelect: (String?) -> Unit) {
+private fun ClipStrip(
+    view: ProjectView,
+    clips: List<Clip>,
+    selected: String?,
+    pxPerSecond: Float,
+    scroll: ScrollState,
+    onSelect: (String?) -> Unit,
+    addAtEnd: (() -> Unit)? = null,
+) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(scroll).padding(bottom = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (clips.isEmpty()) {
-            Text("空", style = ConcatType.caption, color = ConcatColors.fgDim, modifier = Modifier.padding(horizontal = Spacing.md))
-            return@Row
+            if (addAtEnd == null) {
+                Text("空", style = ConcatType.caption, color = ConcatColors.fgDim, modifier = Modifier.padding(horizontal = Spacing.md))
+                return@Row
+            }
+        } else {
+            var cursor = 0.0
+            for (clip in clips) {
+                val gap = (clip.start - cursor).coerceAtLeast(0.0)
+                if (gap > 0.01) Spacer(Modifier.width((gap * pxPerSecond).toFloat().dp.coerceAtLeast(2.dp)))
+                ClipChip(view, clip, clip.id == selected, pxPerSecond) { onSelect(clip.id) }
+                cursor = clip.end
+            }
         }
-        var cursor = 0.0
-        for (clip in clips) {
-            val gap = (clip.start - cursor).coerceAtLeast(0.0)
-            if (gap > 0.01) Spacer(Modifier.width((gap * pxPerSecond).toFloat().dp.coerceAtLeast(2.dp)))
-            ClipChip(view, clip, clip.id == selected, pxPerSecond) { onSelect(clip.id) }
-            cursor = clip.end
-        }
+        addAtEnd?.let { AddMainTile(it) }
+    }
+}
+
+/** The main track's own add, at its right end: a video or picture, after the selected clip. */
+@Composable
+private fun AddMainTile(onClick: () -> Unit) {
+    val shape = RoundedCornerShape(Radii.sm)
+    Row(
+        Modifier.padding(start = Spacing.xs).height(36.dp).clip(shape)
+            .background(ConcatColors.accentSoft)
+            .border(1.dp, ConcatColors.accent, shape)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "添加素材到主轨" }
+            .padding(horizontal = Spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        ConcatIcon(ConcatIcons.Plus, tint = ConcatColors.accent, size = 14.dp)
+        Text("添加", style = ConcatType.caption, color = ConcatColors.accent, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 

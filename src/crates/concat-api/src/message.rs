@@ -242,6 +242,18 @@ pub enum Request {
         #[serde(default)]
         language: Option<String>,
     },
+    /// Writes one clip's sound, the same window a transcription hears, as
+    /// a 16 kHz mono WAV at `output`: what a phone-side recogniser reads.
+    /// The edit is not changed.
+    #[serde(rename = "captions.audio")]
+    CaptionsAudio {
+        /// The project folder.
+        path: String,
+        /// The clip whose sound is written: a video or a sound clip.
+        clip_id: String,
+        /// Where to write the WAV; its parent folders are made as needed.
+        output: String,
+    },
     /// Puts heard words on the timeline as captions over their clip, each
     /// a title where it was said: one undo step.
     #[serde(rename = "captions.place")]
@@ -258,6 +270,31 @@ pub enum Request {
         /// "small", "medium" or "large"; medium when absent.
         #[serde(default)]
         size: Option<String>,
+    },
+    /// Places a SubRip file's cues on the timeline as captions, in one
+    /// undo step: the way in for subtitles made elsewhere. The file's
+    /// times are the timeline's.
+    #[serde(rename = "captions.importSrt")]
+    CaptionsImportSrt {
+        /// The project folder.
+        path: String,
+        /// The `.srt` file to read.
+        file: String,
+        /// "top", "middle" or "bottom"; bottom when absent.
+        #[serde(default)]
+        placement: Option<String>,
+        /// "small", "medium" or "large"; medium when absent.
+        #[serde(default)]
+        size: Option<String>,
+    },
+    /// Writes the timeline's captions to a SubRip file. A caption lane's
+    /// titles are the captions; with none, a title lane's.
+    #[serde(rename = "captions.exportSrt")]
+    CaptionsExportSrt {
+        /// The project folder.
+        path: String,
+        /// The `.srt` file to write.
+        file: String,
     },
     /// Stops the running transcription. Its job then ends with
     /// [`Event::CaptionsFailed`] carrying [`ErrorCode::Cancelled`].
@@ -327,6 +364,41 @@ pub enum Request {
         /// The project folder.
         path: String,
     },
+    /// Finds the masks every cutout on the active timeline still needs, as
+    /// a job: [`Event::CutoutProgress`] as it goes, ending in
+    /// [`Event::CutoutDone`] or [`Event::CutoutFailed`]. The same work an
+    /// export does before its first frame, without the render.
+    #[serde(rename = "cutout.analyse")]
+    CutoutAnalyse {
+        /// The project folder.
+        path: String,
+        /// Throw the masks away and analyse from nothing, for a person who
+        /// asks for the same subject again: a still whose one mask is wrong
+        /// is otherwise never looked at twice.
+        #[serde(default)]
+        force: bool,
+        /// One media's path: analyse only the clips that show that file, so
+        /// a re-analysis does not clear the other clips' masks. Absent, the
+        /// whole timeline.
+        #[serde(default)]
+        media: Option<String>,
+    },
+    /// Reads the regions under the timeline's smart brush strokes, as a
+    /// job: the model finds the thing a stroke names and follows it along
+    /// the clip, writing one region per analysed instant beside the media's
+    /// masks. News comes as [`Event::CutoutProgress`] with the media's path
+    /// for a name, ending in [`Event::CutoutDone`] or
+    /// [`Event::CutoutFailed`]. The models download on first use, like the
+    /// segmenters'.
+    #[serde(rename = "cutout.brush")]
+    CutoutBrush {
+        /// The project folder.
+        path: String,
+        /// One media's path: read only the strokes painted on the clips
+        /// that show that file. Absent, the whole timeline.
+        #[serde(default)]
+        media: Option<String>,
+    },
     /// The Stickers page: every figure card, in order, each with the look
     /// it places. A caller lays one with `edit.apply` `addShapeClip`, the
     /// card's `style` as the command's, so it lands as the window's would.
@@ -336,6 +408,11 @@ pub enum Request {
     /// aloud (speech), whether each is downloaded, and the voices.
     #[serde(rename = "models.list")]
     ModelsList,
+    /// The families a title can be set in with the faces this build
+    /// carries: what a text or caption style picker offers, the same on
+    /// every machine.
+    #[serde(rename = "fonts.list")]
+    FontsList,
     /// Downloads one model, as a job: [`Event::ModelsProgress`] as the
     /// bytes come, ending in [`Event::ModelsDone`] or
     /// [`Event::ModelsFailed`]. One download of each kind runs at a time.
@@ -603,12 +680,16 @@ pub enum Reply {
     Job(JobStatus),
     /// [`Request::PreviewFrame`] with an output: the file written.
     Written(Written),
+    /// [`Request::CaptionsAudio`]: the WAV written.
+    Sound(SoundFile),
     /// [`Request::PreviewFrame`] without one: the picture itself.
     Picture(Picture),
     /// Methods with nothing to say beyond having worked.
     Done(Done),
     /// [`Request::ModelsList`].
     Models(ModelsInfo),
+    /// [`Request::FontsList`].
+    Fonts(FontFamilies),
     /// [`Request::ShapesList`].
     Shapes(Vec<ShapeCard>),
     /// [`Request::ClipsBounds`].
@@ -660,6 +741,15 @@ pub struct PeaksInfo {
     pub max: Vec<f32>,
     /// Slices a second.
     pub per_second: f32,
+}
+
+/// The families a title can be set in, as the build's own faces name them.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontFamilies {
+    /// Family names, alphabetical.
+    pub families: Vec<String>,
 }
 
 /// The speech models and voices on offer.
@@ -762,6 +852,17 @@ pub struct Written {
     pub width: u32,
     /// Its picture size.
     pub height: u32,
+}
+
+/// A sound file written for a phone-side recogniser.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundFile {
+    /// The file's path.
+    pub path: String,
+    /// How much sound it holds.
+    pub seconds: f64,
 }
 
 /// A job the API has begun. Every event about it carries `job`.
@@ -1061,6 +1162,26 @@ pub enum Event {
         /// How far along, `0..=1`.
         fraction: f32,
     },
+    /// Every cutout on the timeline has the masks it needs.
+    #[serde(rename = "cutout.done")]
+    CutoutDone {
+        /// The job.
+        job: String,
+        /// The project folder.
+        path: String,
+        /// How many masks were written.
+        analysed: usize,
+    },
+    /// The cutout analysis stopped short.
+    #[serde(rename = "cutout.failed")]
+    CutoutFailed {
+        /// The job.
+        job: String,
+        /// The project folder.
+        path: String,
+        /// Why.
+        error: ApiError,
+    },
     /// A stabilized clip's media is being measured ahead of an export.
     #[serde(rename = "stabilize.progress")]
     StabilizeProgress {
@@ -1271,6 +1392,8 @@ impl Event {
     pub fn job(&self) -> &str {
         match self {
             Event::CutoutProgress { job, .. }
+            | Event::CutoutDone { job, .. }
+            | Event::CutoutFailed { job, .. }
             | Event::StabilizeProgress { job, .. }
             | Event::ExportProgress { job, .. }
             | Event::ExportDone { job, .. }

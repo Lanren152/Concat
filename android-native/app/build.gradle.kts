@@ -90,6 +90,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     // UniFFI's Kotlin calls the engine through JNA.
     implementation("net.java.dev.jna:jna:5.15.0@aar")
+    // Microsoft embedded neural voices: offline synthesis in the APK.
+    implementation("com.microsoft.cognitiveservices.speech:client-sdk-embedded:1.51.2@aar")
+    // Microsoft's free read-aloud voices, spoken over a WebSocket.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("junit:junit:4.13.2")
 }
 
 // A release build without the engine would run on the in-memory stand-in,

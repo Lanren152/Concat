@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -159,7 +160,7 @@ fun Timeline(
     view: ProjectView,
     projectPath: String,
     media: MediaCache,
-    position: Double,
+    playhead: State<Double>,
     selected: String?,
     onScrub: (Double) -> Unit,
     onSelect: (String?) -> Unit,
@@ -181,7 +182,6 @@ fun Timeline(
     val haptics = LocalHapticFeedback.current
     val measurer = rememberTextMeasurer()
     val currentView by rememberUpdatedState(view)
-    val currentPosition by rememberUpdatedState(position)
     val currentSelected by rememberUpdatedState(selected)
     val scrub by rememberUpdatedState(onScrub)
     val choose by rememberUpdatedState(onSelect)
@@ -256,11 +256,11 @@ fun Timeline(
                     try {
                         val view = currentView
                         val scale = scaleNow()
-                        val playhead = currentPosition
+                        val from = playhead.value
                         val layout = layoutLanes(view, size.height.toFloat(), scrollY, this)
                         val centre = size.width / 2f
-                        fun timeAt(x: Float) = playhead + (x - centre) / scale
-                        fun xOf(t: Double) = centre + ((t - playhead) * scale).toFloat()
+                        fun timeAt(x: Float) = from + (x - centre) / scale
+                        fun xOf(t: Double) = centre + ((t - from) * scale).toFloat()
                         val downRowIndex = layout.rowAt(down.position.y)
                         val downRow = layout.rows.getOrNull(downRowIndex)
                         val downTime = timeAt(down.position.x)
@@ -302,7 +302,7 @@ fun Timeline(
                                 if (limited && !atLimit) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 atLimit = limited
                                 val moving = if (edge == "start") chosen.start + raw else chosen.end + raw
-                                val snapped = snap(listOf(moving), chosen.id, scale, playhead)
+                                val snapped = snap(listOf(moving), chosen.id, scale, from)
                                 if (snapped != null && snapped.first != lastSnap) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 lastSnap = snapped?.first
                                 delta = snapped?.let { (point, _) -> (point - if (edge == "start") chosen.start else chosen.end).coerceIn(low, high) } ?: raw
@@ -369,7 +369,7 @@ fun Timeline(
                                 if (!change.pressed) break
                                 change.consume()
                                 val wanted = max(0.0, timeAt(change.position.x) - grab)
-                                val snapped = snap(listOf(wanted, wanted + hit.duration), hit.id, scale, playhead)
+                                val snapped = snap(listOf(wanted, wanted + hit.duration), hit.id, scale, from)
                                 if (snapped != null && snapped.first != lastSnap) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 lastSnap = snapped?.first
                                 start = when {
@@ -409,7 +409,7 @@ fun Timeline(
                         // Scrub and zoom, then fling what is left of a one-finger drag.
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
-                        var at = playhead
+                        var at = playhead.value
                         var pinched = false
                         while (true) {
                             val event = awaitPointerEvent()
@@ -446,6 +446,9 @@ fun Timeline(
     ) {
         val scale = if (pxPerSecond <= 0f) 64.dp.toPx() else pxPerSecond
         val centre = size.width / 2f
+        // Read here, in the draw: a playhead tick redraws the timeline
+        // without recomposing it.
+        val position = playhead.value
         val layout = layoutLanes(view, size.height, scrollY, this)
         fun x(seconds: Double) = centre + ((seconds - position) * scale).toFloat()
         // Read so a strip or an outline landing draws the timeline again.

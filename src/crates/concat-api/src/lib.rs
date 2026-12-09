@@ -31,6 +31,7 @@
 #[cfg(feature = "schema")]
 mod contract;
 mod job;
+mod srt;
 pub mod message;
 #[cfg(test)]
 mod project_close_tests;
@@ -60,9 +61,9 @@ pub use wire::{Command, VideoSettings};
 
 pub use message::{
     API_VERSION, ApiError, CaptionSegment, ClipBounds, Dirs, Done, EditorView, ErrorCode, Event,
-    ExportSpec, Fill, JobState, JobStatus, ModelInfo, ModelsInfo, PackageInfo, ParamInfo,
-    PeaksInfo, Picture, Reply, Request, Response, SettingsView, ShapeCard, Started, VersionInfo,
-    VoiceItem, Written,
+    ExportSpec, Fill, FontFamilies, JobState, JobStatus, ModelInfo, ModelsInfo, PackageInfo,
+    ParamInfo, PeaksInfo, Picture, Reply, Request, Response, SettingsView, ShapeCard, SoundFile,
+    Started, VersionInfo, VoiceItem, Written,
 };
 
 /// The export sheet's middle quality, and what an export gets when the
@@ -73,7 +74,7 @@ const DEFAULT_PRESET: &str = "medium";
 
 /// What every build of the API serves, before what is decided by the
 /// build or the embedder is added; see [`VersionInfo::capabilities`].
-const CAPABILITIES: &[&str] = &["events", "captions", "models", "speech"];
+const CAPABILITIES: &[&str] = &["events", "captions", "models", "speech", "cutout"];
 
 /// The JSON Schema of [`Request`]: one alternative per method, each the
 /// object its params are with `method` naming it, and every type a request
@@ -246,6 +247,8 @@ pub struct Api {
     open: OpenProjects,
     titles: Titles,
     cutouts: Arc<Cutouts>,
+    /// The brush model, and the regions it reads under smart strokes.
+    brushes: Arc<concat_host::Brushes>,
     stabilizers: Arc<Stabilizers>,
     monitor: Monitor,
     exporter: Exporter,
@@ -271,6 +274,7 @@ pub struct Api {
 pub struct Stopper {
     book: Arc<job::Book>,
     cutouts: Arc<Cutouts>,
+    brushes: Arc<concat_host::Brushes>,
 }
 
 impl Stopper {
@@ -288,8 +292,10 @@ impl Stopper {
         let running = self.book.cancel_all();
         if running > 0 {
             // A job still finding masks is in the analysis, not the
-            // render; the analysis is this API's own.
+            // render; the analysis is this API's own. The smart brush
+            // reads on its own slot and is stopped here too.
             self.cutouts.cancel();
+            self.brushes.cancel();
         }
         running
     }
@@ -305,6 +311,8 @@ impl Api {
     /// An API over the given directories: a test's scratch, or an embedder
     /// with a home of its own.
     pub fn with_dirs(dirs: AppDirs, events: EventSink) -> Api {
+        // The built-in chains that read a model name it under `{home}`.
+        concat_effects::set_home_dir(dirs.data.clone());
         let book = Arc::new(job::Book::default());
         let events: EventSink = {
             let book = Arc::clone(&book);
@@ -317,6 +325,7 @@ impl Api {
             book,
             titles: Titles::new(&dirs),
             cutouts: Arc::new(Cutouts::new(&dirs.data)),
+            brushes: Arc::new(concat_host::Brushes::new(&dirs.data)),
             stabilizers: Arc::new(Stabilizers::new()),
             monitor: Monitor::new(),
             exporter: Exporter::new(),
@@ -353,6 +362,7 @@ impl Api {
         Stopper {
             book: Arc::clone(&self.book),
             cutouts: Arc::clone(&self.cutouts),
+            brushes: Arc::clone(&self.brushes),
         }
     }
 
@@ -507,6 +517,12 @@ impl Api {
             Request::TemplateList => Ok(Reply::Templates(templates::list(&self.dirs.config))),
             Request::ShapesList => Ok(Reply::Shapes(shape_cards())),
             Request::ClipsBounds { path } => Ok(Reply::Bounds(self.bounds(&path)?)),
+            Request::CutoutAnalyse { path, force, media } => {
+                Ok(Reply::Started(self.analyse_cutouts(&path, force, media.as_deref())?))
+            }
+            Request::CutoutBrush { path, media } => {
+                Ok(Reply::Started(self.brush_cutouts(&path, media.as_deref())?))
+            }
             Request::ProjectCover {
                 path,
                 output,
@@ -535,6 +551,11 @@ impl Api {
             } => Ok(Reply::Started(
                 self.transcribe(&path, &clip_id, model, language)?,
             )),
+            Request::CaptionsAudio {
+                path,
+                clip_id,
+                output,
+            } => Ok(Reply::Sound(self.captions_audio(&path, &clip_id, &output)?)),
             Request::CaptionsPlace {
                 path,
                 clip_id,
@@ -548,11 +569,24 @@ impl Api {
                 placement.as_deref(),
                 size.as_deref(),
             )?),
+            Request::CaptionsImportSrt {
+                path,
+                file,
+                placement,
+                size,
+            } => view(self.import_srt(&path, &file, placement.as_deref(), size.as_deref())?),
+            Request::CaptionsExportSrt { path, file } => {
+                self.export_srt(&path, &file)?;
+                Ok(Reply::Done(Done {}))
+            }
             Request::CaptionsCancel { job } => {
                 self.cancel_transcription(&job)?;
                 Ok(Reply::Done(Done {}))
             }
             Request::ModelsList => Ok(Reply::Models(self.models()?)),
+            Request::FontsList => Ok(Reply::Fonts(FontFamilies {
+                families: concat_host::font_families().to_vec(),
+            })),
             Request::MediaFilmstrip {
                 file,
                 from,
@@ -849,6 +883,129 @@ impl Api {
         .map_err(ApiError::failed)
     }
 
+    /// [`Request::CutoutAnalyse`]: the masks an export would find before its
+    /// first frame, without the render. A job, so the caller can keep
+    /// editing or ask it to stop; progress is [`Event::CutoutProgress`],
+    /// the end [`Event::CutoutDone`] or [`Event::CutoutFailed`].
+    pub fn analyse_cutouts(
+        &mut self,
+        path: &str,
+        force: bool,
+        media: Option<&str>,
+    ) -> Result<Started, ApiError> {
+        let session = self.session(path)?;
+        let document = session.document();
+        let project = session.path().to_owned();
+        let project_dir = PathBuf::from(&project);
+        let masks: Vec<(String, AnalyseRequest)> =
+            Cutouts::requests(&document, &project_dir, media.as_deref())
+            .into_iter()
+            .filter(|(_, request)| force || Cutouts::outstanding(request) != 0)
+            .collect();
+        let started = Started {
+            job: self.jobs.mint(),
+            path: project.clone(),
+            output: String::new(),
+        };
+        let job = started.job.clone();
+        let cutouts = Arc::clone(&self.cutouts);
+        let events = Arc::clone(&self.events);
+        self.background(started, "cutout analysis", move || {
+            let mut analysed = 0usize;
+            for (media_id, request) in masks {
+                let mut report = |progress: cutout::Progress| {
+                    let (fetching, fraction) = match progress {
+                        cutout::Progress::Fetching { received, total } => {
+                            (true, received as f32 / total.max(1) as f32)
+                        }
+                        cutout::Progress::Analysing(fraction) => (false, fraction),
+                    };
+                    events(Event::CutoutProgress {
+                        job: job.clone(),
+                        path: project.clone(),
+                        media_id: media_id.clone(),
+                        fetching,
+                        fraction,
+                    });
+                };
+                let outcome = if force {
+                    cutouts.reanalyse(&request, &mut report)
+                } else {
+                    cutouts.analyse(&request, &mut report)
+                };
+                match outcome {
+                    Ok(count) => analysed += count,
+                    Err(halt) => {
+                        return Event::CutoutFailed {
+                            job,
+                            path: project,
+                            error: halt_error(halt, "The cutout analysis was cancelled"),
+                        };
+                    }
+                }
+            }
+            Event::CutoutDone {
+                job,
+                path: project,
+                analysed,
+            }
+        })
+    }
+
+    /// [`Request::CutoutBrush`]: the regions under the timeline's smart
+    /// strokes, one stroke at a time, written beside the media's masks.
+    /// Progress is [`Event::CutoutProgress`] named for the media, the end
+    /// [`Event::CutoutDone`] or [`Event::CutoutFailed`], as an analysis
+    /// reports; the first stroke loads the brush models, downloading them
+    /// when they are not there.
+    pub fn brush_cutouts(&mut self, path: &str, media: Option<&str>) -> Result<Started, ApiError> {
+        let session = self.session(path)?;
+        let document = session.document();
+        let project = session.path().to_owned();
+        let project_dir = PathBuf::from(&project);
+        let strokes = concat_host::brush::requests(&document, &project_dir, media);
+        let started = Started {
+            job: self.jobs.mint(),
+            path: project.clone(),
+            output: String::new(),
+        };
+        let job = started.job.clone();
+        let brushes = Arc::clone(&self.brushes);
+        let events = Arc::clone(&self.events);
+        self.background(started, "smart brush", move || {
+            for (_, request) in strokes {
+                let named = request.media_path.clone();
+                let mut report = |progress: cutout::Progress| {
+                    let (fetching, fraction) = match progress {
+                        cutout::Progress::Fetching { received, total } => {
+                            (true, received as f32 / total.max(1) as f32)
+                        }
+                        cutout::Progress::Analysing(fraction) => (false, fraction),
+                    };
+                    events(Event::CutoutProgress {
+                        job: job.clone(),
+                        path: project.clone(),
+                        media_id: named.clone(),
+                        fetching,
+                        fraction,
+                    });
+                };
+                if let Err(halt) = brushes.read(&request, &mut report) {
+                    return Event::CutoutFailed {
+                        job,
+                        path: project,
+                        error: halt_error(halt, "The smart brush reading was cancelled"),
+                    };
+                }
+            }
+            Event::CutoutDone {
+                job,
+                path: project,
+                analysed: 0,
+            }
+        })
+    }
+
     /// [`Request::ExportRun`]: what the window's Export sheet does, in its
     /// order, on a thread of its own. Masks first, because the frame loop
     /// reads whatever is in the project's cache and draws the picture as
@@ -915,7 +1072,7 @@ impl Api {
 
         let project_path = session.path().to_owned();
         let project_dir = PathBuf::from(&project_path);
-        let masks: Vec<(String, AnalyseRequest)> = Cutouts::requests(&document, &project_dir)
+        let masks: Vec<(String, AnalyseRequest)> = Cutouts::requests(&document, &project_dir, None)
             .into_iter()
             .filter(|(_, request)| Cutouts::outstanding(request) != 0)
             .collect();
@@ -1003,9 +1160,10 @@ impl Api {
                 format!("no job {job} is running"),
             ));
         }
-        // Whichever phase it is in: the analysis ahead of the render, or
-        // the render itself.
+        // Whichever phase it is in: the analysis ahead of the render, the
+        // render itself, or a smart brush read on its own slot.
         self.cutouts.cancel();
+        self.brushes.cancel();
         self.stabilizers.cancel();
         self.exporter.cancel();
         Ok(())
@@ -1247,6 +1405,37 @@ impl Api {
         })
     }
 
+    /// [`Request::CaptionsAudio`]: the clip's sound as a 16 kHz mono WAV
+    /// at `output`, read by a recogniser that runs on the phone.
+    fn captions_audio(
+        &mut self,
+        path: &str,
+        clip_id: &str,
+        output: &str,
+    ) -> Result<SoundFile, ApiError> {
+        let (media_path, start, window, stream) = {
+            let session = self.session(path)?;
+            let clip = facts(&session.document(), clip_id)?;
+            let media = clip
+                .media
+                .as_ref()
+                .ok_or_else(|| ApiError::invalid(format!("clip {clip_id} has no file to hear")))?;
+            (
+                media.path.clone(),
+                clip.source_start,
+                clip.duration * clip.speed,
+                clip.stream,
+            )
+        };
+        let samples = concat_speech::read_16k(&media_path, start, Some(window), stream)
+            .map_err(ApiError::invalid)?;
+        concat_speech::write_wav_16k(Path::new(output), &samples).map_err(ApiError::invalid)?;
+        Ok(SoundFile {
+            path: output.to_owned(),
+            seconds: samples.len() as f64 / 16_000.0,
+        })
+    }
+
     /// [`Request::CaptionsPlace`]: one title a stretch of speech, over the
     /// clip it was heard in, in one undo step.
     fn place_captions(
@@ -1299,6 +1488,120 @@ impl Api {
             return Err(ApiError::invalid("there are no words to place"));
         };
         self.apply_doc(path, command)
+    }
+
+    /// [`Request::CaptionsImportSrt`]: a SubRip file's cues as captions,
+    /// one undo step, in the same look and place a heard clip would land.
+    fn import_srt(
+        &mut self,
+        path: &str,
+        file: &str,
+        placement: Option<&str>,
+        size: Option<&str>,
+    ) -> Result<EditorView, ApiError> {
+        use concat_host::captions::{CAPTION_OFFSETS, CAPTION_SIZES, place_captions};
+        let offset = match placement.unwrap_or("bottom") {
+            "bottom" => CAPTION_OFFSETS[0],
+            "middle" => CAPTION_OFFSETS[1],
+            "top" => CAPTION_OFFSETS[2],
+            other => {
+                return Err(ApiError::invalid(format!(
+                    "unknown placement {other:?}: top, middle or bottom"
+                )));
+            }
+        };
+        let font_size = match size.unwrap_or("medium") {
+            "small" => CAPTION_SIZES[0],
+            "medium" => CAPTION_SIZES[1],
+            "large" => CAPTION_SIZES[2],
+            other => {
+                return Err(ApiError::invalid(format!(
+                    "unknown size {other:?}: small, medium or large"
+                )));
+            }
+        };
+        let bytes = std::fs::read(file)
+            .map_err(|error| ApiError::failed(format!("could not read {file}: {error}")))?;
+        let text = String::from_utf8_lossy(&bytes);
+        let shortest = concat_doc::Tick::from_display_seconds(0.2)
+            .map(|tick| tick.get())
+            .unwrap_or(0);
+        let cues: Vec<concat_doc::commands::Cue> = srt::parse(&text)
+            .into_iter()
+            .filter_map(|cue| {
+                let words = cue.text.trim().to_owned();
+                if words.is_empty() {
+                    return None;
+                }
+                let len = cue.end.get().saturating_sub(cue.start.get()).max(shortest);
+                Some(concat_doc::commands::Cue {
+                    start: cue.start,
+                    len: concat_doc::TickLen::try_from(len).ok()?,
+                    words,
+                })
+            })
+            .collect();
+        // The look an existing caption lane has, so an import joins the
+        // captions already there in their own style.
+        let base = {
+            let session = self.session(path)?;
+            let doc = session.document();
+            doc.view.showing.and_then(|sequence| {
+                doc.lanes
+                    .index()
+                    .of(sequence)
+                    .find_map(|(id, _)| doc.lanes.get(id).and_then(|track| track.captions.as_ref()).map(|look| look.title.clone()))
+            })
+        };
+        let Some(command) = place_captions(cues, (offset, font_size), base.as_ref()) else {
+            return Err(ApiError::invalid("the file has no subtitles to place"));
+        };
+        self.apply_doc(path, command)
+    }
+
+    /// [`Request::CaptionsExportSrt`]: the timeline's captions as a SubRip
+    /// file. A caption lane's titles are the captions; with none, every
+    /// title lane's.
+    fn export_srt(&mut self, path: &str, file: &str) -> Result<(), ApiError> {
+        let session = self.session(path)?;
+        let doc = session.document();
+        let Some(sequence) = doc.view.showing else {
+            return Err(ApiError::invalid("There is no timeline to export"));
+        };
+        let lanes: Vec<_> = doc.lanes.index().of(sequence).map(|(id, _)| id).collect();
+        let caption_lanes: Vec<_> = lanes
+            .iter()
+            .copied()
+            .filter(|id| doc.lanes.get(*id).is_some_and(|track| track.captions.is_some()))
+            .collect();
+        let chosen = if caption_lanes.is_empty() {
+            lanes
+        } else {
+            caption_lanes
+        };
+        let mut cues: Vec<srt::Cue> = Vec::new();
+        for lane in chosen {
+            for (id, _, _) in doc.items.index().on_lane(lane) {
+                let Some(item) = doc.items.get(id) else {
+                    continue;
+                };
+                let dm::Content::Title(title) = &item.content else {
+                    continue;
+                };
+                cues.push(srt::Cue {
+                    start: item.start,
+                    end: item.start + item.len,
+                    text: title.content.clone(),
+                });
+            }
+        }
+        if cues.is_empty() {
+            return Err(ApiError::invalid("There are no captions to export"));
+        }
+        cues.sort_by_key(|cue| (cue.start, cue.end));
+        std::fs::write(file, srt::write(&cues))
+            .map_err(|error| ApiError::failed(format!("could not write {file}: {error}")))?;
+        Ok(())
     }
 
     fn models(&self) -> Result<ModelsInfo, ApiError> {

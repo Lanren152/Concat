@@ -26,6 +26,14 @@ import kotlinx.coroutines.withContext
 /** A choice on the export sheet. */
 data class ExportPreset(val label: String, val shortSide: Int, val crf: Int, val preset: String)
 
+/** How the file is encoded: the chips beside the preset. */
+data class ExportOptions(
+    val codec: String = "h264",
+    val fps: Int? = null,
+    val tenBit: Boolean = false,
+    val colorRange: String = "limited",
+)
+
 val EXPORT_PRESETS = listOf(
     ExportPreset("720p", 720, 23, "veryfast"),
     ExportPreset("1080p", 1080, 20, "medium"),
@@ -78,15 +86,26 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
         }
     }
 
-    /** Starts rendering [path] at [preset]; the frame keeps the timeline's shape. */
-    suspend fun start(path: String, title: String, width: Int, height: Int, preset: ExportPreset): Result<Unit> {
+    /** Starts rendering [path] at [preset] and [options]; the frame keeps the timeline's shape. */
+    suspend fun start(path: String, title: String, width: Int, height: Int, preset: ExportPreset, options: ExportOptions = ExportOptions()): Result<Unit> {
         if (_state.value is ExportState.Running) return Result.failure(IllegalStateException("已有导出在进行。"))
         val (w, h) = sized(width, height, preset.shortSide)
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safe = title.replace(Regex("[^A-Za-z0-9 _-]"), "_").ifBlank { "Concat" }
         val output = File(dir, "$safe-${System.currentTimeMillis()}.mp4")
         return try {
-            val job = api.exportRun(path, output.absolutePath, w, h, preset.crf, preset.preset)
+            val job = api.exportRun(
+                path,
+                output.absolutePath,
+                w,
+                h,
+                preset.crf,
+                preset.preset,
+                codec = options.codec,
+                tenBit = options.tenBit,
+                colorRange = options.colorRange,
+                fps = options.fps,
+            )
             val caught = synchronized(this) {
                 _state.value = ExportState.Running(job, title, "starting", 0f)
                 early.remove(job)

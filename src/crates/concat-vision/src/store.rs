@@ -194,7 +194,13 @@ impl MaskStore {
     /// no subject shows as shot rather than vanishing.
     /// `aspect` is the source's width over its height, for round brushes.
     pub fn resolved(&self, seconds: f64, cutout: &Cutout, aspect: f32) -> Option<Arc<Mask>> {
-        let millis = self.nearest_millis(seconds)?;
+        // A store opened before its masks were written - a preview's plan
+        // outlives the analysis that fills it - finds the instant on a
+        // fresh look rather than never.
+        let millis = match self.nearest_millis(seconds) {
+            Some(millis) => millis,
+            None => MaskStore::open(&self.dir).nearest_millis(seconds)?,
+        };
         let file = mask_file(&self.dir, millis);
         // The smart strokes' regions, opened once for the key and the
         // painting both: what is there changes as the brush model works

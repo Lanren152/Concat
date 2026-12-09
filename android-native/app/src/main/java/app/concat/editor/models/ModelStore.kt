@@ -3,6 +3,7 @@
 
 package app.concat.editor.models
 
+import android.content.Context
 import android.util.Log
 import app.concat.editor.api.ConcatApi
 import app.concat.editor.api.ModelInfo
@@ -10,6 +11,7 @@ import app.concat.editor.api.ModelsInfo
 import app.concat.editor.api.errorMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -35,7 +37,7 @@ data class ModelsState(
  * `models.failed`. Lives in the application, so a download started on the
  * captions sheet carries on when it closes and shows in Settings.
  */
-class ModelStore(private val api: ConcatApi, private val scope: CoroutineScope) {
+class ModelStore(private val context: Context, private val api: ConcatApi, private val scope: CoroutineScope) {
     private val _state = MutableStateFlow(ModelsState())
     val state: StateFlow<ModelsState> = _state
 
@@ -61,7 +63,7 @@ class ModelStore(private val api: ConcatApi, private val scope: CoroutineScope) 
         scope.launch {
             try {
                 val info = api.models()
-                _state.update { it.copy(info = info, loaded = true) }
+                _state.update { it.copy(info = withSherpa(info), loaded = true) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -71,12 +73,21 @@ class ModelStore(private val api: ConcatApi, private val scope: CoroutineScope) 
         }
     }
 
+    /** The phone's own recognisers, and nothing else: the engine's whisper list is retired. */
+    private fun withSherpa(info: ModelsInfo): ModelsInfo =
+        info.copy(transcribers = SherpaModels.entries(context))
+
     /** "transcriber" for a captions model, "speech" for a reading one. */
     fun kindOf(model: ModelInfo): String = if (_state.value.info.transcribers.any { it.id == model.id }) "transcriber" else "speech"
 
     fun download(model: ModelInfo) {
         if (model.id in _state.value.downloads) return
+        val local = SherpaModels.find(model.id)
         _state.update { it.copy(downloads = it.downloads + (model.id to ModelDownload(0, model.sizeBytes, false))) }
+        if (local != null) {
+            downloadLocal(local, model)
+            return
+        }
         scope.launch {
             try {
                 api.modelsDownload(kindOf(model), model.id)
@@ -88,7 +99,38 @@ class ModelStore(private val api: ConcatApi, private val scope: CoroutineScope) 
         }
     }
 
+    private fun downloadLocal(local: SherpaModel, model: ModelInfo) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                SherpaModels.install(context, local) { received, total, unpacking ->
+                    _state.update {
+                        it.copy(downloads = it.downloads + (model.id to ModelDownload(received, total, unpacking)))
+                    }
+                }
+                _state.update { it.copy(downloads = it.downloads - model.id) }
+                refresh()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "could not install ${model.id}", error)
+                _state.update { it.copy(downloads = it.downloads - model.id, error = error.message ?: "模型下载失败。") }
+            }
+        }
+    }
+
     fun delete(model: ModelInfo) {
+        val local = SherpaModels.find(model.id)
+        if (local != null) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    SherpaModels.remove(context, local)
+                } catch (error: Exception) {
+                    _state.update { it.copy(error = error.message) }
+                }
+                refresh()
+            }
+            return
+        }
         scope.launch {
             try {
                 api.modelsDelete(kindOf(model), model.id)

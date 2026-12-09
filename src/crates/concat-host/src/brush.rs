@@ -28,10 +28,12 @@ use std::sync::{Arc, Mutex};
 use concat_core::Halt;
 use concat_core::frame::Frame;
 use concat_core::time::{FrameRate, Rational};
-use concat_doc::model::{Stroke, Subject};
+use concat_doc::model::{CutoutMode, Model, Stroke, Subject};
+use concat_export::ClipKind;
 use concat_media::{DecodeOptions, Decoder, FrameSource};
 use concat_vision::{
     Brush, Embedding, MASK_RATE, Mask, MaskStore, ModelId, mask_dir, models, region_dir,
+    strokes,
 };
 
 use crate::cutout::Progress;
@@ -83,6 +85,71 @@ impl RegionRequest {
     pub fn tripped(&self) -> bool {
         Tripwire::tripped(&self.dir())
     }
+}
+
+/// Every smart stroke the active timeline carries whose regions are not
+/// all read yet, one request each, paired with a key the caller reports
+/// under. Clips of one media that paint the same stroke share a request,
+/// so their stretches are read once. `only`, a media path, narrows the
+/// list to that file: what a stroke painted on one clip asks for.
+pub fn requests(
+    project: &Model,
+    project_dir: &Path,
+    only: Option<&str>,
+) -> Vec<(String, RegionRequest)> {
+    let mut wanted: Vec<(String, RegionRequest)> = Vec::new();
+    let Some(sequence) = project.view.showing else {
+        return wanted;
+    };
+    for clip in concat_export::flatten::clips(project, sequence, None) {
+        if only.is_some_and(|path| clip.path != path) {
+            continue;
+        }
+        let Some(cutout) = clip.cutout.as_ref() else {
+            continue;
+        };
+        if cutout.mode != CutoutMode::Custom {
+            continue;
+        }
+        if !matches!(clip.kind, ClipKind::Video | ClipKind::Image) {
+            continue;
+        }
+        let range = (
+            clip.source_start,
+            clip.source_start + clip.duration * clip.speed.max(0.0625),
+        );
+        for stroke in &cutout.strokes {
+            if !strokes::is_smart(stroke) || stroke.at.is_none() {
+                continue;
+            }
+            let key = format!(
+                "{}\u{0}{:?}\u{0}{:016x}",
+                clip.path,
+                cutout.subject,
+                strokes::stroke_key(stroke),
+            );
+            match wanted.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, request)) => request.ranges.push(range),
+                None => wanted.push((
+                    key,
+                    RegionRequest {
+                        project: project_dir.to_path_buf(),
+                        media_path: clip.path.clone(),
+                        media_size: (
+                            clip.media_width.unwrap_or(0),
+                            clip.media_height.unwrap_or(0),
+                        ),
+                        still: clip.kind == ClipKind::Image,
+                        subject: cutout.subject.clone(),
+                        ranges: vec![range],
+                        stroke: stroke.clone(),
+                    },
+                )),
+            }
+        }
+    }
+    wanted.retain(|(_, request)| request.outstanding());
+    wanted
 }
 
 /// How many frames' embeddings stay in memory. Each is a few megabytes;

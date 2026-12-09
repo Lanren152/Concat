@@ -6,6 +6,9 @@ package app.concat.editor.ui.editor
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import androidx.compose.runtime.mutableStateOf
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
@@ -15,6 +18,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.concat.editor.api.ApiEvent
 import app.concat.editor.api.AppliedEffect
+import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipBounds
 import app.concat.editor.api.ClipKind
 import app.concat.editor.api.Commands
@@ -26,6 +30,7 @@ import app.concat.editor.api.errorMessage
 import app.concat.editor.api.wasCancelled
 import app.concat.editor.concat
 import app.concat.editor.engine.PreviewBridge
+import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportPreset
 import java.io.File
 import java.io.IOException
@@ -48,6 +53,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class Importing(val done: Int, val total: Int, val name: String)
@@ -61,6 +67,8 @@ data class EditorUi(
     val previewSlower: Boolean = false,
     val busy: Boolean = false,
     val message: String? = null,
+    /** When the message was said: the same words twice still count twice. */
+    val messageStamp: Long = 0,
     /** The import in flight: how many are done, how many in all, the file being read. */
     val importing: Importing? = null,
     /** The clip a reverse is being written for, and how far it is (0..1). */
@@ -72,6 +80,28 @@ data class EditorUi(
     /** The cover the project names, painted; none while it names none (the timeline shows its first frame). */
     val cover: Bitmap? = null,
 )
+
+/** The denoise packages, by scene: voice in a room, general, noisy. */
+internal val DENOISE_SCENES = listOf(
+    "concat.denoise" to "人声",
+    "concat.denoise-general" to "通用",
+    "concat.denoise-noisy" to "嘈杂",
+)
+
+private val DENOISE_IDS = DENOISE_SCENES.map { it.first }.toSet()
+
+/**
+ * The timeline as the editor shows it: global sound layers (denoise) are
+ * settings over the whole mix, so their lanes are not tracks and are left
+ * out of the list and the picture. The engine still holds them.
+ */
+internal fun ProjectView.withoutSoundLayers(): ProjectView {
+    val hidden = clips.groupBy { it.trackId }
+        .filterValues { lane -> lane.isNotEmpty() && lane.all { it.kind == ClipKind.SoundLayer } }
+        .keys
+    if (hidden.isEmpty()) return this
+    return copy(tracks = tracks.filter { it.id !in hidden }, clips = clips.filter { it.trackId !in hidden })
+}
 
 /**
  * One open project: its state as the API last replied, the playhead, the
@@ -91,8 +121,33 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /** The surface waiting for the preview, when it came first. */
     private var pending: Triple<Surface, Int, Int>? = null
     private val edits = Mutex()
+    /** Play and pause run one at a time, so a quick double tap cannot interleave. */
+    private val transport = Mutex()
+    /**
+     * Where the playhead is, read by the timeline's draw: a tick redraws the
+     * playhead and the picture strip, not the whole screen.
+     */
+    val playhead = mutableStateOf(0.0)
+    /** The last play or pause asked for, until the engine agrees or gives up. */
+    @Volatile private var wantedPlay: Boolean? = null
+    private var wantedAt = 0L
+    private var uiPositionAt = 0L
     private val seeks = Channel<Double>(Channel.CONFLATED)
     @Volatile private var scrubbedAt = 0L
+    @Volatile private var transportAt = 0L
+    /** Media keys reach the preview through this: TalkBack's play/pause gesture and headset buttons. */
+    private val mediaSession = MediaSession(getApplication(), "Concat,preview").apply {
+        setCallback(object : MediaSession.Callback() {
+            override fun onPlay() = setPlaying(true)
+            override fun onPause() = setPlaying(false)
+            override fun onStop() = setPlaying(false)
+            override fun onSeekTo(pos: Long) = scrubTo(pos / 1000.0)
+        })
+    }
+    private var lastPublished = ""
+    /** The main track's end, for the view it was counted on: the loop check runs every tick. */
+    private var mainEndView: ProjectView? = null
+    private var mainEnd = 0.0
     private var closed = false
     private var importJob: Job? = null
 
@@ -167,7 +222,31 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     val (at, playing, slower) = withContext(Dispatchers.IO) {
                         Triple(shown.position(), shown.isPlaying(), shown.slower())
                     }
-                    _ui.update { it.copy(position = at, playing = playing, previewSlower = slower) }
+                    playhead.value = at
+                    val now = SystemClock.uptimeMillis()
+                    val loopAt = mainTrackEnd()
+                    if (playing && loopAt > 0.05 && at >= loopAt - 0.03) {
+                        // The main track is the edit: its end loops the preview.
+                        withContext(Dispatchers.IO) { shown.seek(0.0) }
+                        playhead.value = 0.0
+                        uiPositionAt = now
+                        _ui.update { it.copy(position = 0.0, previewSlower = slower) }
+                    } else {
+                        // A tap in flight outranks the engine's older answer,
+                        // until the engine agrees or three seconds pass.
+                        val agreeing = wantedPlay == null || wantedPlay == playing || now - wantedAt > 3000
+                        if (agreeing) wantedPlay = null
+                        val shownPlaying = if (agreeing) playing else _ui.value.playing
+                        // The screen's state at a human rate; the timeline
+                        // reads [playhead] itself and only redraws.
+                        if (now - uiPositionAt >= 200) {
+                            uiPositionAt = now
+                            _ui.update { it.copy(position = at, playing = shownPlaying, previewSlower = slower) }
+                        } else if (shownPlaying != _ui.value.playing) {
+                            _ui.update { it.copy(playing = shownPlaying) }
+                        }
+                    }
+                    publishPlayback()
                 }
                 delay(if (_ui.value.playing) 33 else 250)
             }
@@ -179,30 +258,80 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun surfaceChanged(surface: Surface, width: Int, height: Int) {
         pending = Triple(surface, width, height)
         preview?.attachSurface(surface, width, height, MODE)
+        // While the preview is on screen its media keys are ours.
+        mediaSession.isActive = true
+        publishPlayback()
     }
 
     fun surfaceDestroyed() {
         pending = null
+        mediaSession.isActive = false
         // Must return only once nothing draws on it.
         preview?.detachSurface()
     }
 
     // -- transport --
 
-    fun togglePlay() {
-        val shown = preview ?: return
+    fun togglePlay() = setPlaying(!_ui.value.playing)
+
+    fun pause() = setPlaying(false)
+
+    /** Play or pause, answering at once; the engine catches up in order. */
+    private fun setPlaying(target: Boolean) {
+        if (preview == null) return
+        transportAt = SystemClock.uptimeMillis()
+        wantedPlay = target
+        wantedAt = transportAt
+        _ui.update { it.copy(playing = target) }
+        publishPlayback()
         viewModelScope.launch(Dispatchers.IO) {
-            if (shown.isPlaying()) shown.pause() else shown.play()
-            _ui.update { it.copy(playing = shown.isPlaying()) }
+            transport.withLock {
+                val shown = preview ?: return@withLock
+                runCatching { if (target) shown.play() else shown.pause() }
+                    .onFailure { error ->
+                        // A refused play must not leave the button lying.
+                        Log.w(TAG, "preview ${if (target) "play" else "pause"} failed", error)
+                        wantedPlay = null
+                        _ui.update { it.copy(playing = !target) }
+                        publishPlayback()
+                    }
+            }
         }
     }
 
-    fun pause() {
-        val shown = preview ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            shown.pause()
-            _ui.update { it.copy(playing = false) }
+    /** Tells media controllers, TalkBack's media gesture among them, what the preview is doing. */
+    private fun publishPlayback() {
+        val ui = _ui.value
+        val position = playhead.value
+        // Whole seconds: the controller extrapolates between reports, so a
+        // binder call a tick would be waste.
+        val key = "${ui.playing}:${position.toInt()}"
+        if (key == lastPublished) return
+        lastPublished = key
+        val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+            PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_STOP
+        mediaSession.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(actions)
+                .setState(
+                    if (ui.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                    (position * 1000).toLong(),
+                    if (ui.playing) 1f else 0f,
+                )
+                .build(),
+        )
+    }
+
+    /** Where the main track's picture ends: the preview loops there. */
+    private fun mainTrackEnd(): Double {
+        val view = _ui.value.view ?: return 0.0
+        if (view !== mainEndView) {
+            mainEnd = view.tracks.getOrNull(mainTrackIndex(view))?.id
+                ?.let { main -> view.clips.filter { it.trackId == main }.maxOfOrNull { it.end } }
+                ?: 0.0
+            mainEndView = view
         }
+        return mainEnd
     }
 
     /** Moves the playhead to [seconds] at once, the frame as soon as the engine can. */
@@ -211,28 +340,55 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val at = seconds.coerceIn(0.0, duration)
         scrubbedAt = SystemClock.uptimeMillis()
         if (_ui.value.playing) pause()
+        playhead.value = at
+        uiPositionAt = SystemClock.uptimeMillis()
         _ui.update { it.copy(position = at) }
         seeks.trySend(at)
     }
 
-    fun select(clipId: String?) = _ui.update { it.copy(selected = clipId) }
+    /**
+     * Picks a clip. The playhead stays put while it is inside the clip;
+     * outside it, it goes to the clip's first frame, as editing apps do.
+     */
+    fun select(clipId: String?) {
+        val ui = _ui.value
+        _ui.update { it.copy(selected = clipId) }
+        val clip = clipId?.let { ui.view?.clip(it) } ?: return
+        val at = playhead.value
+        if (at < clip.start - 1e-3 || at >= clip.end - 1e-3) scrubTo(clip.start)
+    }
 
     // -- edits --
 
-    private fun change(label: String, body: suspend () -> ProjectView?) {
+    /** Redraws the preview where it stands, after masks it reads arrived. */
+    fun refreshPreview() {
+        viewModelScope.launch {
+            // A refresh that fails must not take the screen with it; the
+            // next seek redraws anyway.
+            runCatching { withContext(Dispatchers.IO) { preview?.refresh() } }
+            seeks.trySend(playhead.value)
+        }
+    }
+
+    private fun change(label: String, seekTo: Double? = null, body: suspend () -> ProjectView?) {
         viewModelScope.launch {
             edits.withLock {
                 _ui.update { it.copy(busy = true) }
                 try {
                     val view = body()
                     if (view != null) {
+                        val at = (seekTo ?: playhead.value).coerceIn(0.0, view.duration)
                         withContext(Dispatchers.IO) { preview?.refresh() }
                         _ui.update { ui ->
                             ui.copy(
                                 view = view,
                                 selected = ui.selected?.takeIf { view.clip(it) != null },
-                                position = ui.position.coerceAtMost(view.duration),
+                                position = at,
                             )
+                        }
+                        if (seekTo != null) {
+                            scrubbedAt = SystemClock.uptimeMillis()
+                            seeks.trySend(at)
                         }
                     }
                 } catch (error: CancellationException) {
@@ -254,7 +410,52 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * aloud): run in turn with every other edit, its reply shown and the
      * preview refreshed, as [change] does.
      */
-    fun edit(label: String, body: suspend () -> ProjectView?) = change(label, body)
+    fun edit(label: String, body: suspend () -> ProjectView?) = change(label, body = body)
+
+    /** Applies a cutout, then starts its analysis once the edit is in the document. */
+    fun setCutout(clipId: String, cutout: JSONObject?, force: Boolean = false, onJob: (Result<String?>) -> Unit) {
+        change("抠像") {
+            val view = api.apply(path, Commands.setClipCutout(clipId, cutout))
+            // Only this clip's media: a re-analysis must not clear the masks
+            // the other clips already have.
+            val media = _ui.value.view?.let { shown -> shown.clip(clipId)?.let(shown::mediaOf) }?.path
+            onJob(if (cutout == null) Result.success(null) else runCatching { api.cutoutAnalyse(path, force, media) })
+            view
+        }
+    }
+
+    /**
+     * A cutout's look changed (the edge's softness, a brush stroke): the
+     * masks stay, only the drawing changes, so no analysis runs.
+     */
+    fun updateCutout(clipId: String, cutout: JSONObject) {
+        change("抠像") { apply(Commands.setClipCutout(clipId, cutout)) }
+    }
+
+    /**
+     * Writes a cutout, then reads the regions under its smart strokes in
+     * the same turn: the job must see the strokes, so it cannot race the
+     * write.
+     */
+    fun applyCutoutAndRead(cutout: JSONObject, clipId: String, media: String?, onJob: (String) -> Unit) {
+        edit("画笔修正") {
+            val view = apply(Commands.setClipCutout(clipId, cutout))
+            onJob(api.cutoutBrush(path, media))
+            view
+        }
+    }
+
+    /** One brush stroke correcting [clipId]'s cutout; points and size are shares of the source picture. */
+    fun addCutoutStroke(
+        clipId: String,
+        tool: String,
+        size: Double,
+        points: List<Pair<Double, Double>>,
+        at: Double?,
+    ) {
+        if (points.isEmpty()) return
+        change("画笔修正") { apply(Commands.addCutoutStroke(clipId, tool, size, points, at)) }
+    }
 
     /**
      * A clip dragged to [start] on [target]: `moveClips`, or onto a new lane
@@ -289,6 +490,70 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
+    /** Sound made in the app itself (a voice): written beside the picks, then placed; answers its seconds. */
+    fun placeSoundBytes(bytes: ByteArray, extension: String, at: Double, label: String, stem: String = "cloud"): Double {
+        val file = File(app.mediaDir, "${System.currentTimeMillis()}-$stem.$extension")
+        file.writeBytes(bytes)
+        placeSound(file.absolutePath, at, label)
+        return soundSeconds(file)
+    }
+
+    private fun soundSeconds(file: File): Double = runCatching {
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toDouble()?.div(1000.0) ?: 0.0
+        } finally {
+            retriever.release()
+        }
+    }.getOrDefault(0.0)
+
+    /** The sound last read aloud for a title, if any. */
+    fun speechLink(textId: String): SpeechLinks.Link? = SpeechLinks.get(app, path, textId)
+
+    /**
+     * Reads [file] aloud for a title: the sound it already has is replaced
+     * in place, or a new one is laid at the title's start. Either way the
+     * title and the sound stay linked, so the next voice replaces this one.
+     */
+    fun placeSpeechForText(textId: String, file: File, source: String, voice: String, words: String): Double {
+        val seconds = soundSeconds(file)
+        val textClip = _ui.value.view?.clip(textId)
+        val existing = speechLink(textId)?.audioId?.let { _ui.value.view?.clip(it) }
+        if (existing != null) {
+            SpeechLinks.put(app, path, textId, SpeechLinks.Link(existing.id, source, voice, words))
+            change("朗读") {
+                val delta = seconds - existing.duration
+                val commands = buildList {
+                    add(Commands.replaceClipMedia(existing.id, file.absolutePath, seconds))
+                    if (kotlin.math.abs(delta) > 0.02) add(Commands.trimClip(existing.id, "end", delta, ripple = false))
+                }
+                apply(Commands.batch(commands))
+            }
+        } else {
+            val start = textClip?.start ?: playhead.value
+            change("朗读") {
+                val after = api.import(path, file.absolutePath)
+                val mediaId = after.createdId
+                    ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
+                    ?: return@change after
+                val view = apply(Commands.addClipsInSequence(listOf(mediaId), start))
+                view.createdId?.let { audioId ->
+                    SpeechLinks.put(app, path, textId, SpeechLinks.Link(audioId, source, voice, words))
+                }
+                view
+            }
+        }
+        return seconds
+    }
+
+    /** Sound made in the speech sheet for a title, written beside the picks and then placed or swapped in. */
+    fun placeSpeechBytes(textId: String, bytes: ByteArray, extension: String, stem: String, source: String, voice: String, words: String): Double {
+        val file = File(app.mediaDir, "${System.currentTimeMillis()}-$stem.$extension")
+        file.writeBytes(bytes)
+        return placeSpeechForText(textId, file, source, voice, words)
+    }
+
     // -- effects, filters, transitions --
 
     /**
@@ -318,7 +583,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 }
                 return
             }
-            val at = clip?.start ?: _ui.value.position
+            val at = clip?.start ?: playhead.value
             val start = (at - 0.5).coerceAtLeast(0.0)
             change("转场") {
                 val view = apply(Commands.addTransitionClip(packageId, name, start, duration = 1.0))
@@ -365,6 +630,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         if (index !in chain.indices) return
         chain[index] = link
         liveChains.trySend(Triple(clipId, field, chain))
+    }
+
+    /** A transition clip's knobs, its package kept: sliders send the whole set as they move. */
+    fun setTransitionParams(clipId: String, params: JSONObject) {
+        val clip = _ui.value.view?.clip(clipId) ?: return
+        if (clip.kind != ClipKind.Transition) return
+        change("转场参数") { apply(Commands.setTransitionParams(clipId, params)) }
     }
 
     fun removeLink(clipId: String, field: String, index: Int) {
@@ -432,7 +704,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /** Re-encodes a big file through the engine's own export at 1080p; null when it fails. */
-    private suspend fun compressVideo(source: File): File? {
+    private suspend fun compressVideo(source: File): CompressedVideo? {
         var width = 1080
         var height = 1920
         try {
@@ -478,7 +750,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             }
             val ok = withTimeoutOrNull(30 * 60_000L) { finished.await() } ?: false
             watcher.cancel()
-            if (ok && output.length() > 0) output else null
+            if (ok && output.length() > 0) CompressedVideo(output, width, height) else null
         } catch (_: Exception) {
             null
         } finally {
@@ -489,6 +761,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     /** Files past this size are re-encoded on import; smaller ones are copied as they are. */
     private val compressOverBytes = 200L * 1024 * 1024
+
+    /** A re-encoded file and the frame it now has. */
+    private data class CompressedVideo(val file: File, val width: Int, val height: Int)
 
     /** A clip's name, the one the list and the reader say. */
     fun renameClip(clipId: String, name: String) {
@@ -502,13 +777,80 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     fun split() {
         val clip = selectedClip() ?: return
-        change("分割") { apply(Commands.splitClips(listOf(clip.id), _ui.value.position)) }
+        change("分割") { apply(Commands.splitClips(listOf(clip.id), playhead.value)) }
     }
 
     fun delete() {
         val clip = selectedClip() ?: return
+        val view = _ui.value.view
+        val mainId = view?.tracks?.getOrNull(mainTrackIndex(view))?.id
+        val at = playhead.value
+        // The cut ripples the clip's own lane, so only a main-track cut
+        // moves the picture under the playhead: follow the content there.
+        val seekTo = if (mainId != null && clip.trackId == mainId) {
+            when {
+                at >= clip.end - 1e-3 -> (at - clip.duration).coerceAtLeast(0.0)
+                at > clip.start + 1e-3 -> clip.start
+                else -> at
+            }
+        } else {
+            null
+        }
         _ui.update { it.copy(selected = null) }
-        change("删除") { apply(Commands.removeClips(listOf(clip.id), ripple = true)) }
+        change("删除", seekTo = seekTo) { apply(Commands.removeClips(listOf(clip.id), ripple = true)) }
+    }
+
+    /** The sound layer carrying the denoise treatment, when it is on. */
+    fun denoiseLayer() = _ui.value.view?.clips?.firstOrNull { clip ->
+        clip.kind == ClipKind.SoundLayer && clip.filters.any { it.id in DENOISE_IDS }
+    }
+
+    /** The scene the denoise is set to: one of [DENOISE_SCENES]'s packages. */
+    fun denoiseScene(): String =
+        denoiseLayer()?.filters?.firstOrNull { it.id in DENOISE_IDS }?.id ?: DENOISE_SCENES.first().first
+
+    /** Switches the model under the same layer and strength: voice, general, or noisy. */
+    fun setDenoiseScene(scene: String) {
+        val layer = denoiseLayer() ?: return
+        if (scene !in DENOISE_IDS || denoiseScene() == scene) return
+        val strength = denoiseStrength()
+        val fresh = AppliedEffect.fresh(scene).put("params", JSONObject().put("strength", strength.toDouble()))
+        val chain = layer.filters.map { effect -> if (effect.id in DENOISE_IDS) fresh else effect.raw }
+        change("降噪场景") { apply(Commands.setChain(layer.id, "filters", chain)) }
+        say("降噪场景：${DENOISE_SCENES.first { it.first == scene }.second}。")
+    }
+
+    /** Denoise the project's sound, or take it off: one sound layer over the whole edit. */
+    fun toggleDenoise() {
+        val layer = denoiseLayer()
+        if (layer != null) {
+            change("关闭降噪") {
+                apply(Commands.removeClips(listOf(layer.id), ripple = false)).also { say("降噪已关闭") }
+            }
+            return
+        }
+        val duration = _ui.value.view?.duration ?: return
+        if (duration <= 0.0) return say("还没有可降噪的声音。")
+        change("开启降噪") {
+            apply(Commands.addLayerClip("concat.denoise", "降噪", 0.0, duration, sound = true))
+                .also { say("降噪已开启。") }
+        }
+    }
+
+    /** The denoise layer's strength, 0 to 100, as the engine has it. */
+    fun denoiseStrength(): Int =
+        denoiseLayer()?.filters?.firstOrNull { it.id in DENOISE_IDS }?.params?.get("strength")?.toInt() ?: 50
+
+    /** Sets how hard the denoise works: more is quieter, and can dull the voice. */
+    fun setDenoiseStrength(value: Int) {
+        val layer = denoiseLayer() ?: return
+        val strength = value.coerceIn(0, 100)
+        if (strength == denoiseStrength()) return
+        val chain = layer.filters.map { effect ->
+            if (effect.id in DENOISE_IDS) effect.withParam("strength", strength.toDouble()) else effect.raw
+        }
+        change("降噪强度") { apply(Commands.setChain(layer.id, "filters", chain)) }
+        say("降噪强度 $strength%，已应用。")
     }
 
     /**
@@ -525,16 +867,17 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
-     * The picture under the playhead held for a second: `clips.freeze`, the
-     * hold left selected. The playhead has to be inside the clip.
+     * The picture under the playhead held for [duration] seconds:
+     * `clips.freeze`, the hold left selected. The playhead has to be
+     * inside the clip.
      */
-    fun freeze() {
+    fun freeze(duration: Double = 1.0) {
         val clip = selectedClip() ?: return
-        val at = _ui.value.position
+        val at = playhead.value
         val edge = 1.0 / (_ui.value.view?.fps ?: 30.0)
         if (at <= clip.start + edge || at >= clip.end - edge) return say("把播放头移到片段内部再定格。")
         change("定格") {
-            val view = api.clipsFreeze(path, clip.id, at)
+            val view = api.clipsFreeze(path, clip.id, at, duration.coerceIn(0.2, 10.0))
             view.clips.firstOrNull { it.trackId == clip.trackId && kotlin.math.abs(it.start - at) < 1e-6 }
                 ?.let { hold -> _ui.update { it.copy(selected = hold.id) } }
             view
@@ -608,9 +951,21 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    fun setSpeed(speed: Double) {
+    fun setSpeed(speed: Double, keepPitch: Boolean? = null) {
         val clip = selectedClip() ?: return
-        change("速度") { apply(Commands.setClipSpeed(clip.id, speed)) }
+        change("速度") {
+            val commands = buildList {
+                add(Commands.setClipSpeed(clip.id, speed))
+                if (keepPitch != null) add(Commands.updateClip(clip.id, JSONObject().put("preservePitch", keepPitch)))
+            }
+            apply(Commands.batch(commands))
+        }
+    }
+
+    /** A speed graph over the clip, `[at, speed]` pairs; null back to one constant speed. */
+    fun setSpeedCurve(curve: List<Pair<Double, Double>>?) {
+        val clip = selectedClip() ?: return
+        change("变速曲线") { apply(Commands.setClipSpeedCurve(clip.id, curve)) }
     }
 
     fun setVolume(volume: Double) {
@@ -669,7 +1024,25 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * fractions of the frame, clockwise degrees.
      */
     fun setTransform(clipId: String, scale: Double, offsetX: Double, offsetY: Double, rotation: Double) {
-        change("移动") { apply(Commands.setClipTransform(clipId, scale, offsetX, offsetY, rotation)) }
+        val clip = _ui.value.view?.clip(clipId)
+        change("移动") {
+            val commands = mutableListOf(Commands.setClipTransform(clipId, scale, offsetX, offsetY, rotation))
+            // A keyed number plays its keys, not the base: a drag keys the playhead too.
+            if (clip != null && clip.duration > 0) {
+                val at = (playhead.value - clip.start) / clip.duration
+                if (at in 0.0..1.0) {
+                    val values = linkedMapOf(
+                        "scale" to scale, "offsetX" to offsetX, "offsetY" to offsetY, "rotation" to rotation,
+                    )
+                    for ((property, value) in values) {
+                        if (!clip.keys[property].isNullOrEmpty()) {
+                            commands += Commands.setClipKey(clipId, property, at, value)
+                        }
+                    }
+                }
+            }
+            apply(Commands.batch(commands))
+        }
     }
 
     fun resetTransform() {
@@ -685,7 +1058,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun toggleKeyframe() {
         val clip = selectedClip() ?: return
         if (clip.duration <= 0) return
-        val at = ((_ui.value.position - clip.start) / clip.duration).coerceIn(0.0, 1.0)
+        val at = ((playhead.value - clip.start) / clip.duration).coerceIn(0.0, 1.0)
         val tolerance = 0.5 / ((_ui.value.view?.fps ?: 30.0) * clip.duration)
         val properties = listOf(
             "scale" to clip.scale, "offsetX" to clip.offsetX, "offsetY" to clip.offsetY,
@@ -701,6 +1074,34 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
+    /** The five numbers a clip's keys can ride on, by the names the engine uses. */
+    private fun keyable(clip: Clip): Map<String, Double> = mapOf(
+        "scale" to clip.scale, "offsetX" to clip.offsetX, "offsetY" to clip.offsetY,
+        "rotation" to clip.rotation, "opacity" to clip.opacity,
+    )
+
+    /** One property keyed where the playhead is (or its key there taken off). */
+    fun toggleOneKey(property: String, ease: JSONArray?) {
+        val clip = selectedClip() ?: return
+        if (clip.duration <= 0) return
+        val value = keyable(clip)[property] ?: return
+        val at = ((playhead.value - clip.start) / clip.duration).coerceIn(0.0, 1.0)
+        val tolerance = 0.5 / ((_ui.value.view?.fps ?: 30.0) * clip.duration)
+        val existing = clip.keys[property].orEmpty().firstOrNull { kotlin.math.abs(it - at) <= tolerance }
+        if (existing != null) {
+            change("关键帧") { apply(Commands.clearClipKey(clip.id, property, existing)) }
+        } else {
+            change("关键帧") { apply(Commands.setClipKey(clip.id, property, at, value, ease)) }
+        }
+    }
+
+    /** Every key of one property off: it goes back to its constant value. */
+    fun clearKeysOf(property: String) {
+        val clip = selectedClip() ?: return
+        if (clip.keys[property].isNullOrEmpty()) return
+        change("关键帧") { apply(Commands.clearClipKeys(clip.id, property)) }
+    }
+
     /** The frame's shape: `project.setVideo`, the rate kept. */
     fun setAspect(width: Int, height: Int) {
         val view = _ui.value.view ?: return
@@ -711,6 +1112,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun setBackground(background: JSONObject) {
         val view = _ui.value.view ?: return
         change("背景") { apply(Commands.setTimelineBackground(view.timelineId, background)) }
+    }
+
+    /** A picture from the phone as the background: copied into the bin, then named there. */
+    fun setBackgroundPicture(uri: Uri?) {
+        if (uri == null) return
+        val view = _ui.value.view ?: return
+        change("背景") {
+            val file = withContext(Dispatchers.IO) { copyIn(uri) }
+            val after = api.import(path, file.absolutePath)
+            val mediaId = after.createdId
+                ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
+                ?: return@change after
+            apply(Commands.setTimelineBackground(view.timelineId, JSONObject().put("kind", "image").put("mediaId", mediaId)))
+        }
     }
 
     fun rename(name: String) {
@@ -725,14 +1140,15 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /** The clip under the playhead on [trackId], selected: the Edit tool. */
     fun selectAtPlayhead(trackId: String?) {
         val view = _ui.value.view ?: return
-        val at = _ui.value.position
+        val at = playhead.value
         val clip = view.clips.firstOrNull { (trackId == null || it.trackId == trackId) && at >= it.start && at < it.end }
             ?: view.clips.filter { trackId == null || it.trackId == trackId }.minByOrNull { kotlin.math.abs(it.start - at) }
         select(clip?.id)
     }
 
-    /** A new title at the playhead, or the selected one restyled when [clipId] names it. */
-    fun saveText(clipId: String?, content: String, fontSize: Double, color: String, fontWeight: Double? = null) {
+    /** A new title at the playhead, or the selected one restyled, from its whole [style]. */
+    fun saveText(clipId: String?, style: JSONObject) {
+        val content = style.optString("content")
         if (content.isBlank()) return
         val existing = _ui.value.view?.clip(clipId)
         val lane = existing?.let { clip -> _ui.value.view?.tracks?.firstOrNull { it.id == clip.trackId } }
@@ -741,12 +1157,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             if (existing != null && lane != null && captions != null) {
                 // A caption: its words are its own, its look is the lane's,
                 // and the lane's look restyles every caption on it - one edit.
-                val words = Commands.updateClip(existing.id, JSONObject().put("text", Commands.textStyle(content, fontSize, color, existing.text, fontWeight)))
-                val style = Commands.textStyle("", fontSize, color, captions.optJSONObject("style"), fontWeight)
-                val look = JSONObject(captions.toString()).put("style", style)
+                val words = Commands.updateClip(existing.id, JSONObject().put("text", JSONObject(style.toString())))
+                val look = JSONObject(captions.toString()).put("style", JSONObject(style.toString()).put("content", ""))
                 apply(Commands.batch(listOf(words, Commands.setCaptionLook(lane.id, look))))
             } else if (existing != null) {
-                apply(Commands.updateClip(existing.id, JSONObject().put("text", Commands.textStyle(content, fontSize, color, existing.text, fontWeight))))
+                apply(Commands.updateClip(existing.id, JSONObject().put("text", JSONObject(style.toString()))))
             } else {
                 // A new title goes on a text lane: the one that already holds titles, or a new one.
                 val snapshot = _ui.value.view
@@ -755,10 +1170,217 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     track.captions == null && clips.isNotEmpty() && clips.all { it.kind == ClipKind.Text }
                 }
                 val trackId = textTrack?.id ?: apply(Commands.addTrack(bottom = false)).createdId
-                val view = apply(Commands.addTextClip(_ui.value.position, Commands.textStyle(content, fontSize, color, fontWeight = fontWeight), trackId = trackId))
+                val view = apply(Commands.addTextClip(playhead.value, JSONObject(style.toString()).put("content", content), trackId = trackId))
                 view.createdId?.let { id -> _ui.update { it.copy(selected = id) } }
                 view
             }
+        }
+    }
+
+    /** A caption's words, its look left as it is: the lane restyles every caption, a line only rewrites itself. */
+    fun setCaptionText(clipId: String, content: String) {
+        val clip = _ui.value.view?.clip(clipId) ?: return
+        if (clip.kind != ClipKind.Text || content.isBlank()) return
+        val style = clip.text
+        val fontSize = style?.optDouble("fontSize", 0.07) ?: 0.07
+        val color = style?.optString("color", "#ffffff") ?: "#ffffff"
+        change("修改字幕") {
+            apply(Commands.updateClip(clipId, JSONObject().put("text", Commands.textStyle(content, fontSize, color, style))))
+        }
+    }
+
+    /** Partial emphasis inside one caption: character runs with their own colour and weight; an empty list clears them. */
+    fun setCaptionRuns(clipId: String, runs: JSONArray) {
+        val clip = _ui.value.view?.clip(clipId) ?: return
+        if (clip.kind != ClipKind.Text) return
+        val style = JSONObject(clip.text?.toString() ?: "{}").put("runs", runs)
+        change("局部强调") { apply(Commands.updateClip(clipId, JSONObject().put("text", style))) }
+    }
+
+    /** Takes one caption off its lane; the lines after it keep their times. */
+    fun deleteCaption(clipId: String) {
+        val view = _ui.value.view ?: return
+        val clip = view.clip(clipId) ?: return
+        if (view.tracks.firstOrNull { it.id == clip.trackId }?.captions == null) return
+        change("删除字幕") { apply(Commands.removeClips(listOf(clipId), ripple = false)) }
+    }
+
+    /** A caption lane's look: its style and where it sits; every caption on it restyled, one undo step. */
+    fun setCaptionLook(trackId: String, style: JSONObject, offsetY: Double? = null) {
+        val lane = _ui.value.view?.tracks?.firstOrNull { it.id == trackId } ?: return
+        val look = JSONObject(lane.captions?.toString() ?: "{}").put("style", JSONObject(style.toString()))
+        if (offsetY != null) look.put("offsetY", offsetY)
+        change("字幕样式") { apply(Commands.setCaptionLook(trackId, look)) }
+    }
+
+    /** A caption moved to [start], its length kept. */
+    fun moveCaption(clipId: String, start: Double) {
+        val view = _ui.value.view ?: return
+        val clip = view.clip(clipId) ?: return
+        val to = start.coerceAtLeast(0.0)
+        if (kotlin.math.abs(to - clip.start) < 1e-3) return
+        // A move onto another line's span would land on a lane above and drop out of the caption list.
+        val end = to + clip.duration
+        val clash = view.clips.any {
+            it.id != clipId && it.trackId == clip.trackId &&
+                it.start < end - 1e-3 && to < it.end - 1e-3
+        }
+        if (clash) {
+            say("会和这一句重叠，先挪开或缩一句。")
+            return
+        }
+        change("字幕时间") { apply(Commands.moveClips(listOf(Triple(clipId, to, clip.trackId)))) }
+    }
+
+    /** A caption's length to [duration] seconds, at least a fifth of one. */
+    fun resizeCaption(clipId: String, duration: Double) {
+        val clip = _ui.value.view?.clip(clipId) ?: return
+        val delta = duration.coerceAtLeast(0.2) - clip.duration
+        if (kotlin.math.abs(delta) < 1e-3) return
+        trim(clipId, "end", delta)
+    }
+
+    /** Two neighbouring captions become one: the first takes the second's words and its end. */
+    fun mergeCaptions(firstId: String, secondId: String) {
+        val a = _ui.value.view?.clip(firstId) ?: return
+        val b = _ui.value.view?.clip(secondId) ?: return
+        val words = listOf(a.text?.optString("content"), b.text?.optString("content"))
+            .filter { !it.isNullOrBlank() }.joinToString("\n")
+        val style = JSONObject(a.text?.toString() ?: "{}")
+            .put("content", words)
+            .put("runs", JSONArray())
+        val extend = b.end - a.end
+        change("合并字幕") {
+            apply(
+                Commands.batch(
+                    listOf(
+                        Commands.updateClip(a.id, JSONObject().put("text", style)),
+                        // The second goes first, so the first never overlaps it.
+                        Commands.removeClips(listOf(b.id), ripple = false),
+                        Commands.trimClip(a.id, "end", extend, ripple = false),
+                    ),
+                ),
+            )
+        }
+    }
+
+    /** A caption cut in two where the playhead is; both halves keep its words and look. */
+    fun splitCaption(clipId: String, at: Double) {
+        val clip = _ui.value.view?.clip(clipId) ?: return
+        if (at <= clip.start + 0.05 || at >= clip.end - 0.05) {
+            say("播放头要落在这句字幕中间才能分开。")
+            return
+        }
+        change("分割字幕") { apply(Commands.splitClips(listOf(clipId), at)) }
+    }
+
+    /**
+     * Every caption holding more than one sentence becomes one cue per
+     * sentence, its span shared by the pieces' lengths; one undo step.
+     */
+    fun resegmentCaptions() {
+        val view = _ui.value.view ?: return
+        val lanes = view.tracks.filter { it.captions != null }.map { it.id }.toSet()
+        val ops = mutableListOf<JSONObject>()
+        var changed = 0
+        for (clip in view.clips.filter { it.kind == ClipKind.Text && it.trackId in lanes }) {
+            val content = clip.text?.optString("content").orEmpty().trim()
+            val parts = captionSentences(content)
+            if (parts.size < 2) continue
+            val weights = parts.map { it.length.coerceAtLeast(1) }
+            val total = weights.sum().toDouble()
+            val lengths = weights.map { clip.duration * it / total }
+            if (lengths.any { it < 0.2 }) continue
+            val style = JSONObject(clip.text?.toString() ?: "{}")
+            ops += Commands.trimClip(clip.id, "end", lengths[0] - clip.duration, ripple = false)
+            ops += Commands.updateClip(clip.id, JSONObject().put("text", JSONObject(style.toString()).put("content", parts[0]).put("runs", JSONArray())))
+            // A couple of milliseconds between pieces: their seconds meet exactly,
+            // but tick rounding at the same instant could overlap them onto other lanes.
+            val gap = 0.002
+            var cursor = clip.start + lengths[0] + gap
+            for (i in 1 until parts.size) {
+                val piece = JSONObject(style.toString()).put("content", parts[i]).put("runs", JSONArray())
+                val len = (lengths[i] - gap).coerceAtLeast(0.05)
+                ops += Commands.addTextClip(cursor, piece, duration = len, trackId = clip.trackId)
+                cursor += len + gap
+            }
+            changed++
+        }
+        if (ops.isEmpty()) {
+            say(if (changed == 0) "没有能再断开的句子。" else "句子都已经是一句一条。")
+            return
+        }
+        change("按标点断句") { apply(Commands.batch(ops)) }
+    }
+
+    /** Half-width letters and digits widened back, Chinese punctuation made full, stray spaces squeezed. */
+    fun tidyCaptions() {
+        val view = _ui.value.view ?: return
+        val lanes = view.tracks.filter { it.captions != null }.map { it.id }.toSet()
+        val edits = view.clips
+            .filter { it.kind == ClipKind.Text && it.trackId in lanes }
+            .mapNotNull { clip ->
+                val content = clip.text?.optString("content").orEmpty()
+                val tidied = tidyPunctuation(content)
+                if (tidied.isBlank() || tidied == content) return@mapNotNull null
+                val next = JSONObject(clip.text.toString()).put("content", tidied).put("runs", JSONArray())
+                Commands.updateClip(clip.id, JSONObject().put("text", next))
+            }
+        if (edits.isEmpty()) {
+            say("标点已经是干净的。")
+            return
+        }
+        change("清理标点") { apply(Commands.batch(edits)) }
+    }
+
+    /** Every caption line containing [find], rewritten and runs cleared, as one undo step. */
+    fun replaceInCaptions(find: String, replacement: String) {
+        if (find.isEmpty()) return
+        val view = _ui.value.view ?: return
+        val lanes = view.tracks.filter { it.captions != null }.map { it.id }.toSet()
+        val edits = view.clips
+            .filter { it.kind == ClipKind.Text && it.trackId in lanes }
+            .mapNotNull { clip ->
+                val content = clip.text?.optString("content").orEmpty()
+                if (!content.contains(find)) return@mapNotNull null
+                val next = JSONObject(clip.text.toString())
+                    .put("content", content.replace(find, replacement))
+                    .put("runs", JSONArray())
+                Commands.updateClip(clip.id, JSONObject().put("text", next))
+            }
+        if (edits.isEmpty()) {
+            say("没有找到“$find”。")
+            return
+        }
+        change("替换字幕") { apply(Commands.batch(edits)) }
+    }
+
+    /** The families a title or caption can be set in. */
+    suspend fun fontFamilies(): List<String> = api.fontFamilies()
+
+    /** A SubRip file's cues onto the timeline as captions, one undo step. */
+    fun importSrt(file: java.io.File, placement: String = "bottom", size: String = "medium") {
+        // The edit runs off the caller's coroutine; the temp file must live until the engine has read it.
+        edit("导入字幕") {
+            try {
+                api.captionsImportSrt(path, file.absolutePath, placement, size)
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    /** The timeline's captions to [file]; [done] says whether it was written. */
+    fun exportSrt(file: java.io.File, done: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val written = try {
+                api.captionsExportSrt(path, file.absolutePath)
+                true
+            } catch (error: Exception) {
+                say(error.message ?: "导出字幕失败。")
+                false
+            }
+            done(written)
         }
     }
 
@@ -766,7 +1388,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     /** The frame under the playhead as the cover. */
     fun setCoverFrame() {
-        val at = _ui.value.position
+        val at = playhead.value
         change("封面") { apply(Commands.setCover(time = at)) }
     }
 
@@ -788,7 +1410,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /** A sticker from the Stickers page at the playhead, over the picture, and selected. */
     fun addSticker(card: ShapeCard, name: String) {
         change("贴纸") {
-            val view = apply(Commands.addShapeClip(_ui.value.position, card.style, name))
+            val view = apply(Commands.addShapeClip(playhead.value, card.style, name))
             view.createdId?.let { id -> _ui.update { it.copy(selected = id) } }
             view
         }
@@ -797,9 +1419,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /**
      * Picked files copied into the app's storage (the engine reads paths),
      * imported one by one in the order picked, then laid down as one run:
-     * pictures after the last picture, sound at the playhead.
+     * pictures after the last picture, sound at the playhead, or, given
+     * [insertAt] on the main track, there with the clips after it pushed on.
      */
-    fun import(uris: List<Uri>, audio: Boolean, original: Boolean = false) {
+    fun import(uris: List<Uri>, audio: Boolean, original: Boolean = false, insertAt: Double? = null) {
         if (uris.isEmpty()) return
         importJob?.cancel()
         importJob = viewModelScope.launch {
@@ -809,15 +1432,19 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 edits.withLock {
                     var view: ProjectView? = null
                     val ids = mutableListOf<String>()
+                    var compressed = 0
+                    var lastSmall: String? = null
                     for ((index, uri) in uris.withIndex()) {
                         ensureActive()
                         var file = withContext(Dispatchers.IO) { copyIn(uri) }
                         if (!audio && !original && file.length() > compressOverBytes) {
-                            _ui.update { it.copy(importing = Importing(done, uris.size, "正在压缩 ${file.name}")) }
+                            _ui.update { it.copy(importing = Importing(done, uris.size, "过大，压缩到 1080p：${file.name}")) }
                             val small = compressVideo(file)
                             if (small != null) {
                                 runCatching { file.delete() }
-                                file = small
+                                file = small.file
+                                compressed += 1
+                                lastSmall = "${small.width}×${small.height}"
                             }
                         }
                         _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
@@ -834,10 +1461,16 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         _ui.update { it.copy(importing = null) }
                         return@withLock
                     }
-                    val start = if (audio) _ui.value.position else view?.pictureEnd ?: 0.0
-                    val landed = apply(Commands.addClipsInSequence(ids, start))
+                    val start = when {
+                        audio -> playhead.value
+                        insertAt != null -> insertAt
+                        else -> view?.pictureEnd ?: 0.0
+                    }
+                    val mainId = view?.let { v -> v.tracks.getOrNull(mainTrackIndex(v))?.id }
+                    val landed = apply(Commands.addClipsInSequence(ids, start, if (!audio && insertAt != null) mainId else null))
                     withContext(Dispatchers.IO) { preview?.refresh() }
-                    _ui.update { it.copy(view = landed, importing = null, message = "已导入 ${ids.size} 个素材") }
+                    val note = if (compressed > 0) "（$compressed 个压缩到 $lastSmall）" else ""
+                    _ui.update { it.copy(view = landed, importing = null, message = "已导入 ${ids.size} 个素材$note") }
                 }
             } catch (error: CancellationException) {
                 _ui.update { it.copy(importing = null, message = "已取消，已导入 $done 个") }
@@ -869,7 +1502,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     ?: continue
                 val lane = apply(Commands.addTrack(bottom = false))
                 val trackId = lane.createdId ?: lane.tracks.last().id
-                view = apply(Commands.addClip(id, trackId, _ui.value.position, ripple = false))
+                view = apply(Commands.addClip(id, trackId, playhead.value, ripple = false))
                 view.createdId?.let { created -> _ui.update { it.copy(selected = created) } }
             }
             view
@@ -891,7 +1524,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     // -- export --
 
-    fun export(preset: ExportPreset) {
+    fun export(preset: ExportPreset, options: ExportOptions = ExportOptions()) {
         val view = _ui.value.view ?: return
         pause()
         viewModelScope.launch {
@@ -901,7 +1534,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             } catch (error: Exception) {
                 Log.w(TAG, "save before export failed", error)
             }
-            exports.start(path, view.name.ifBlank { "Concat" }, view.width, view.height, preset)
+            exports.start(path, view.name.ifBlank { "Concat" }, view.width, view.height, preset, options)
                 .onFailure { say(it.message ?: "导出没有启动。") }
         }
     }
@@ -971,13 +1604,18 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     override fun onCleared() {
+        mediaSession.isActive = false
+        mediaSession.release()
         val shown = preview
         preview = null
         if (shown != null) app.scope.launch(Dispatchers.IO) { shown.release() }
     }
 
     fun dismissMessage() = _ui.update { it.copy(message = null) }
-    private fun say(message: String) = _ui.update { it.copy(message = message) }
+
+    /** What other screens (the speech sheet) want read out, in the editor's live region. */
+    fun announce(message: String) = say(message)
+    private fun say(message: String) = _ui.update { it.copy(message = message, messageStamp = System.nanoTime()) }
     private fun selectedClip() = _ui.value.view?.clip(_ui.value.selected)
 
     companion object {
@@ -991,3 +1629,4 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         private const val COVER_SIDE = 160
     }
 }
+

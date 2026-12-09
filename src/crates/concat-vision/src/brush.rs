@@ -57,12 +57,27 @@ pub struct Brush {
     decoder: Mutex<Model>,
 }
 
+/// A model session for the brush: the CPU alone on Android, the platform's
+/// accelerator elsewhere.
+fn session(path: &Path) -> Result<Model, String> {
+    #[cfg(target_os = "android")]
+    {
+        Model::from_file_on_cpu(path)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Model::from_file(path)
+    }
+}
+
 impl Brush {
-    /// Loads the encoder and decoder from their downloaded files.
+    /// Loads the encoder and decoder from their downloaded files. On
+    /// Android the CPU alone: MediaTek's NNAPI probes a 1024 square until
+    /// it hangs, the same failure the segmenters were moved off it for.
     pub fn load(encoder: &Path, decoder: &Path) -> Result<Brush, String> {
         Ok(Brush {
-            encoder: Mutex::new(Model::from_file(encoder)?),
-            decoder: Mutex::new(Model::from_file(decoder)?),
+            encoder: Mutex::new(session(encoder)?),
+            decoder: Mutex::new(session(decoder)?),
         })
     }
 

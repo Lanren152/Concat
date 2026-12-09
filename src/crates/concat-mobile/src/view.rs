@@ -42,15 +42,18 @@
 //! | `start`, `duration` | where it sits on the timeline and how long, seconds |
 //! | `sourceStart` | seconds into the file where what it shows begins: the earlier end of the span it shows, whichever way it plays |
 //! | `speed` | seconds of file per second of timeline: the clip's speed, or the average over a speed curve; its size, whichever way it plays |
+//! | `speedCurve` | the graph a speed curve was drawn from, `[at, speed]` pairs, `at` a share of the clip; absent for a constant speed |
 //! | `volume` | its level, 1 as recorded |
 //! | `text` | a title's words and look, as `updateClip`'s `text` takes it |
 //! | `videoEffects` | the picture chain in order, as `updateClip` takes it; on a transition, its package first, with its knobs |
 //! | `filters` | the sound chain, the same way |
 //! | `scale`, `offsetX`, `offsetY`, `rotation`, `opacity` | the placement as it is without its keys: a factor over the fitted size, shares of the frame's width and height (right and down), clockwise degrees, 0 to 1 |
 //! | `muted`, `flipH` | its own sound off; mirrored left to right |
+//! | `keepPitch` | voices kept at their pitch when the speed is not 1 |
 //! | `fadeIn`, `fadeOut` | seconds |
 //! | `keys` | each key of its placement, opacity and level: `property` (as `setClipKey` names it), `at` (a share of the clip, 0 at its start and 1 at its end; outside that for a key left beyond a trim), `value`, `ease` (a timing function's two control points) |
 //! | `crop` | `left`, `top`, `right`, `bottom`, each a share cut off; absent for none |
+//! | `cutout` | the background taken away: `mode`, `subject`, `feather`, `strokes`, as `updateClip` takes them; absent for none |
 //! | `masks` | the masks, top first, as `updateClip` takes them |
 //! | `motion` | the entrance (`in`), exit (`out`) and loop (`loop`); absent for none |
 //!
@@ -64,9 +67,9 @@ use concat_api::wire;
 use concat_api::{EditorView, Response};
 use concat_doc::Tick;
 use concat_doc::model::{
-    Animated, Content, Cover, Ease, Effect, Entry, Item, ItemId, Key, Lane, LaneId, Mask, MaskMode,
-    MaskShape, MaskSource, Media, MediaId, MediaKind, Model, Motion, Sequence, SequenceId, Take,
-    TimeMap,
+    Animated, BrushTool, Content, Cover, CutoutMode, Ease, Effect, Entry, Item, ItemId, Key, Lane,
+    LaneId, Mask, MaskMode, MaskShape, MaskSource, Media, MediaId, MediaKind, Model, Motion,
+    Sequence, SequenceId, Subject, Take, TimeMap,
 };
 use serde_json::{Map, Value, json};
 
@@ -208,6 +211,14 @@ fn span(item: &Item, time: &TimeMap) -> (f64, f64) {
     (start, speed)
 }
 
+/// The speed graph a keyed map was drawn from, as `[at, speed]` pairs.
+fn drawn(time: &TimeMap) -> Option<Vec<[f64; 2]>> {
+    let TimeMap::Keyed { drawn: Some(graph), .. } = time else {
+        return None;
+    };
+    Some(graph.points.iter().map(|p| [p.at, p.speed]).collect())
+}
+
 fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
     // A key's place as a share of the clip, the inverse of where
     // `setClipKey` puts one.
@@ -247,6 +258,14 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
     put("name", json!(name));
     put("sourceStart", json!(source_start));
     put("speed", json!(speed));
+    let curve = match &item.content {
+        Content::Media(cut) => drawn(&cut.time),
+        Content::Nest(nest) => drawn(&nest.time),
+        _ => None,
+    };
+    if let Some(points) = curve {
+        put("speedCurve", json!(points));
+    }
     put("volume", json!(item.sound.volume.value));
 
     let mut picture_chain: Vec<wire::AppliedFilter> = Vec::new();
@@ -270,6 +289,7 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
     put("rotation", json!(picture.rotation.value));
     put("opacity", json!(picture.opacity.value));
     put("muted", json!(item.sound.muted));
+    put("keepPitch", json!(item.sound.keep_pitch));
     put("flipH", json!(picture.flip_h));
     put("fadeIn", json!(item.sound.fade_in.display_seconds()));
     put("fadeOut", json!(item.sound.fade_out.display_seconds()));
@@ -305,6 +325,48 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
                 top: crop.top,
                 right: crop.right,
                 bottom: crop.bottom,
+            })
+            .unwrap_or_default(),
+        );
+    }
+    if let Some(cutout) = &picture.cutout {
+        let mode = match cutout.mode {
+            CutoutMode::Auto => wire::CutoutMode::Auto,
+            CutoutMode::Custom => wire::CutoutMode::Custom,
+            CutoutMode::Unknown(_) => wire::CutoutMode::Auto,
+        };
+        let subject = match cutout.subject {
+            Subject::Auto => wire::Subject::Auto,
+            Subject::Person => wire::Subject::Person,
+            Subject::Object => wire::Subject::Object,
+            Subject::Unknown(_) => wire::Subject::Auto,
+        };
+        let strokes: Vec<wire::Stroke> = cutout
+            .strokes
+            .iter()
+            .filter_map(|stroke| {
+                let tool = match stroke.tool {
+                    BrushTool::SmartBrush => wire::BrushTool::SmartBrush,
+                    BrushTool::Brush => wire::BrushTool::Brush,
+                    BrushTool::SmartEraser => wire::BrushTool::SmartEraser,
+                    BrushTool::Eraser => wire::BrushTool::Eraser,
+                    BrushTool::Unknown(_) => return None,
+                };
+                Some(wire::Stroke {
+                    tool,
+                    size: stroke.size,
+                    points: stroke.points.clone(),
+                    at: stroke.at.map(|at| at.display_seconds()),
+                })
+            })
+            .collect();
+        put(
+            "cutout",
+            serde_json::to_value(wire::Cutout {
+                mode,
+                subject,
+                feather: cutout.feather,
+                strokes,
             })
             .unwrap_or_default(),
         );

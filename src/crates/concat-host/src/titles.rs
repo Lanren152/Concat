@@ -20,7 +20,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use concat_core::frame::Frame;
 use concat_core::shader::RevealMap;
@@ -34,6 +34,19 @@ use concat_export::{ClipKind, ExportClip};
 use concat_text::{Align, Figure, Fonts, TitleRun, TitleStyle, WordRect};
 
 use crate::dirs::AppDirs;
+
+/// The families a title can be set in with the faces this build carries,
+/// alphabetical and read once: what a font picker offers, the same on
+/// every machine.
+pub fn font_families() -> &'static [String] {
+    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let mut families = Fonts::bundled().families();
+        families.sort();
+        families.dedup();
+        families
+    })
+}
 
 /// One title or shape, ready for the compositor.
 #[derive(Clone)]

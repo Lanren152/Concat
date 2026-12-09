@@ -6,8 +6,8 @@ package app.concat.editor.ui.editor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
@@ -35,6 +34,7 @@ import app.concat.editor.api.ModelInfo
 import app.concat.editor.models.ModelDownload
 import app.concat.editor.models.sizeLabel
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.components.OptionRow
 
 @Composable
 fun SheetTitle(text: String) = Text(text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
@@ -42,31 +42,28 @@ fun SheetTitle(text: String) = Text(text, fontWeight = FontWeight.SemiBold, font
 @Composable
 fun SectionLabel(text: String) = Text(text, color = Palette.muted, fontSize = 12.sp)
 
-/** One choice of a few, as chips in a row that scrolls when it must. */
+/** One choice of a few: the same compact row every other option uses. */
 @Composable
 fun <T> ChoiceChips(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (option in options) {
-            FilterChip(selected = option == selected, onClick = { onSelect(option) }, label = { Text(label(option)) })
-        }
-    }
+    OptionRow(options = options, selected = selected, label = label, onSelect = onSelect)
 }
 
-/**
- * The models of one kind, one row each: picked when downloaded, a
- * Download button (and its progress) when not.
- */
 /**
  * What a model row says under the model's name: what it is for, then its
  * size and whether it hears English alone, each on a line of its own.
  */
 @Composable
 fun ModelFacts(model: ModelInfo, modifier: Modifier = Modifier) {
-    model.blurb.ifBlank { null }?.let { Text(it, color = Palette.muted, fontSize = 11.sp, modifier = modifier) }
+    model.localBlurb.ifBlank { null }?.let { Text(it, color = Palette.muted, fontSize = 11.sp, modifier = modifier) }
     Text(sizeLabel(model.sizeBytes).replaceFirstChar { it.uppercase() }, color = Palette.muted, fontSize = 11.sp, modifier = modifier)
     if (model.englishOnly) Text("仅英文", color = Palette.muted, fontSize = 11.sp, modifier = modifier)
 }
 
+/**
+ * The models of one kind in one row of small chips: a downloaded model is
+ * picked where it stands, one not downloaded starts its download, and a
+ * download's progress runs along the chip's foot.
+ */
 @Composable
 fun ModelPicker(
     models: List<ModelInfo>,
@@ -74,43 +71,30 @@ fun ModelPicker(
     downloads: Map<String, ModelDownload>,
     onSelect: (ModelInfo) -> Unit,
     onDownload: (ModelInfo) -> Unit,
+    /** Bundled models are never downloaded: while they unpack, say so instead of offering one. */
+    preparing: Set<String> = emptySet(),
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (models.isEmpty()) SectionLabel("没有可用的模型。")
-        for (model in models) {
-            val picked = model.id == selected
-            val downloading = downloads[model.id]
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                    .background(if (picked) Palette.raised else Palette.surface)
-                    .border(if (picked) 1.5.dp else 0.dp, if (picked) Palette.accent else Palette.surface, RoundedCornerShape(10.dp))
-                    .clickable(enabled = model.downloaded) { onSelect(model) }
-                    .semantics { contentDescription = "${model.label}，${model.blurb}" }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(model.label, color = Palette.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clearAndSetSemantics {})
-                        ModelFacts(model, Modifier.clearAndSetSemantics {})
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    when {
-                        downloading != null -> Text(
-                            if (downloading.unpacking) "解压中" else "${(downloading.fraction * 100).toInt()}%",
-                            color = Palette.accent,
-                            fontSize = 12.sp,
-                        )
-                        !model.downloaded -> OutlinedButton(onClick = { onDownload(model) }) { Text("下载") }
-                        picked -> app.concat.editor.ui.components.ConcatIcon(app.concat.editor.ui.icons.ConcatIcons.Check, tint = Palette.accent, size = 20.dp)
-                    }
-                }
-                if (downloading != null) {
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(progress = { downloading.fraction }, modifier = Modifier.fillMaxWidth())
-                }
-            }
-        }
+    if (models.isEmpty()) {
+        SectionLabel("没有可用的模型。")
+        return
     }
+    OptionRow(
+        options = models,
+        selected = models.firstOrNull { it.id == selected },
+        label = { it.localLabel },
+        onSelect = { model -> if (model.downloaded) onSelect(model) else onDownload(model) },
+        progress = { downloads[it.id]?.fraction },
+        status = { model ->
+            val downloading = downloads[model.id]
+            when {
+                downloading != null ->
+                    if (downloading.unpacking) "解压中" else "下载中 ${(downloading.fraction * 100).toInt()}%"
+                model.id in preparing -> "准备中"
+                model.downloaded -> "已装"
+                else -> "未下载，${sizeLabel(model.sizeBytes)}，点按下载"
+            }
+        },
+    )
 }
 
 /** A job's progress: what it is doing and how far. */

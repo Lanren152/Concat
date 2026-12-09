@@ -1721,6 +1721,11 @@ pub enum Command {
         #[serde(default)]
         track_id: Option<String>,
     },
+    SetTransitionParams {
+        clip_id: String,
+        #[serde(default)]
+        params: BTreeMap<String, f64>,
+    },
     SetClipSpeedCurve {
         clip_id: String,
         #[serde(default)]
@@ -2540,6 +2545,10 @@ pub fn to_doc(model: &Model, command: &Command) -> Result<doc::Command, String> 
             package: transition_id.clone(),
             name: name.clone(),
             lane: track_id.as_deref().map(id).transpose()?,
+        },
+        W::SetTransitionParams { clip_id, params } => D::SetTransitionParams {
+            item: id(clip_id)?,
+            params: params.clone(),
         },
         W::SetClipSpeedCurve {
             clip_id,

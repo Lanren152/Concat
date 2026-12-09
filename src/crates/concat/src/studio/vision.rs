@@ -62,7 +62,7 @@ impl Studio {
         };
         let project = std::path::PathBuf::from(session.path());
         // One analysis per media and subject, keyed the way the job map is.
-        let wanted: Vec<(String, AnalyseRequest)> = Cutouts::requests(self.doc(), &project)
+        let wanted: Vec<(String, AnalyseRequest)> = Cutouts::requests(self.doc(), &project, None)
             .into_iter()
             .map(|(media, request)| {
                 (

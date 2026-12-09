@@ -185,16 +185,19 @@ impl Package {
         fixtures: Option<&str>,
         shader: Option<&str>,
     ) -> Result<Package, Error> {
-        Package::from_manifest(Manifest::parse(manifest)?, fixtures, shader, None)
+        Package::from_manifest(Manifest::parse(manifest)?, fixtures, shader, None, true)
     }
 
     /// `from_sources` with the manifest already parsed, and the table its
-    /// `[lut]` names read from `folder`, when it has one.
+    /// `[lut]` names read from `folder`, when it has one. `builtin` is true
+    /// for the packages compiled into the binary, whose chains are the
+    /// app's own.
     fn from_manifest(
         manifest: Manifest,
         fixtures: Option<&str>,
         shader: Option<&str>,
         table: Option<(std::path::PathBuf, Arc<Lut>)>,
+        builtin: bool,
     ) -> Result<Package, Error> {
         let invalid = |message: String| Error::Invalid {
             id: manifest.effect.id.clone(),
@@ -274,6 +277,7 @@ impl Package {
                 let mut known: Vec<String> =
                     manifest.params.iter().map(|p| p.key.clone()).collect();
                 known.push("index".to_owned());
+                known.push("home".to_owned());
                 if manifest.lut.is_some() {
                     known.push("lut".to_owned());
                 }
@@ -322,6 +326,14 @@ impl Package {
                     .filters()
                     .map_err(|error| invalid(format!("chain: {error}")))?
                 {
+                    if filter == "arnndn" && !builtin {
+                        return Err(invalid(
+                            "chain uses `arnndn`, which only a package compiled into the app \
+                             may use: it loads a model file, and a package from a folder reads \
+                             the frame and nothing else"
+                                .to_owned(),
+                        ));
+                    }
                     if !crate::filters::allowed(&filter) {
                         return Err(invalid(format!(
                             "chain uses `{filter}`, which is not a filter a package may use: \
@@ -718,6 +730,7 @@ impl Package {
             .map(|(key, value)| (key, Value::Float(value)))
             .collect();
         env.insert("index".to_owned(), Value::Int(index as i64));
+        env.insert("home".to_owned(), Value::Text(home_dir()));
         if let (Some(table), Some(folder)) = (&self.manifest.lut, &self.folder) {
             let path = folder.join(&table.file);
             env.insert(
@@ -789,6 +802,7 @@ impl Package {
             fixtures.as_deref(),
             shader.as_deref(),
             table.map(|lut| (folder.to_path_buf(), lut)),
+            false,
         )?;
         if package.folder.is_none() {
             package.folder = Some(folder.to_path_buf());
@@ -940,6 +954,26 @@ fn check_names(expr: &Expr, known: &[String]) -> Result<(), String> {
 
 /// The catalogue every caller reads; see `Catalogue::builtin`.
 static CURRENT: RwLock<Option<&'static Catalogue>> = RwLock::new(None);
+
+/// The app's own folder, where the model files its built-in chains read
+/// live. The host tells it once, at start-up; empty until then.
+static HOME: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Tells the built-in chains where the app's files are: `{home}` in a chain
+/// is this folder. Called by the host when it knows its data folder.
+pub fn set_home_dir(dir: impl Into<PathBuf>) {
+    *HOME.write().expect("home lock") = Some(dir.into());
+}
+
+/// [`set_home_dir`]'s value, as a chain sees it: empty when never set, so a
+/// chain still renders - the path simply names nothing until the host says.
+fn home_dir() -> String {
+    HOME.read()
+        .expect("home lock")
+        .as_ref()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
 
 /// Every package the app knows.
 #[derive(Clone, Debug, Default)]

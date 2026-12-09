@@ -12,6 +12,10 @@
 //! list - filters that read the frame and write the frame - and one that
 //! names anything else is refused at load, before it is ever run.
 //!
+//! `arnndn` is in the list for the packages that ship with the app, whose
+//! chains are the app's own; a package from a folder may not use it, and
+//! `catalogue` refuses one that does.
+//!
 //! The list is the union of what the built-ins use and the plain pixel
 //! and sound filters an author is likely to reach for next, sound and
 //! picture in one alphabet, since the search is binary and needs the
@@ -43,6 +47,7 @@ pub const ALLOWED: &[&str] = &[
     "aphaseshift",
     "apulsator",
     "aresample",
+    "arnndn",
     "asetrate",
     "asoftclip",
     "asubboost",
@@ -222,7 +227,6 @@ mod tests {
             "signature",
             "metadata",
             "ametadata",
-            "arnndn",
             "subtitles",
             "ass",
             "ocr",

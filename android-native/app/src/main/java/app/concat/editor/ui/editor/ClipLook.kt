@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import app.concat.editor.api.Clip
 import app.concat.editor.ui.components.ChoiceChip
+import app.concat.editor.ui.components.OptionRow
 import app.concat.editor.ui.components.PanelLabel
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
@@ -30,15 +31,10 @@ import org.json.JSONObject
  * tapped. JSON `null` takes a crop or the animation off.
  */
 
-/** A row of chips that scrolls sideways when it is wider than the panel. */
+/** A row of chips: the shared option row, so long lists hide behind 更多. */
 @Composable
 private fun <T> Chips(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-    ) {
-        for (option in options) ChoiceChip(label(option), option == selected, onClick = { onSelect(option) })
-    }
+    OptionRow(options = options, selected = selected, label = label, onSelect = onSelect)
 }
 
 private fun JSONObject?.number(name: String, default: Double): Double =
@@ -101,44 +97,96 @@ private fun shapeLabel(shape: String?) = when (shape) {
     else -> shape.replaceFirstChar { it.uppercase() }
 }
 
+private val MASK_MODES = listOf("add" to "添加", "subtract" to "减去", "intersect" to "交集")
+
 /**
- * One mask: a shape, how soft its edge is, and whether it
- * keeps the inside or the outside. A clip that already has several keeps
- * the rest; this edits the top one. Its place and size are kept as they
- * were, so a mask moved elsewhere (on the desktop) stays where it is.
+ * A mask layer: a shape, where and how big it sits, how soft and how far
+ * its edge reaches, how much it counts, and how it joins the layers above.
+ * A second layer can be stacked on top.
  */
 @Composable
-fun MaskPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
-    val first = clip.masks.firstOrNull()
-    var shape by remember(clip.id) { mutableStateOf(first?.optJSONObject("source")?.optString("shape")?.ifEmpty { null }) }
-    var feather by remember(clip.id) { mutableFloatStateOf(first.number("feather", 0.0).toFloat()) }
-    var invert by remember(clip.id) { mutableStateOf(first?.optBoolean("invert") ?: false) }
+fun MaskPanel(
+    clip: Clip,
+    layer: Int,
+    onLayer: (Int) -> Unit,
+    onApply: (JSONObject) -> Unit,
+    onClose: () -> Unit,
+) {
+    val masks = clip.masks
+    val index = layer.coerceIn(0, (masks.size - 1).coerceAtLeast(0))
+    val mask = masks.getOrNull(index) ?: masks.firstOrNull()
+    var shape by remember(clip.id, index, mask?.toString()) { mutableStateOf(mask?.optJSONObject("source")?.optString("shape")?.ifEmpty { null }) }
+    var x by remember(clip.id, index, mask?.toString()) { mutableFloatStateOf(mask.number("x", 0.0).toFloat()) }
+    var y by remember(clip.id, index, mask?.toString()) { mutableFloatStateOf(mask.number("y", 0.0).toFloat()) }
+    var scale by remember(clip.id, index, mask?.toString()) { mutableFloatStateOf(mask.number("scale", 1.0).toFloat()) }
+    var rotation by remember(clip.id, index, mask?.toString()) { mutableFloatStateOf(mask.number("rotation", 0.0).toFloat()) }
+    var feather by remember(clip.id, index, mask?.toString()) { mutableFloatStateOf(mask.number("feather", 0.0).toFloat()) }
+    var expand by remember(clip.id, index, mask?.toString()) { mutableFloatStateOf(mask.number("expand", 0.0).toFloat()) }
+    var opacity by remember(clip.id, index, mask?.toString()) { mutableFloatStateOf(mask.number("opacity", 1.0).toFloat()) }
+    var invert by remember(clip.id, index, mask?.toString()) { mutableStateOf(mask?.optBoolean("invert") ?: false) }
+    var mode by remember(clip.id, index, mask?.toString()) { mutableStateOf(mask?.optString("mode")?.ifEmpty { null } ?: "add") }
     fun send() {
-        val rest = clip.masks.drop(1)
-        val masks = org.json.JSONArray()
+        // A layer just added is not in the document yet: nothing to write on it.
+        if (masks.isNotEmpty() && layer > masks.lastIndex) return
         val chosen = shape
-        if (chosen != null) {
+        val edited = if (chosen == null) null else {
             // A new shape is a new mask (its own size); the same shape keeps its numbers.
-            val sameShape = first?.optJSONObject("source")?.optString("shape") == chosen
-            val mask = if (first != null && sameShape) JSONObject(first.toString())
-            else JSONObject().apply { first?.optString("id")?.takeIf { it.isNotEmpty() }?.let { put("id", it) } }
+            val sameShape = mask?.optJSONObject("source")?.optString("shape") == chosen
+            val next = if (mask != null && sameShape) JSONObject(mask.toString())
+            else JSONObject().apply {
+                mask?.optString("id")?.takeIf { it.isNotEmpty() }?.let { put("id", it) }
+                mask?.optString("name")?.takeIf { it.isNotEmpty() }?.let { put("name", it) }
+                mask?.optJSONObject("keys")?.let { put("keys", JSONObject(it.toString())) }
+            }
                 .put("source", JSONObject().put("kind", "shape").put("shape", chosen))
-            mask.put("feather", feather.toDouble()).put("invert", invert)
-            masks.put(mask)
+            next.put("x", x.toDouble()).put("y", y.toDouble()).put("scale", scale.toDouble())
+                .put("rotation", rotation.toDouble()).put("feather", feather.toDouble())
+                .put("expand", expand.toDouble()).put("opacity", opacity.toDouble())
+                .put("invert", invert).put("mode", mode)
         }
-        rest.forEach { masks.put(it) }
-        onApply(JSONObject().put("masks", masks))
+        val out = org.json.JSONArray()
+        masks.forEachIndexed { i, m ->
+            if (i != index) out.put(m) else if (edited != null) out.put(edited)
+        }
+        if (edited != null && index >= masks.size) out.put(edited)
+        onApply(JSONObject().put("masks", out))
     }
+    fun percent(value: Float) = "${(value * 100).toInt()}%"
     ToolPanel("蒙版", onClose = onClose, onConfirm = onClose) {
+        if (masks.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                for (i in masks.indices) ChoiceChip("第 ${i + 1} 层", i == index, onClick = { onLayer(i) })
+                ChoiceChip("再加一层", false, onClick = {
+                    val out = org.json.JSONArray()
+                    masks.forEach { out.put(it) }
+                    out.put(JSONObject().put("source", JSONObject().put("kind", "shape").put("shape", "circle")))
+                    onLayer(masks.size)
+                    onApply(JSONObject().put("masks", out))
+                })
+            }
+        }
         Chips(MASK_SHAPES, shape, ::shapeLabel) {
             shape = it
             send()
         }
         if (shape != null) {
-            ValueSlider("羽化", feather, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { feather = it }, onDone = ::send)
+            ValueSlider("横向", x, -1f..1f, ::percent, onChange = { x = it }, onDone = ::send)
+            ValueSlider("纵向", y, -1f..1f, ::percent, onChange = { y = it }, onDone = ::send)
+            ValueSlider("大小", scale, 0.2f..3f, ::percent, onChange = { scale = it }, onDone = ::send)
+            ValueSlider("旋转", rotation, -180f..180f, { "${it.toInt()}°" }, onChange = { rotation = it }, onDone = ::send)
+            ValueSlider("羽化", feather, 0f..1f, ::percent, onChange = { feather = it }, onDone = ::send)
+            ValueSlider("外扩", expand, -0.5f..0.5f, ::percent, onChange = { expand = it }, onDone = ::send)
+            ValueSlider("强度", opacity, 0f..1f, ::percent, onChange = { opacity = it }, onDone = ::send)
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 ChoiceChip("保留内部", !invert, onClick = { invert = false; send() })
                 ChoiceChip("保留外部", invert, onClick = { invert = true; send() })
+            }
+            if (masks.size > 1) {
+                PanelLabel("与上一层的关系")
+                Chips(MASK_MODES, mode to MASK_MODES.firstOrNull { it.first == mode }?.second.orEmpty(), { it.second }) { (value, _) ->
+                    mode = value
+                    send()
+                }
             }
         }
     }

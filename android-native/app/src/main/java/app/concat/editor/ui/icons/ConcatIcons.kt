@@ -51,7 +51,7 @@ private fun glyph(name: String, vararg layers: Layer): ImageVector {
     return builder.build()
 }
 
-/** The desktop's 113 glyphs, by the names icons.slint gives them. */
+/** The desktop's 118 glyphs, by the names icons.slint gives them. */
 object ConcatIcons {
     val Info: ImageVector by lazy { glyph("info", Layer(Paint.Stroked, "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0 M12 16v-4 M12 8h.01")) }
     val Help: ImageVector by lazy { glyph("help", Layer(Paint.Stroked, "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0 M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3 M12 17h.01")) }
@@ -88,6 +88,7 @@ object ConcatIcons {
     val MaskRectangle: ImageVector by lazy { glyph("mask-rectangle", Layer(Paint.Stroked, "M5 5h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z")) }
     val MaskHeart: ImageVector by lazy { glyph("mask-heart", Layer(Paint.Stroked, "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z")) }
     val MaskStar: ImageVector by lazy { glyph("mask-star", Layer(Paint.Stroked, "M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26Z")) }
+    val Cutout: ImageVector by lazy { glyph("cutout", Layer(Paint.Stroked, "M12 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2")) }
     val Shapes: ImageVector by lazy { glyph("shapes", Layer(Paint.Stroked, "M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z M3 14h7v7H3z M14 17.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0")) }
     val ChevronUp: ImageVector by lazy { glyph("chevron-up", Layer(Paint.Stroked, "M18 15l-6-6-6 6")) }
     val Search: ImageVector by lazy { glyph("search", Layer(Paint.Stroked, "M21 21l-4.34-4.34 M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0")) }
@@ -126,6 +127,8 @@ object ConcatIcons {
     val Curves: ImageVector by lazy { glyph("curves", Layer(Paint.Stroked, "M17 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M3 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M5 17A12 12 0 0 1 17 5")) }
     val Rows: ImageVector by lazy { glyph("rows", Layer(Paint.Stroked, "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2Z M21 9H3 M21 15H3")) }
     val Fit: ImageVector by lazy { glyph("fit", Layer(Paint.Stroked, "M8 3H5a2 2 0 0 0-2 2v3 M21 8V5a2 2 0 0 0-2-2h-3 M3 16v3a2 2 0 0 0 2 2h3 M16 21h3a2 2 0 0 0 2-2v-3")) }
+    val FullScreen: ImageVector by lazy { glyph("full-screen", Layer(Paint.Stroked, "M15 15l6 6 M15 9l6-6 M21 16v5h-5 M21 8V3h-5 M3 16v5h5 M3 21l6-6 M3 8V3h5 M9 9L3 3")) }
+    val FullScreenExit: ImageVector by lazy { glyph("full-screen-exit", Layer(Paint.Stroked, "M15 15l6 6 M15 15v4.8 M15 15h4.8 M9 19.8V15 M9 15H4.2 M9 15l-6 6 M15 4.2V9 M15 9h4.8 M15 9l6-6 M9 4.2V9 M9 9H4.2 M9 9L3 3")) }
     val Hand: ImageVector by lazy { glyph("hand", Layer(Paint.Stroked, "M18 11V6a2 2 0 0 0-4 0v5 M14 10V4a2 2 0 0 0-4 0v2 M10 10.5V6a2 2 0 0 0-4 0v8 M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15")) }
     val Pointer: ImageVector by lazy { glyph("pointer", Layer(Paint.Stroked, "M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z")) }
     val Razor: ImageVector by lazy { glyph("razor", Layer(Paint.Stroked, "M5.42 9.42 8 12 M2 8a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M14 6l-8.58 8.58 M2 16a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M10.8 14.8 14 18 M16 12h-2 M22 12h-2")) }
@@ -135,6 +138,7 @@ object ConcatIcons {
     val DeleteLeft: ImageVector by lazy { glyph("delete-left", Layer(Paint.Stroked, "M12 2v20 M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3 M4 9l5 6 M9 9l-5 6")) }
     val DeleteRight: ImageVector by lazy { glyph("delete-right", Layer(Paint.Stroked, "M12 2v20 M8 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3 M15 9l5 6 M20 9l-5 6")) }
     val Merge: ImageVector by lazy { glyph("merge", Layer(Paint.Stroked, "M8 6l4-4 4 4 M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22 M20 22l-5-5")) }
+    val SnapPlayhead: ImageVector by lazy { glyph("snap-playhead", Layer(Paint.Stroked, "M9 3h6v3.5l-3 3l-3-3z M12 9.5V21 M3 15h5 M21 15h-5 M6 13l2 2l-2 2 M18 13l-2 2l2 2")) }
     val Magnet: ImageVector by lazy { glyph("magnet", Layer(Paint.Stroked, "M12 15l4 4 M2.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.029-6.029a1 1 0 1 1 3 3l-6.029 6.029a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.365-6.367A1 1 0 0 0 8.716 4.282z M5 8l4 4")) }
     val Fold: ImageVector by lazy { glyph("fold", Layer(Paint.Stroked, "M2 12h6 M22 12h-6 M12 2v2 M12 8v2 M12 14v2 M12 20v2 M19 9l-3 3 3 3 M5 15l3-3-3-3")) }
     val Link: ImageVector by lazy { glyph("link", Layer(Paint.Stroked, "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71")) }
@@ -145,6 +149,7 @@ object ConcatIcons {
     val Tag: ImageVector by lazy { glyph("tag", Layer(Paint.Stroked, "M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z M7.5 7.5h.01")) }
     val Waveform: ImageVector by lazy { glyph("waveform", Layer(Paint.Stroked, "M2 10v3 M6 6v11 M10 3v18 M14 8v7 M18 5v13 M22 10v3")) }
     val TextMark: ImageVector by lazy { glyph("text-mark", Layer(Paint.Stroked, "M12 4v16 M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2 M9 20h6")) }
+    val Captions: ImageVector by lazy { glyph("captions", Layer(Paint.Stroked, "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z M7 15h4 M15 15h2 M7 11h2 M13 11h4")) }
     val StepBack: ImageVector by lazy { glyph("step-back", Layer(Paint.Stroked, "M13.971 4.285A2 2 0 0 1 17 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z M21 20V4")) }
     val Brush: ImageVector by lazy { glyph("brush", Layer(Paint.Stroked, "m11 10 3 3 M6.5 21A3.5 3.5 0 1 0 3 17.5a2.62 2.62 0 0 1-.708 1.792A1 1 0 0 0 3 21z M9.969 17.031 21.378 5.624a1 1 0 0 0-3.002-3.002L6.967 14.031")) }
     val Eraser: ImageVector by lazy { glyph("eraser", Layer(Paint.Stroked, "M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21 M5.082 11.09l8.828 8.828")) }
@@ -206,6 +211,7 @@ object ConcatIcons {
             "mask-rectangle" to MaskRectangle,
             "mask-heart" to MaskHeart,
             "mask-star" to MaskStar,
+            "cutout" to Cutout,
             "shapes" to Shapes,
             "chevron-up" to ChevronUp,
             "search" to Search,
@@ -243,6 +249,8 @@ object ConcatIcons {
             "curves" to Curves,
             "rows" to Rows,
             "fit" to Fit,
+            "full-screen" to FullScreen,
+            "full-screen-exit" to FullScreenExit,
             "hand" to Hand,
             "pointer" to Pointer,
             "razor" to Razor,
@@ -252,6 +260,7 @@ object ConcatIcons {
             "delete-left" to DeleteLeft,
             "delete-right" to DeleteRight,
             "merge" to Merge,
+            "snap-playhead" to SnapPlayhead,
             "magnet" to Magnet,
             "fold" to Fold,
             "link" to Link,
@@ -262,6 +271,7 @@ object ConcatIcons {
             "tag" to Tag,
             "waveform" to Waveform,
             "text-mark" to TextMark,
+            "captions" to Captions,
             "step-back" to StepBack,
             "brush" to Brush,
             "eraser" to Eraser,

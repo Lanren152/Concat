@@ -135,7 +135,8 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
     val offered = state.packages.filter { it.kind in kinds }
     val shown = offered.filter { pkg ->
         (category == null || pkg.category == category) &&
-            (query.isBlank() || listOf(pkg.name, pkg.category, pkg.description).any { it.contains(query.trim(), ignoreCase = true) })
+            (query.isBlank() || listOf(pkg.name, pkg.category, pkg.description, zhPackageName(pkg.id, pkg.name), zhCategory(pkg.category))
+                .any { it.contains(query.trim(), ignoreCase = true) })
     }
     val categories = offered.map { it.category }.distinct().sorted()
 
@@ -155,7 +156,7 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
                     leadingIcon = { Icon(ConcatIcons.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     placeholder = { Text("搜索${shelf.title}") },
                 )
-                ChoiceChips(listOf<String?>(null) + categories, category, { it ?: "全部" }) { category = it }
+                ChoiceChips(listOf<String?>(null) + categories, category, { it?.let(::zhCategory) ?: "全部" }) { category = it }
                 when {
                     !state.loaded -> SectionLabel("加载中…")
                     state.error != null -> SectionLabel(state.error ?: "")
@@ -170,11 +171,11 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
                 ) {
                     for ((group, packages) in shown.groupBy { it.category }.toSortedMap()) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "header-$group") {
-                            Text(group, color = Palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                            Text(zhCategory(group), color = Palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
                         }
                         items(packages, key = { it.id }) { pkg ->
                             PackageTile(pkg, enabled = clip != null || shelf == Shelf.Transitions) {
-                                editor.applyPackage(pkg.kind, pkg.id, pkg.name)
+                                editor.applyPackage(pkg.kind, pkg.id, zhPackageName(pkg.id, pkg.name))
                                 if (pkg.params.any { it.sliderable }) tab = 1
                             }
                         }
@@ -190,10 +191,11 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
 
 @Composable
 private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit) {
+    val name = zhPackageName(pkg.id, pkg.name)
     val hue = (pkg.id.hashCode() and 0xff) * 360f / 256f
     Column(
         Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = pkg.name }.padding(4.dp),
+            .semantics { contentDescription = name }.padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -201,10 +203,10 @@ private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit)
                 .background(Color.hsv(hue, 0.45f, if (enabled) 0.55f else 0.3f)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(pkg.name.take(2), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clearAndSetSemantics {})
+            Text(name.take(2), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clearAndSetSemantics {})
         }
         Spacer(Modifier.height(4.dp))
-        Text(pkg.name, color = Palette.text, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
+        Text(name, color = Palette.text, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -247,22 +249,24 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
     }
     var enabled by remember(clip.id, field, index, link.id) { mutableStateOf(link.enabled) }
     fun send() {
-        val out = JSONObject(link.raw.toString())
         val params = JSONObject()
         values.forEach { (key, value) -> params.put(key, value) }
+        if (clip.kind == ClipKind.Transition) {
+            // A transition's package is the clip itself; its knobs go to the clip, not a chain.
+            editor.setTransitionParams(clip.id, params)
+            return
+        }
+        val out = JSONObject(link.raw.toString())
         out.put("params", params).put("enabled", enabled)
         editor.setLink(clip.id, field, index, out)
     }
-    // A transition's package and knobs are the clip itself: it is changed by
-    // picking another, not adjusted here.
-    val adjustable = clip.kind != ClipKind.Transition
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.raised).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(pkg?.name ?: link.id, color = Palette.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (adjustable) {
+            Text(zhPackageName(link.id, pkg?.name ?: link.id), color = Palette.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (clip.kind != ClipKind.Transition) {
                 Switch(checked = enabled, onCheckedChange = {
                     enabled = it
                     send()
@@ -270,7 +274,7 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
             }
             if (removable) TextButton(onClick = { editor.removeLink(clip.id, field, index) }) { Text("移除") }
         }
-        val params = pkg?.params?.filter { it.sliderable && adjustable }.orEmpty()
+        val params = pkg?.params?.filter { it.sliderable }.orEmpty()
         if (params.isEmpty()) SectionLabel(pkg?.description?.ifBlank { null } ?: "没有可调整的。")
         for (param in params) {
             ParamControl(param, values[param.key] ?: param.default) {
@@ -284,16 +288,17 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
 /** One knob: a slider for a number, a switch for a flag, chips for a choice. */
 @Composable
 private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> Unit) {
+    val label = zhLabel(param.label)
     when (param.type) {
         "bool" -> Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(param.label, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            Text(label, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
             Switch(checked = value != 0.0, onCheckedChange = { onChange(if (it) 1.0 else 0.0) })
         }
         "enum" -> Column {
-            SectionLabel(param.label)
+            SectionLabel(label)
             val options = param.values.indices.toList()
             val current = param.values.indexOfFirst { it == value }.coerceAtLeast(0)
-            ChoiceChips(options, current, { param.labels.getOrNull(it) ?: param.values[it].toString() }) { onChange(param.values[it]) }
+            ChoiceChips(options, current, { param.labels.getOrNull(it)?.let(::zhOption) ?: param.values[it].toString() }) { onChange(param.values[it]) }
         }
         else -> Column {
             val low = param.min.toFloat()
@@ -301,7 +306,7 @@ private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> 
             val step = if (param.type == "int") param.step.coerceAtLeast(1.0) else param.step
             val steps = if (step > 0) (((high - low) / step).roundToInt() - 1).coerceIn(0, 200) else 0
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(param.label, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text(label, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 val shown = if (param.type == "int" || step >= 1) "%.0f".format(value) else "%.2f".format(value)
                 Text("$shown${param.unit}", color = Palette.accent, fontSize = 12.sp)
             }
@@ -314,7 +319,7 @@ private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> 
                 },
                 valueRange = low..high,
                 steps = steps,
-                modifier = Modifier.semantics { contentDescription = param.label },
+                modifier = Modifier.semantics { contentDescription = label },
             )
         }
     }

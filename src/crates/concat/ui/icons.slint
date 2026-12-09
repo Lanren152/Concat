@@ -81,6 +81,8 @@ export enum Glyph {
     mask-rectangle,
     mask-heart,
     mask-star,
+    /// the subject of a cutout: a person's outline, taken off the frame
+    cutout,
     chevron-right,
     sparkle,
     /// the eyedropper: a colour taken off the picture
@@ -495,6 +497,11 @@ export component Icon inherits Rectangle {
     if root.glyph == Glyph.mask-star: Stroked {
         size: root.size; tint: root.tint; weight: root.weight;
         commands: "M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26Z";
+    }
+    // lucide/user: a head and shoulders, the subject a cutout takes.
+    if root.glyph == Glyph.cutout: Stroked {
+        size: root.size; tint: root.tint; weight: root.weight;
+        commands: "M12 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2";
     }
 
     // lucide/shapes

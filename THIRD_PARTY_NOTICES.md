@@ -283,7 +283,7 @@ which permit shipping them alongside an application that uses them.
 
 ## The cutout models
 
-Remove background runs four models, none of which ship inside the app
+Remove background runs five models, none of which ship inside the app
 except the first:
 
 - Google's MediaPipe Selfie Segmentation (Apache-2.0), in the ONNX
@@ -300,12 +300,17 @@ except the first:
   export the rembg project publishes
   (https://github.com/danielgatis/rembg, MIT), downloaded on first use.
   The object model.
+- RMBG-2.0 by BRIA AI (https://huggingface.co/briaai/RMBG-2.0,
+  CC-BY-NC-4.0), in the ONNX export published by yamura4
+  (https://huggingface.co/yamura4/RMBG-2.0-ONNX, CC-BY-NC-4.0),
+  downloaded on first use. The high-precision stills model; its licence
+  permits non-commercial use only.
 - SlimSAM (https://github.com/czg1225/SlimSAM, Apache-2.0), in the ONNX
   export published at https://huggingface.co/Xenova/slimsam-77-uniform
   (Apache-2.0), downloaded on first use. The brushes' model.
 
 Downloaded models live in the app's data directory under `cutout-models`
-and are never bundled; the three that are downloaded come from Concat's own
+and are never bundled; the four that are downloaded come from Concat's own
 mirror of the sources named above, described below. They are all run by
 ONNX Runtime
 (https://github.com/microsoft/onnxruntime, MIT) through the `ort` crate

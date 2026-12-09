@@ -458,6 +458,13 @@ pub enum Command {
         /// The lane.
         lane: Option<LaneId>,
     },
+    /// `setTransitionParams`: a transition item's knobs, its package kept.
+    SetTransitionParams {
+        /// The transition item.
+        item: ItemId,
+        /// The knobs set, by key; one left out is at the package's default.
+        params: BTreeMap<String, f64>,
+    },
     /// `placeCaptions`: captions as titles on a caption lane. With no
     /// lane a caption lane is made on top in `look`; a lane named keeps
     /// its look, or takes `look` when it has none. Cues go in time
@@ -946,6 +953,7 @@ impl Command {
             Command::AddShapeClip { .. } => "Add shape",
             Command::AddLayerClip { .. } => "Add layer",
             Command::AddTransitionClip { .. } => "Add transition",
+            Command::SetTransitionParams { .. } => "Adjust transition",
             Command::PlaceCaptions { .. } => "Add captions",
             Command::SetCaptionLook { .. } => "Restyle captions",
             Command::SetClipKey { .. }
@@ -1264,6 +1272,7 @@ impl Ed<'_> {
                 self.created_item(id);
                 Ok(())
             }
+            C::SetTransitionParams { item, params } => self.set_transition_params(*item, params),
             C::PlaceCaptions { cues, look, lane } => self.place_captions(cues, look, *lane),
             C::SetCaptionLook { lane, look } => self.set_caption_look(*lane, look.as_ref()),
             C::SetClipKey {

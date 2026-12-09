@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::id::TypedId;
 use crate::model::{
-    Content, Effect, Enhanced, Entry, Item, ItemId, LaneId, Link, LinkKind, Media, MediaCut,
+    Animated, Content, Effect, Enhanced, Entry, Item, ItemId, LaneId, Link, LinkKind, Media, MediaCut,
     MediaId, MediaKind, Picture, ShapeStyle, Sound, Take, Title,
 };
 use crate::time::{Tick, TickDur, TickLen};
@@ -221,6 +221,30 @@ impl Ed<'_> {
         let mut item = Item::new(lane, start, len, Content::Transition(effect));
         item.name = name.to_owned();
         self.insert_item(item)
+    }
+
+    /// `setTransitionParams`: a transition item's knobs, its package kept.
+    pub(crate) fn set_transition_params(
+        &mut self,
+        id: ItemId,
+        params: &BTreeMap<String, f64>,
+    ) -> Result<(), CommandError> {
+        let Some(item) = self.d.items.get(id).cloned() else {
+            return Ok(());
+        };
+        if !matches!(item.content, Content::Transition(_)) {
+            return Ok(());
+        }
+        let knobs: BTreeMap<String, Animated<f64, Option<f64>>> = params
+            .iter()
+            .map(|(key, value)| (key.clone(), Animated::fixed(Some(*value))))
+            .collect();
+        self.update(id, move |item| {
+            if let Content::Transition(effect) = &mut item.content {
+                effect.params = knobs;
+            }
+        })?;
+        Ok(())
     }
 
     /// `moveClips`: each clip to its place; one that would land on

@@ -29,7 +29,9 @@
 //!    - left out.
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -1372,7 +1374,7 @@ impl Transcriber {
 /// `path`'s sound from `start` for `window` seconds (to its end with
 /// none), from audio stream `stream` (`None`, the first), as 16 kHz mono
 /// floats: what every recogniser hears.
-pub(crate) fn read_16k(
+pub fn read_16k(
     path: &str,
     start: f64,
     window: Option<f64>,
@@ -1393,6 +1395,42 @@ pub(crate) fn read_16k(
     )
     .map_err(|error| error.to_string())?;
     decoder.collect_f32().map_err(|error| error.to_string())
+}
+
+/// Writes 16 kHz mono floats to `path` as a PCM16 WAV: the shape every
+/// phone-side recogniser reads.
+pub fn write_wav_16k(path: &Path, samples: &[f32]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("could not make {}: {error}", parent.display()))?;
+    }
+    let data_len = u32::try_from(samples.len().saturating_mul(2))
+        .map_err(|_| "the sound is too long for a WAV file".to_owned())?;
+    let mut out = BufWriter::new(
+        File::create(path).map_err(|error| format!("could not write {}: {error}", path.display()))?,
+    );
+    let put = |out: &mut BufWriter<File>, bytes: &[u8]| {
+        out.write_all(bytes)
+            .map_err(|error| format!("could not write {}: {error}", path.display()))
+    };
+    put(&mut out, b"RIFF")?;
+    put(&mut out, &(36 + data_len).to_le_bytes())?;
+    put(&mut out, b"WAVEfmt ")?;
+    put(&mut out, &16u32.to_le_bytes())?;
+    put(&mut out, &1u16.to_le_bytes())?;
+    put(&mut out, &1u16.to_le_bytes())?;
+    put(&mut out, &SAMPLE_RATE.to_le_bytes())?;
+    put(&mut out, &(SAMPLE_RATE * 2).to_le_bytes())?;
+    put(&mut out, &2u16.to_le_bytes())?;
+    put(&mut out, &16u16.to_le_bytes())?;
+    put(&mut out, b"data")?;
+    put(&mut out, &data_len.to_le_bytes())?;
+    for &sample in samples {
+        let value = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        put(&mut out, &value.to_le_bytes())?;
+    }
+    out.flush()
+        .map_err(|error| format!("could not write {}: {error}", path.display()))
 }
 
 /// Loads whisper model `id` into `loaded` unless it is there already, on

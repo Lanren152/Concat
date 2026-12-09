@@ -728,4 +728,61 @@ mod tests {
         assert_eq!(ended["event"], "export.done", "{ended}");
         assert!(std::fs::metadata(&output).is_ok_and(|file| file.len() > 0));
     }
+
+    /// A speed curve reads back as the graph it was drawn from, and taking
+    /// it off leaves a constant speed with no graph in the view.
+    #[test]
+    fn a_speed_curve_reads_back_and_clears() {
+        let (api, dir) = api();
+        let (_, path) = create(&api, &dir);
+        let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../concat-media/fixtures/picture-starts-late.mov")
+            .canonicalize()
+            .expect("the fixture");
+        let clip = clip.to_string_lossy();
+        let imported = result(
+            &api,
+            json!({ "method": "media.import", "path": path, "file": clip }),
+        );
+        let media = imported["project"]["media"]
+            .as_array()
+            .and_then(|bin| bin.iter().find(|media| media["path"] == clip.as_ref()))
+            .expect("the bin has the clip");
+        let placed = edit(
+            &api,
+            &path,
+            json!({ "op": "addClipsInSequence", "mediaIds": [media["id"]], "start": 0.0,
+                "trackId": null, "ripple": false }),
+        );
+        let cut = id(&clips(&placed, "video")[0]["id"]);
+        let curved = edit(
+            &api,
+            &path,
+            json!({ "op": "setClipSpeedCurve", "clipId": cut, "ripple": false,
+                "curve": [
+                    { "at": 0.0, "speed": 0.5 },
+                    { "at": 0.5, "speed": 1.0 },
+                    { "at": 1.0, "speed": 3.0 },
+                ] }),
+        );
+        let read = clips(&curved, "video")[0];
+        let graph = read["speedCurve"].as_array().expect("the graph reads back");
+        assert!(graph.len() >= 2, "{read}");
+        for point in graph {
+            let pair = point.as_array().expect("a pair");
+            assert_eq!(pair.len(), 2, "{point}");
+            assert!(
+                pair[0].as_f64().is_some_and(|at| (0.0..=1.0).contains(&at)),
+                "{point}"
+            );
+            assert!(pair[1].as_f64().is_some_and(|speed| speed > 0.0), "{point}");
+        }
+        let cleared = edit(
+            &api,
+            &path,
+            json!({ "op": "setClipSpeedCurve", "clipId": cut, "curve": null }),
+        );
+        let plain = clips(&cleared, "video")[0];
+        assert!(plain.get("speedCurve").is_none(), "{plain}");
+    }
 }

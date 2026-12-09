@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
@@ -45,8 +46,10 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import org.json.JSONObject
 
 /** A picture's placement as concat-doc keeps it: scale, offsets as fractions of the frame, clockwise degrees. */
 data class Placement(val scale: Double, val offsetX: Double, val offsetY: Double, val rotation: Double) {
@@ -131,6 +134,10 @@ private fun boxOf(view: ProjectView, clip: Clip, placement: Placement, frame: Si
     return Box(centre, fitted.width * scale, fitted.height * scale, turn)
 }
 
+/** Whether the clip is one line of a caption lane: words the lane's style places, not a picture to drag. */
+private fun ProjectView.captionLaneOf(clip: Clip): Boolean =
+    tracks.firstOrNull { it.id == clip.trackId }?.captions != null
+
 private enum class Grip { None, Body, Corner }
 
 /**
@@ -140,6 +147,10 @@ private enum class Grip { None, Body, Corner }
  * square turns) with guides and a tick; the safe area shows while it moves.
  * The change is drawn here as it happens and written once, as the gesture
  * ends, through [onCommit]. A double tap on a title edits its words.
+ *
+ * While [mask] is given it is what the finger edits instead: drag moves it,
+ * its corner handle scales and turns it; [onMaskCommit] takes the changed
+ * mask as the gesture ends.
  */
 @Composable
 fun PreviewOverlay(
@@ -151,6 +162,8 @@ fun PreviewOverlay(
     onSelect: (String?) -> Unit,
     onCommit: (clipId: String, placement: Placement) -> Unit,
     onEditText: (clipId: String) -> Unit,
+    mask: JSONObject? = null,
+    onMaskCommit: (JSONObject) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -164,6 +177,26 @@ fun PreviewOverlay(
     val select by rememberUpdatedState(onSelect)
     val commit by rememberUpdatedState(onCommit)
     val editText by rememberUpdatedState(onEditText)
+    val currentMask by rememberUpdatedState(mask)
+    val commitMask by rememberUpdatedState(onMaskCommit)
+    var liveMask by remember { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(mask?.toString()) { liveMask = null }
+
+    /** The mask's box on the frame: its share of the picture's size, turned with the picture. */
+    fun maskBox(picture: Box, m: JSONObject, frame: Size): Box {
+        val source = m.optJSONObject("source")
+        val scale = m.optDouble("scale", 1.0).takeIf { !it.isNaN() } ?: 1.0
+        val short = min(picture.width, picture.height)
+        val width = ((source?.optDouble("width", 0.66) ?: 0.66) * scale * short).toFloat()
+        val height = ((source?.optDouble("height", 0.66) ?: 0.66) * scale * short).toFloat()
+        val mx = (m.optDouble("x", 0.0).takeIf { !it.isNaN() } ?: 0.0).toFloat()
+        val my = (m.optDouble("y", 0.0).takeIf { !it.isNaN() } ?: 0.0).toFloat()
+        val r = picture.degrees * PI.toFloat() / 180f
+        val along = Offset(mx * picture.width, my * picture.height)
+        val centre = picture.centre + Offset(along.x * cos(r) - along.y * sin(r), along.x * sin(r) + along.y * cos(r))
+        val turn = (m.optDouble("rotation", 0.0).takeIf { !it.isNaN() } ?: 0.0).toFloat()
+        return Box(centre, width, height, picture.degrees + turn)
+    }
     val rotateGlyph = rememberVectorPainter(ConcatIcons.Rotate)
     val appear = remember { Animatable(0f) }
     LaunchedEffect(selected) {
@@ -205,7 +238,73 @@ fun PreviewOverlay(
                 // picture behind it, even while that picture is selected.
                 val hit = hitTest(down.position, frame)
                 val over = hit?.takeIf { it.id != chosen?.id && it.trackId != mainTrackId }
-                if (chosen != null) {
+                // Captions are lines of words, not pictures: a tap picks one
+                // and a double tap edits it, but it is never dragged about.
+                val hitCaption = hit?.takeIf { v.captionLaneOf(it) }
+                if (hitCaption != null) {
+                    down.consume()
+                    var tapped = true
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) tapped = false
+                        if (!change.pressed) break
+                    }
+                    if (tapped) {
+                        val time = down.uptimeMillis
+                        if (hitCaption.kind == ClipKind.Text && lastTap.first == hitCaption.id &&
+                            time - lastTap.second < viewConfiguration.doubleTapTimeoutMillis + 100
+                        ) {
+                            editText(hitCaption.id)
+                            lastTap = Pair("", 0L)
+                        } else {
+                            select(hitCaption.id)
+                            lastTap = Pair(hitCaption.id, time)
+                        }
+                    }
+                    return@awaitEachGesture
+                }
+                val chosenIsCaption = chosen?.let { v.captionLaneOf(it) } == true
+                // A mask being edited owns the finger: its body moves it, its
+                // corner scales and turns it. Everything else is the clip's.
+                val maskNow = currentMask
+                if (maskNow != null && chosen != null && !chosenIsCaption) {
+                    val picture = boxOf(v, chosen, live?.takeIf { it.first == chosen.id }?.second ?: Placement.of(chosen), frame, currentBounds)
+                    val mbox = maskBox(picture, maskNow, frame)
+                    val onCorner = (mbox.corner(1f, 1f) - down.position).getDistance() < handleReach
+                    if (onCorner || mbox.contains(down.position, 8f)) {
+                        down.consume()
+                        val edited = JSONObject(maskNow.toString())
+                        val from = down.position - mbox.centre
+                        var dragged = 0f
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if (onCorner) {
+                                val to = change.position - mbox.centre
+                                val k = if (from.getDistance() > 1f) to.getDistance() / from.getDistance() else 1f
+                                edited.put("scale", (maskNow.optDouble("scale", 1.0) * k).coerceIn(0.05, 10.0))
+                                val turn = (atan2(to.y, to.x) - atan2(from.y, from.x)) * 180.0 / PI
+                                edited.put("rotation", maskNow.optDouble("rotation", 0.0) + turn)
+                            } else {
+                                val d = change.position - down.position
+                                val r = -picture.degrees * PI.toFloat() / 180f
+                                val local = Offset(d.x * cos(r) - d.y * sin(r), d.x * sin(r) + d.y * cos(r))
+                                edited.put("x", maskNow.optDouble("x", 0.0) + local.x / picture.width.coerceAtLeast(1f))
+                                edited.put("y", maskNow.optDouble("y", 0.0) + local.y / picture.height.coerceAtLeast(1f))
+                            }
+                            dragged = max(dragged, (change.position - down.position).getDistance())
+                            // A fresh object each frame: the state compares by identity.
+                            liveMask = JSONObject(edited.toString())
+                            event.changes.forEach { it.consume() }
+                        }
+                        liveMask = null
+                        if (dragged > viewConfiguration.touchSlop) commitMask(edited)
+                        return@awaitEachGesture
+                    }
+                }
+                if (chosen != null && !chosenIsCaption) {
                     val box = boxOf(v, chosen, live?.takeIf { it.first == chosen.id }?.second ?: Placement.of(chosen), frame, currentBounds)
                     when {
                         box.corners.any { (it - down.position).getDistance() < handleReach } -> grip = Grip.Corner
@@ -327,6 +426,13 @@ fun PreviewOverlay(
         val placement = live?.takeIf { it.first == clip.id }?.second ?: Placement.of(clip)
         val box = boxOf(view, clip, placement, frame, bounds)
         val alpha = appear.value
+        if (view.captionLaneOf(clip)) {
+            // A caption's line under its words: enough to see it is picked,
+            // with no handles that promise a drag it does not have.
+            val c = box.corners
+            drawLine(ConcatColors.accent.copy(alpha = alpha), c[3], c[2], strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+            return@Canvas
+        }
         val outline = Path().apply {
             val c = box.corners
             moveTo(c[0].x, c[0].y)
@@ -351,6 +457,21 @@ fun PreviewOverlay(
             rotate(box.degrees, Offset(g / 2, g / 2)) {
                 with(rotateGlyph) { draw(Size(g, g), alpha = alpha, colorFilter = ColorFilter.tint(ConcatColors.onAccent)) }
             }
+        }
+        val shownMask = if (mask != null) liveMask ?: mask else null
+        if (shownMask != null) {
+            val mbox = maskBox(box, shownMask, frame)
+            val c = mbox.corners
+            val boxPath = Path().apply {
+                moveTo(c[0].x, c[0].y)
+                for (i in 1..3) lineTo(c[i].x, c[i].y)
+                close()
+            }
+            drawPath(boxPath, Color.Black.copy(alpha = 0.4f), style = Stroke(3.dp.toPx()))
+            drawPath(boxPath, ConcatColors.accent, style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))))
+            drawCircle(Color.Black.copy(alpha = 0.3f), 9.dp.toPx(), c[2])
+            drawCircle(ConcatColors.accent, 7.dp.toPx(), c[2])
+            drawCircle(Color.White.copy(alpha = 0.85f), 3.dp.toPx(), mbox.centre)
         }
     }
 }

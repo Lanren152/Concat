@@ -37,7 +37,7 @@ pub mod vocals;
 pub mod words;
 
 use concat_core::Halt;
-pub use transcribe::Transcriber;
+pub use transcribe::{read_16k, write_wav_16k, Transcriber};
 pub use tts::Speech;
 
 /// How far a transcription or a read has got, as it reports it: the stage

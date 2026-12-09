@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /** A file's sound outline: `media.peaks`. */
 class Peaks(val min: FloatArray, val max: FloatArray, val perSecond: Float)
@@ -130,21 +131,55 @@ class ConcatApi(val engine: EngineBridge) {
         view(method("edit.apply").put("path", path).put("command", command))
 
     /** Starts an export; the job's name. */
-    suspend fun exportRun(path: String, output: String, width: Int, height: Int, crf: Int, preset: String): String {
-        val started = request(
-            method("export.run")
-                .put("path", path)
-                .put("output", output)
-                .put("width", width)
-                .put("height", height)
-                .put("crf", crf)
-                .put("preset", preset)
-                .put("codec", "h264"),
-        ) as JSONObject
+    suspend fun exportRun(
+        path: String,
+        output: String,
+        width: Int,
+        height: Int,
+        crf: Int,
+        preset: String,
+        codec: String = "h264",
+        tenBit: Boolean = false,
+        colorRange: String = "limited",
+        fps: Int? = null,
+    ): String {
+        val call = method("export.run")
+            .put("path", path)
+            .put("output", output)
+            .put("width", width)
+            .put("height", height)
+            .put("crf", crf)
+            .put("preset", preset)
+            .put("codec", codec)
+            .put("tenBit", tenBit)
+            .put("colorRange", colorRange)
+        if (fps != null) {
+            call.put("rateNum", fps.toLong()).put("rateDen", 1)
+        }
+        val started = request(call) as JSONObject
         return started.getString("job")
     }
 
     suspend fun exportCancel(job: String) = request(method("export.cancel").put("job", job))
+
+    /** `cutout.analyse`: finds every mask the active timeline's cutouts still need; the job's name. */
+    suspend fun cutoutAnalyse(path: String, force: Boolean = false, media: String? = null): String {
+        val call = method("cutout.analyse").put("path", path).put("force", force)
+        if (media != null) call.put("media", media)
+        val started = request(call) as JSONObject
+        return started.getString("job")
+    }
+
+    /** `cutout.brush`: reads the regions under the timeline's smart brush strokes; the job's name. */
+    suspend fun cutoutBrush(path: String, media: String? = null): String {
+        val call = method("cutout.brush").put("path", path)
+        if (media != null) call.put("media", media)
+        val started = request(call) as JSONObject
+        return started.getString("job")
+    }
+
+    /** Stops the analysis job; its events end cancelled. */
+    suspend fun cutoutCancel(job: String) = exportCancel(job)
 
     suspend fun version(): VersionInfo {
         val json = request(method("version")) as JSONObject
@@ -184,6 +219,13 @@ class ConcatApi(val engine: EngineBridge) {
 
     suspend fun models(): ModelsInfo = ModelsInfo.from(request(method("models.list")) as JSONObject)
 
+    /** The families a title or caption can be set in, as the build's own faces name them. */
+    suspend fun fontFamilies(): List<String> {
+        val json = request(method("fonts.list")) as JSONObject
+        val families = json.optJSONArray("families") ?: JSONArray()
+        return (0 until families.length()).mapNotNull { families.optString(it).takeIf { name -> name.isNotBlank() } }
+    }
+
     /** Starts a download; the job's name. [kind] is "transcriber" or "speech". */
     suspend fun modelsDownload(kind: String, id: String): String =
         (request(method("models.download").put("kind", kind).put("id", id)) as JSONObject).getString("job")
@@ -199,6 +241,12 @@ class ConcatApi(val engine: EngineBridge) {
         return (request(request) as JSONObject).getString("job")
     }
 
+    /** Writes [clipId]'s sound to [output] as 16 kHz mono WAV; how long it is, in seconds. */
+    suspend fun captionsAudio(path: String, clipId: String, output: String): Double {
+        val reply = request(method("captions.audio").put("path", path).put("clipId", clipId).put("output", output)) as JSONObject
+        return reply.optDouble("seconds", 0.0)
+    }
+
     /** Puts [segments] over [clipId] as titles, one undo step. */
     suspend fun captionsPlace(path: String, clipId: String, segments: List<CaptionSegment>, placement: String, size: String) = view(
         method("captions.place").put("path", path).put("clipId", clipId)
@@ -207,6 +255,16 @@ class ConcatApi(val engine: EngineBridge) {
     )
 
     suspend fun captionsCancel(job: String) = request(method("captions.cancel").put("job", job))
+
+    /** Places a SubRip file's cues on the timeline as captions; the file's times are the timeline's. */
+    suspend fun captionsImportSrt(path: String, file: String, placement: String, size: String) = view(
+        method("captions.importSrt").put("path", path).put("file", file)
+            .put("placement", placement).put("size", size),
+    )
+
+    /** Writes the timeline's captions to a SubRip file. */
+    suspend fun captionsExportSrt(path: String, file: String) =
+        request(method("captions.exportSrt").put("path", path).put("file", file))
 
     // -- reading aloud --
 
@@ -285,6 +343,11 @@ object Commands {
         op("addShapeClip").put("trackId", JSONObject.NULL).put("above", true).put("start", start)
             .put("style", style).put("name", name).apply { if (duration != null) put("duration", duration) }
 
+    /** A treatment of the sound under it for its span: a sound layer when [sound]. */
+    fun addLayerClip(effectId: String, name: String, start: Double, duration: Double, sound: Boolean = false) =
+        op("addLayerClip").put("effectId", effectId).put("name", name).put("start", start)
+            .put("duration", duration).put("sound", sound)
+
     fun splitClips(clipIds: List<String>, time: Double) = op("splitClips").put("clipIds", ids(clipIds)).put("time", time)
 
     fun duplicateClips(clipIds: List<String>) = op("duplicateClips").put("clipIds", ids(clipIds))
@@ -295,10 +358,36 @@ object Commands {
     fun setClipSpeed(clipId: String, speed: Double) =
         op("setClipSpeed").put("clipId", clipId).put("speed", speed).put("ripple", true)
 
+    /** A speed graph over the clip: `[at, speed]` pairs, `at` 0..1, speed a sixteenth to sixteen; null back to one constant speed. */
+    fun setClipSpeedCurve(clipId: String, curve: List<Pair<Double, Double>>?, ripple: Boolean = false) =
+        op("setClipSpeedCurve").put("clipId", clipId).put("ripple", ripple)
+            .apply {
+                put(
+                    "curve",
+                    if (curve == null) JSONObject.NULL
+                    else JSONArray().apply {
+                        curve.forEach { (at, speed) -> put(JSONObject().put("at", at).put("speed", speed)) }
+                    },
+                )
+            }
+
     fun trimClip(clipId: String, edge: String, delta: Double, ripple: Boolean) =
         op("trimClip").put("clipId", clipId).put("edge", edge).put("delta", delta).put("ripple", ripple)
 
     fun updateClip(clipId: String, patch: JSONObject) = op("updateClip").put("clipId", clipId).put("patch", patch)
+
+    /** Puts [file] in place of [clipId]'s sound; the clip stays, its picture and edits with it. */
+    fun replaceClipMedia(clipId: String, file: String, seconds: Double) =
+        op("replaceClipMedia").put("clipId", clipId).put(
+            "item",
+            JSONObject()
+                .put("path", file)
+                .put("name", File(file).name)
+                .put("duration", seconds)
+                .put("kind", "audio")
+                .put("hasAudio", true)
+                .put("origin", "speech"),
+        ).put("enhanced", false).put("offset", 0.0).put("sourceStart", JSONObject.NULL)
 
     /**
      * The picture's placement: concat-doc's `SetClipTransform` (the
@@ -310,12 +399,37 @@ object Commands {
         op("setClipTransform").put("clipId", clipId).put("scale", scale).put("offsetX", offsetX)
             .put("offsetY", offsetY).put("rotation", rotation)
 
+    /** The cutout: `{"mode":"auto","subject":"auto","feather":0.01,"strokes":[]}`, or null to remove it. */
+    fun setClipCutout(clipId: String, cutout: JSONObject?) =
+        op("setClipCutout").put("clipId", clipId).put("cutout", cutout ?: JSONObject.NULL)
+
+    /** One brush stroke over a cutout: [points] and [size] as shares of the source picture. */
+    fun addCutoutStroke(
+        clipId: String,
+        tool: String,
+        size: Double,
+        points: List<Pair<Double, Double>>,
+        at: Double? = null,
+    ) = op("addCutoutStroke").put("clipId", clipId).put(
+        "stroke",
+        JSONObject()
+            .put("tool", tool)
+            .put("size", size)
+            .put("points", JSONArray().apply { points.forEach { (x, y) -> put(JSONArray().put(x).put(y)) } })
+            .apply { if (at != null) put("at", at) },
+    )
+
     /** One key on one property ("scale", "offsetX", "offsetY", "rotation", "opacity", "volume"), [at] 0..1 into the clip. */
-    fun setClipKey(clipId: String, property: String, at: Double, value: Double) =
+    fun setClipKey(clipId: String, property: String, at: Double, value: Double, ease: JSONArray? = null) =
         op("setClipKey").put("clipId", clipId).put("property", property).put("at", at).put("value", value)
+            .apply { if (ease != null) put("ease", ease) }
 
     fun clearClipKey(clipId: String, property: String, at: Double) =
         op("clearClipKey").put("clipId", clipId).put("property", property).put("at", at)
+
+    /** Every key of one property off: the number goes back to its constant value. */
+    fun clearClipKeys(clipId: String, property: String) =
+        op("clearClipKeys").put("clipId", clipId).put("property", property)
 
     /** What fills the frame behind the lowest picture: `{"kind":"none"}`, `{"kind":"blur","amount":..}`, `{"kind":"color","color":"#rrggbb"}`. */
     fun setTimelineBackground(timelineId: String, background: JSONObject) =
@@ -355,6 +469,10 @@ object Commands {
         updateClip(clipId, JSONObject().put(field, JSONArray().apply { chain.forEach { put(it) } }))
 
     fun batch(commands: List<JSONObject>) = op("batch").put("commands", JSONArray().apply { commands.forEach { put(it) } })
+
+    /** A transition clip's knobs, its package kept. */
+    fun setTransitionParams(clipId: String, params: JSONObject) =
+        op("setTransitionParams").put("clipId", clipId).put("params", params)
 
     /** A title's style: the document's `TextStyle`; fields left out take its defaults. */
     fun textStyle(content: String, fontSize: Double, color: String, base: JSONObject? = null, fontWeight: Double? = null): JSONObject =

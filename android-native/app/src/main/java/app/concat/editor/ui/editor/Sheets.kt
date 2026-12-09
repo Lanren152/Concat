@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +58,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.concat.editor.api.Clip
 import app.concat.editor.export.EXPORT_PRESETS
+import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportState
 import app.concat.editor.ui.Palette
 
@@ -65,15 +69,29 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val state by model.exports.state.collectAsStateWithLifecycle()
     var preset by remember { mutableStateOf(EXPORT_PRESETS[1]) }
+    var codec by remember { mutableStateOf("h264") }
+    var fps by remember { mutableStateOf<Int?>(null) }
+    var tenBit by remember { mutableStateOf(false) }
+    var fullRange by remember { mutableStateOf(false) }
+    val options = ExportOptions(
+        codec = codec,
+        fps = fps,
+        // H.264 on phones means 8-bit; ten bits need HEVC or AV1.
+        tenBit = tenBit && codec != "h264",
+        colorRange = if (fullRange) "full" else "limited",
+    )
+    // The permission reply arrives later; read the sheet as it stands then.
+    val nowPreset = rememberUpdatedState(preset)
+    val nowOptions = rememberUpdatedState(options)
     // The progress notification needs the permission from API 33; the
     // export runs either way.
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        model.export(preset)
+        model.export(nowPreset.value, nowOptions.value)
     }
     fun start() {
         val needs = Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        if (needs) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else model.export(preset)
+        if (needs) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else model.export(preset, options)
     }
     val close = {
         model.exports.dismiss()
@@ -81,7 +99,10 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
     }
 
     ModalBottomSheet(onDismissRequest = { if (state !is ExportState.Running) close() else onDismiss() }) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             when (val now = state) {
                 ExportState.Idle -> {
                     Text("导出", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
@@ -90,7 +111,38 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                             FilterChip(selected = option == preset, onClick = { preset = option }, label = { Text(option.label) })
                         }
                     }
-                    Text("H.264，质量 ${preset.crf}，${preset.preset}", color = Palette.muted, fontSize = 12.sp)
+                    SectionLabel("编码")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((id, label) in listOf("h264" to "H.264", "hevc" to "HEVC", "av1" to "AV1")) {
+                            FilterChip(selected = codec == id, onClick = {
+                                codec = id
+                                if (id == "h264") tenBit = false
+                            }, label = { Text(label) })
+                        }
+                    }
+                    SectionLabel("帧率")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((value, label) in listOf<Pair<Int?, String>>(null to "保持", 30 to "30", 60 to "60")) {
+                            FilterChip(selected = fps == value, onClick = { fps = value }, label = { Text(label) })
+                        }
+                        FilterChip(
+                            selected = tenBit,
+                            enabled = codec != "h264",
+                            onClick = { tenBit = !tenBit },
+                            label = { Text(if (codec == "h264") "10 位（选 HEVC/AV1）" else "10 位") },
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !fullRange, onClick = { fullRange = false }, label = { Text("限制范围 16-235") })
+                        FilterChip(selected = fullRange, onClick = { fullRange = true }, label = { Text("全范围 0-255") })
+                    }
+                    Text(
+                        "${codec.uppercase()}，质量 ${preset.crf}，${preset.preset}" +
+                            (fps?.let { "，${it} 帧" } ?: "") +
+                            (if (tenBit) "，10 位" else ""),
+                        color = Palette.muted,
+                        fontSize = 12.sp,
+                    )
                     Button(onClick = ::start, modifier = Modifier.fillMaxWidth()) { Text("导出") }
                 }
                 is ExportState.Running -> {

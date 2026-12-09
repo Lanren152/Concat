@@ -69,7 +69,7 @@ pub use projects::ProjectInfo;
 pub use reverse::{ReverseRequest, Reversers};
 pub use session::{Change, ProjectSettings, Session};
 pub use stabilize::{StabilizeRequest, Stabilizers};
-pub use titles::{TitleClip, Titles};
+pub use titles::{TitleClip, Titles, font_families};
 
 /// The one scheduler every decode for the screen goes through: the
 /// monitor's frames and the frames ahead of the playhead first, then

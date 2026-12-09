@@ -78,6 +78,7 @@ pub struct Cutouts {
     selfie: OnceLock<Result<Arc<Segmenter>, String>>,
     person: Mutex<Option<Arc<Segmenter>>>,
     object: Mutex<Option<Arc<Segmenter>>>,
+    quality: Mutex<Option<Arc<Segmenter>>>,
 }
 
 impl Cutouts {
@@ -89,6 +90,7 @@ impl Cutouts {
             selfie: OnceLock::new(),
             person: Mutex::new(None),
             object: Mutex::new(None),
+            quality: Mutex::new(None),
         }
     }
 
@@ -123,6 +125,7 @@ impl Cutouts {
         let slot = match id {
             ModelId::Person => &self.person,
             ModelId::Object => &self.object,
+            ModelId::ObjectQuality => &self.quality,
             _ => return Err("not a segmenting model".into()),
         };
         if let Some(loaded) = slot.lock().map_err(|_| "model slot poisoned")?.as_ref() {
@@ -134,7 +137,9 @@ impl Cutouts {
         }
         let segmenter = Arc::new(match id {
             ModelId::Person => Segmenter::person(&file)?,
-            _ => Segmenter::object(&file)?,
+            ModelId::Object => Segmenter::object(&file)?,
+            ModelId::ObjectQuality => Segmenter::quality(&file)?,
+            _ => return Err("not a segmenting model".into()),
         });
         *slot.lock().map_err(|_| "model slot poisoned")? = Some(Arc::clone(&segmenter));
         Ok(segmenter)
@@ -159,12 +164,23 @@ impl Cutouts {
     /// its clips show. Paired with the media's id, for a caller that keys
     /// its bookkeeping by it: the file's path. The window asks after every
     /// change and the API asks before an export; both get the same list.
-    pub fn requests(project: &Model, project_dir: &Path) -> Vec<(String, AnalyseRequest)> {
+    /// `only`, a media path, narrows it to the clips that show that file,
+    /// so a re-analysis from one clip cannot clear another's masks.
+    pub fn requests(
+        project: &Model,
+        project_dir: &Path,
+        only: Option<&str>,
+    ) -> Vec<(String, AnalyseRequest)> {
         let mut wanted: Vec<(String, AnalyseRequest)> = Vec::new();
         let Some(sequence) = project.view.showing else {
             return wanted;
         };
         for clip in concat_export::flatten::clips(project, sequence, None) {
+            if let Some(path) = only {
+                if clip.path != path {
+                    continue;
+                }
+            }
             let Some(cutout) = clip.cutout.as_ref() else {
                 continue;
             };
@@ -224,9 +240,22 @@ impl Cutouts {
         ));
         let stale = match (&request.subject, store.model()) {
             (_, None) => false,
-            (Subject::Person, Some(model)) => model == ModelId::Object.name(),
+            (Subject::Person, Some(model)) => {
+                matches!(
+                    model,
+                    "isnet-1024" | "rmbg-2.0"
+                )
+            }
+            (Subject::Object, Some(model)) if request.still => {
+                model != still_object_model().name()
+            }
             (Subject::Object, Some(model)) => model != ModelId::Object.name(),
-            (Subject::Auto | Subject::Unknown(_), _) => false,
+            (Subject::Auto | Subject::Unknown(_), Some(model)) if request.still => {
+                model != still_object_model().name()
+            }
+            (Subject::Auto | Subject::Unknown(_), Some(model)) => {
+                model == ModelId::ObjectQuality.name()
+            }
         };
         if stale {
             return usize::MAX;
@@ -245,6 +274,26 @@ impl Cutouts {
         request: &AnalyseRequest,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<usize, Halt> {
+        self.analyse_with(request, false, progress)
+    }
+
+    /// The same run with the masks thrown away first: what a person asking
+    /// for the same subject again gets, since a mask already there would
+    /// otherwise be left as it is.
+    pub fn reanalyse(
+        &self,
+        request: &AnalyseRequest,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<usize, Halt> {
+        self.analyse_with(request, true, progress)
+    }
+
+    fn analyse_with(
+        &self,
+        request: &AnalyseRequest,
+        force: bool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<usize, Halt> {
         let job = self.gate.begin("cutout analysis")?;
         let cancel = job.cancel_handle();
         let mut store = MaskStore::open(&mask_dir(
@@ -252,16 +301,31 @@ impl Cutouts {
             &request.media_path,
             &request.subject,
         ));
+        if force {
+            store.clear();
+        }
         if Self::outstanding(request) == usize::MAX {
             store.clear();
         }
+        if request.still && !store.is_empty() {
+            return Ok(0);
+        }
+        progress(Progress::Analysing(0.0));
         let _wire = Tripwire::arm(&Self::dir(request));
 
         // The model the subject names, or for automatic the one the
-        // store already records; the first frame decides otherwise.
+        // store already records; the first frame decides otherwise. A
+        // still has one frame, so the high-precision model takes it when
+        // the machine has the memory for it.
         let mut segmenter = match &request.subject {
             Subject::Person => Some(self.person_or_selfie(&cancel, progress)?),
+            Subject::Object if request.still => {
+                Some(self.downloaded(still_object_model(), &cancel, progress)?)
+            }
             Subject::Object => Some(self.downloaded(ModelId::Object, &cancel, progress)?),
+            Subject::Auto | Subject::Unknown(_) if request.still => {
+                Some(self.downloaded(still_object_model(), &cancel, progress)?)
+            }
             Subject::Auto | Subject::Unknown(_) => match store.model() {
                 Some(model) if model == ModelId::Object.name() => {
                     Some(self.downloaded(ModelId::Object, &cancel, progress)?)
@@ -295,7 +359,7 @@ impl Cutouts {
                     person.begin();
                     let mask = person.mask(&frame_with(&person)?)?;
                     if mask.is_blank() {
-                        self.downloaded(ModelId::Object, &cancel, progress)?
+                        self.downloaded(ModelId::ObjectQuality, &cancel, progress)?
                     } else {
                         store.set_model(person.name())?;
                         store.put(0, &mask)?;
@@ -448,6 +512,29 @@ pub(crate) fn fetch(
     std::fs::rename(&partial, file)
         .map_err(|error| format!("could not finish {}: {error}", file.display()))?;
     Ok(())
+}
+
+/// The object model a still is cut with. The high-precision model wants
+/// around two gigabytes while it runs, which a phone with 6 GB of memory
+/// has no room for; there the fast model answers, and the mask store
+/// remembers which one did.
+fn still_object_model() -> ModelId {
+    #[cfg(target_os = "android")]
+    {
+        let total = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|text| {
+                text.lines().find_map(|line| {
+                    let rest = line.strip_prefix("MemTotal:")?;
+                    rest.trim().split_whitespace().next()?.parse::<u64>().ok()
+                })
+            })
+            .unwrap_or(0);
+        if total < 7_000_000 {
+            return ModelId::Object;
+        }
+    }
+    ModelId::ObjectQuality
 }
 
 /// The model a download brought, or the one `built_in` gives when the

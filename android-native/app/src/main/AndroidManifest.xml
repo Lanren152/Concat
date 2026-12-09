@@ -30,7 +30,7 @@
 
     <application
         android:name=".ConcatApplication"
-        android:label="Concat"
+        android:label="剪辑"
         android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity

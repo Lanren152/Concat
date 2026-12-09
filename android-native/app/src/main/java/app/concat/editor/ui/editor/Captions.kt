@@ -4,8 +4,17 @@
 package app.concat.editor.ui.editor
 
 import android.app.Application
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,24 +22,43 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
@@ -38,29 +66,53 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.concat.editor.api.CaptionSegment
 import app.concat.editor.api.Clip
+import app.concat.editor.api.ClipKind
 import app.concat.editor.api.JobTracker
+import app.concat.editor.api.Track
 import app.concat.editor.api.errorMessage
 import app.concat.editor.api.wasCancelled
 import app.concat.editor.concat
+import app.concat.editor.ConcatApplication
+import app.concat.editor.models.SherpaModels
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.components.ChoiceChip
+import app.concat.editor.ui.components.LocalPanelScope
+import app.concat.editor.ui.components.OptionRow
 import app.concat.editor.ui.components.ToolPanel
+import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.theme.ConcatColors
 import app.concat.editor.ui.timecode
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import kotlin.math.roundToInt
 
 /** The languages offered; null is "find it by ear". */
 val CAPTION_LANGUAGES: List<Pair<String?, String>> = listOf(
-    null to "自动", "en" to "英语", "es" to "西班牙语", "fr" to "法语", "de" to "德语",
+    null to "自动", "zh" to "中文", "yue" to "粤语", "en" to "英语", "ja" to "日语", "ko" to "韩语",
+    "es" to "西班牙语", "fr" to "法语", "de" to "德语",
     "pt" to "葡萄牙语", "it" to "意大利语", "nl" to "荷兰语", "ar" to "阿拉伯语", "hi" to "印地语",
-    "ur" to "乌尔都语", "tr" to "土耳其语", "ru" to "俄语", "ja" to "日语", "ko" to "韩语", "zh" to "中文",
+    "ur" to "乌尔都语", "tr" to "土耳其语", "ru" to "俄语",
 )
 
 enum class CaptionsStep { Setup, Hearing, Review }
+
+private fun stageName(stage: String): String = when (stage) {
+    "reading" -> "读取声音"
+    "loading" -> "加载模型"
+    "hearing" -> "识别中"
+    "starting" -> "正在启动"
+    else -> stage
+}
 
 data class CaptionsUi(
     val step: CaptionsStep = CaptionsStep.Setup,
@@ -86,6 +138,8 @@ class CaptionsViewModel(application: Application, private val path: String) : An
     private val _ui = MutableStateFlow(CaptionsUi())
     val ui: StateFlow<CaptionsUi> = _ui
     private val tracker = JobTracker("captions", ::handle)
+    /** The phone-side recognition, when the picked model is not the engine's. */
+    private var local: Job? = null
 
     init {
         viewModelScope.launch { api.rawEvents.collect { tracker.offer(it) } }
@@ -93,7 +147,9 @@ class CaptionsViewModel(application: Application, private val path: String) : An
 
     private fun handle(event: JSONObject) {
         when (event.optString("event")) {
-            "captions.progress" -> _ui.update { it.copy(stage = event.optString("stage"), fraction = event.optDouble("fraction", 0.0).toFloat()) }
+            "captions.progress" -> _ui.update {
+                it.copy(stage = stageName(event.optString("stage")), fraction = event.optDouble("fraction", 0.0).toFloat())
+            }
             "captions.done" -> {
                 tracker.stop()
                 val segments = CaptionSegment.list(event.optJSONArray("segments"))
@@ -112,7 +168,7 @@ class CaptionsViewModel(application: Application, private val path: String) : An
         }
     }
 
-    fun chooseClip(id: String) = _ui.update { if (it.step == CaptionsStep.Setup) it.copy(clipId = id) else it }
+    fun chooseClip(id: String) = _ui.update { if (it.step == CaptionsStep.Setup) it.copy(clipId = id, error = null) else it }
     fun chooseModel(id: String) = _ui.update { it.copy(model = id) }
     fun chooseLanguage(code: String?) = _ui.update { it.copy(language = code) }
     fun choosePlacement(value: String) = _ui.update { it.copy(placement = value) }
@@ -123,7 +179,11 @@ class CaptionsViewModel(application: Application, private val path: String) : An
         val now = _ui.value
         val clip = now.clipId ?: return
         val model = now.model ?: return
-        _ui.update { it.copy(step = CaptionsStep.Hearing, stage = "starting", fraction = 0f, error = null) }
+        _ui.update { it.copy(step = CaptionsStep.Hearing, stage = "准备音频", fraction = 0f, error = null) }
+        if (SherpaModels.find(model) != null) {
+            transcribeOnPhone(clip, model, now.language)
+            return
+        }
         tracker.expect()
         viewModelScope.launch {
             try {
@@ -137,7 +197,49 @@ class CaptionsViewModel(application: Application, private val path: String) : An
         }
     }
 
+    /** SenseVoice and Qwen3-ASR run here, on the WAV the engine writes for the clip. */
+    private fun transcribeOnPhone(clip: String, model: String, language: String?) {
+        val app = getApplication<ConcatApplication>()
+        local = viewModelScope.launch(Dispatchers.IO) {
+            val wav = File(app.cacheDir, "captions-$clip-${System.currentTimeMillis()}.wav")
+            try {
+                api.captionsAudio(path, clip, wav.absolutePath)
+                if (!isActive) return@launch
+                val heard = app.asr.transcribe(wav, model, language) { stage, fraction ->
+                    _ui.update { it.copy(stage = stage, fraction = fraction) }
+                    isActive
+                }
+                if (!isActive) return@launch
+                _ui.update {
+                    it.copy(
+                        step = if (heard.isEmpty()) CaptionsStep.Setup else CaptionsStep.Review,
+                        segments = heard,
+                        stage = "",
+                        fraction = 0f,
+                        error = if (heard.isEmpty()) "那个片段里没有说话。" else null,
+                    )
+                }
+            } catch (error: CancellationException) {
+                _ui.update { it.copy(step = CaptionsStep.Setup, stage = "", fraction = 0f) }
+                throw error
+            } catch (error: Exception) {
+                _ui.update {
+                    it.copy(step = CaptionsStep.Setup, stage = "", fraction = 0f, error = error.message ?: "识别失败。")
+                }
+            } finally {
+                wav.delete()
+                local = null
+            }
+        }
+    }
+
     fun cancel() {
+        local?.let { running ->
+            running.cancel()
+            local = null
+            _ui.update { it.copy(step = CaptionsStep.Setup, stage = "", fraction = 0f) }
+            return
+        }
         val job = tracker.job
         if (job == null) {
             tracker.stop()
@@ -181,6 +283,75 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
     val models by store.state.collectAsStateWithLifecycle()
     val view = editorUi.view
     val sound: List<Clip> = view?.clips?.filter { it.kind.hasSound } ?: emptyList()
+    // The captions already on the timeline: every title on a caption lane,
+    // in the order they play.
+    val captionLanes = view?.tracks?.filter { it.captions != null }?.map { it.id }?.toSet().orEmpty()
+    val lines: List<Clip> = view?.clips
+        ?.filter { it.kind == ClipKind.Text && it.trackId in captionLanes }
+        ?.sortedBy { it.start }
+        .orEmpty()
+    val at = editorUi.position
+    val current = lines.indexOfLast { it.start <= at + 1e-3 }
+    var showNew by remember { mutableStateOf(false) }
+    var showStyle by remember { mutableStateOf(false) }
+    var showTidy by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<String?>(null) }
+    var timingFor by remember { mutableStateOf<String?>(null) }
+    var draft by remember { mutableStateOf("") }
+    var replacing by remember { mutableStateOf(false) }
+    var runsFor by remember { mutableStateOf<String?>(null) }
+    var find by remember { mutableStateOf("") }
+    var replacement by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val importSrt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val file = File(context.cacheDir, "import-${System.currentTimeMillis()}.srt")
+                val copied = runCatching {
+                    context.contentResolver.openInputStream(uri)!!.use { input ->
+                        file.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }.isSuccess
+                if (copied) {
+                    val now = captions.ui.value
+                    // The import's edit deletes the temp file once the engine has read it.
+                    editor.importSrt(file, now.placement, now.size)
+                } else {
+                    file.delete()
+                }
+            }
+        }
+    }
+    val exportSrt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val file = File(context.cacheDir, "export-${System.currentTimeMillis()}.srt")
+                editor.exportSrt(file) { written ->
+                    if (written) {
+                        scope.launch(Dispatchers.IO) {
+                            runCatching {
+                                context.contentResolver.openOutputStream(uri)?.use { output ->
+                                    file.inputStream().use { input -> input.copyTo(output) }
+                                }
+                            }
+                            file.delete()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val jump: (Clip) -> Unit = { clip ->
+        editor.select(clip.id)
+        // scrubTo pauses whatever was playing; the toggle starts the line.
+        editor.scrubTo(clip.start)
+        editor.togglePlay()
+    }
+    val step: (Int) -> Unit = { delta ->
+        val target = if (current < 0) 0 else (current + delta).coerceIn(0, lines.lastIndex)
+        lines.getOrNull(target)?.let(jump)
+    }
 
     LaunchedEffect(Unit) { store.refresh() }
     LaunchedEffect(preferClip, sound.size) {
@@ -192,45 +363,146 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
             models.info.transcribers.firstOrNull { it.downloaded }?.let { captions.chooseModel(it.id) }
         }
     }
+    LaunchedEffect(ui.model, models.info.transcribers) {
+        val picked = models.info.transcribers.firstOrNull { it.id == ui.model }
+        val allowed = picked?.languages ?: CAPTION_LANGUAGES.mapNotNull { it.first }.filter { it != "yue" }
+        if (ui.language != null && (picked?.languageHint == false || ui.language !in allowed)) captions.chooseLanguage(null)
+    }
 
-    ToolPanel("自动字幕", onClose = onDismiss, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+    CompositionLocalProvider(LocalPanelScope provides "作用于：整条字幕轨 · 共 ${lines.size} 句") {
+    ToolPanel("字幕", onClose = onDismiss, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ui.error?.let { Text(it, color = ConcatColors.warn, fontSize = 12.sp) }
             when (ui.step) {
-                CaptionsStep.Setup -> Column(
-                    Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (sound.isEmpty()) {
-                        SectionLabel("先添加一段带人声的视频或音频。")
-                    } else {
-                        SectionLabel("片段")
-                        ChoiceChips(sound.map { it.id }, ui.clipId ?: "", { id ->
-                            val clip = sound.first { it.id == id }
-                            "${clip.name.ifBlank { clip.kind.name }.take(18)} · ${timecode(clip.start, view?.fps ?: 30.0)}"
-                        }, captions::chooseClip)
+                CaptionsStep.Setup -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (lines.isNotEmpty()) {
+                        ChoiceChips(
+                            listOf("list", "new", "style", "tidy"),
+                            when {
+                                showStyle -> "style"
+                                showNew -> "new"
+                                showTidy -> "tidy"
+                                else -> "list"
+                            },
+                            {
+                                when (it) {
+                                    "list" -> "句子（${lines.size}）"
+                                    "new" -> "识别设置"
+                                    "style" -> "整轨样式"
+                                    else -> "整理整轨"
+                                }
+                            },
+                            { mode ->
+                                showStyle = mode == "style"
+                                showNew = mode == "new"
+                                showTidy = mode == "tidy"
+                                if (mode != "list") timingFor = null
+                            },
+                        )
                     }
-                    SectionLabel("语音模型")
-                    ModelPicker(models.info.transcribers, ui.model, models.downloads, { captions.chooseModel(it.id) }, store::download)
-                    val englishOnly = models.info.transcribers.firstOrNull { it.id == ui.model }?.englishOnly == true
-                    if (!englishOnly) {
-                        SectionLabel("语言")
-                        ChoiceChips(CAPTION_LANGUAGES, CAPTION_LANGUAGES.first { it.first == ui.language }, { it.second }) {
-                            captions.chooseLanguage(it.first)
+                    if (showStyle && lines.isNotEmpty()) {
+                        val lane = view?.tracks?.firstOrNull { it.id == lines.first().trackId }
+                        if (lane != null) CaptionStyleEditor(lane, editor)
+                    } else if (showTidy && lines.isNotEmpty()) {
+                        CaptionTidy(
+                            replacing = replacing,
+                            onReplacing = { replacing = it },
+                            find = find,
+                            onFind = { find = it },
+                            replacement = replacement,
+                            onReplacement = { replacement = it },
+                            onResegment = { editor.resegmentCaptions() },
+                            onTidy = { editor.tidyCaptions() },
+                            onReplace = { editor.replaceInCaptions(find, replacement) },
+                            onImport = { importSrt.launch(arrayOf("text/plain", "application/x-subrip", "*/*")) },
+                            onExport = { exportSrt.launch("字幕.srt") },
+                        )
+                    } else if (!showNew && lines.isNotEmpty()) {
+                        CaptionList(
+                            lines = lines,
+                            current = current,
+                            fps = view?.fps ?: 30.0,
+                            playhead = at,
+                            editing = editing,
+                            timingFor = timingFor,
+                            draft = draft,
+                            onDraft = { draft = it },
+                            onEdit = { clip ->
+                                editing = clip.id
+                                timingFor = null
+                                draft = clip.text?.optString("content") ?: clip.name
+                            },
+                            onCancel = { editing = null },
+                            onSave = { clip ->
+                                editor.setCaptionText(clip.id, draft.trim())
+                                editing = null
+                            },
+                            onJump = jump,
+                            onDelete = { clip ->
+                                editor.deleteCaption(clip.id)
+                                if (editing == clip.id) editing = null
+                                if (timingFor == clip.id) timingFor = null
+                            },
+                            onStep = step,
+                            onTiming = { clip ->
+                                editing = null
+                                timingFor = if (timingFor == clip.id) null else clip.id
+                            },
+                            onShift = { clip, delta -> editor.moveCaption(clip.id, clip.start + delta) },
+                            onLength = { clip, delta -> editor.resizeCaption(clip.id, clip.duration + delta) },
+                            onFromPlayhead = { clip -> editor.moveCaption(clip.id, at) },
+                            onSplit = { clip -> editor.splitCaption(clip.id, at) },
+                            onRuns = { clip -> runsFor = clip.id },
+                            onMerge = { first, second -> editor.mergeCaptions(first.id, second.id) },
+                        )
+                    } else {
+                        Column(
+                            Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (sound.isEmpty()) {
+                                SectionLabel("先添加一段带人声的视频或音频。")
+                            } else {
+                                SectionLabel("片段")
+                                ChoiceChips(sound.map { it.id }, ui.clipId ?: "", { id ->
+                                    val clip = sound.first { it.id == id }
+                                    "${clip.name.ifBlank { clip.kind.name }.take(18)} · ${timecode(clip.start, view?.fps ?: 30.0)}"
+                                }, captions::chooseClip)
+                            }
+                            SectionLabel("语音模型")
+                            ModelPicker(models.info.transcribers, ui.model, models.downloads, { captions.chooseModel(it.id) }, store::download)
+                            val picked = models.info.transcribers.firstOrNull { it.id == ui.model }
+                            val codes = picked?.languages
+                            val offered = when {
+                                codes != null -> CAPTION_LANGUAGES.filter { it.first == null || it.first in codes }
+                                picked?.languageHint == false -> CAPTION_LANGUAGES
+                                // Whisper has no Cantonese code; the five-language models above do.
+                                else -> CAPTION_LANGUAGES.filter { it.first != "yue" }
+                            }
+                            if (picked?.englishOnly != true && picked?.languageHint != false) {
+                                SectionLabel("语言")
+                                ChoiceChips(offered, offered.firstOrNull { it.first == ui.language } ?: offered.first(), { it.second }) {
+                                    captions.chooseLanguage(it.first)
+                                }
+                            }
+                            SectionLabel("位置")
+                            ChoiceChips(listOf("top", "middle", "bottom"), ui.placement, { when (it) { "top" -> "顶部"; "middle" -> "居中"; else -> "底部" } }, captions::choosePlacement)
+                            SectionLabel("大小")
+                            ChoiceChips(listOf("small", "medium", "large"), ui.size, { when (it) { "small" -> "小"; "medium" -> "中"; else -> "大" } }, captions::chooseSize)
+                            OutlinedButton(
+                                onClick = { importSrt.launch(arrayOf("text/plain", "application/x-subrip", "*/*")) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("导入 SRT 字幕文件") }
+                            Button(
+                                onClick = captions::transcribe,
+                                enabled = ui.clipId != null && models.info.transcribers.any { it.id == ui.model && it.downloaded },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("转写") }
                         }
                     }
-                    SectionLabel("位置")
-                    ChoiceChips(listOf("top", "middle", "bottom"), ui.placement, { when (it) { "top" -> "顶部"; "middle" -> "居中"; else -> "底部" } }, captions::choosePlacement)
-                    SectionLabel("大小")
-                    ChoiceChips(listOf("small", "medium", "large"), ui.size, { when (it) { "small" -> "小"; "medium" -> "中"; else -> "大" } }, captions::chooseSize)
-                    Button(
-                        onClick = captions::transcribe,
-                        enabled = ui.clipId != null && models.info.transcribers.any { it.id == ui.model && it.downloaded },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("转写") }
                 }
                 CaptionsStep.Hearing -> {
                     JobProgress(ui.stage, ui.fraction)
@@ -271,4 +543,478 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
             Spacer(Modifier.navigationBarsPadding().padding(bottom = 8.dp))
         }
     }
+    }
+    runsFor?.let { id ->
+        view?.clip(id)?.let { clip ->
+            CaptionRunDialog(
+                clip,
+                onApply = { runs ->
+                    editor.setCaptionRuns(clip.id, runs)
+                    runsFor = null
+                },
+                onDismiss = { runsFor = null },
+            )
+        }
+    }
+}
+
+/**
+ * The captions already on the timeline, line by line: tap one to hear it
+ * from its start, rewrite it in place, drop it, or step to the next.
+ */
+@Composable
+private fun CaptionList(
+    lines: List<Clip>,
+    current: Int,
+    fps: Double,
+    playhead: Double,
+    editing: String?,
+    timingFor: String?,
+    draft: String,
+    onDraft: (String) -> Unit,
+    onEdit: (Clip) -> Unit,
+    onCancel: () -> Unit,
+    onSave: (Clip) -> Unit,
+    onJump: (Clip) -> Unit,
+    onDelete: (Clip) -> Unit,
+    onStep: (Int) -> Unit,
+    onTiming: (Clip) -> Unit,
+    onShift: (Clip, Double) -> Unit,
+    onLength: (Clip, Double) -> Unit,
+    onFromPlayhead: (Clip) -> Unit,
+    onSplit: (Clip) -> Unit,
+    onRuns: (Clip) -> Unit,
+    onMerge: (Clip, Clip) -> Unit,
+) {
+    SectionLabel("点一句从那里播放；共 ${lines.size} 句。")
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        itemsIndexed(lines, key = { _, clip -> clip.id }) { index, clip ->
+            val now = index == current
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(if (now) ConcatColors.accentSoft else ConcatColors.raised, RoundedCornerShape(10.dp))
+                    .clickable { if (editing != clip.id) onJump(clip) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${index + 1}",
+                        color = if (now) ConcatColors.accent else Palette.muted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.width(22.dp),
+                    )
+                    Text(timecode(clip.start, fps), color = Palette.muted, fontSize = 11.sp)
+                    Spacer(Modifier.weight(1f))
+                    if (editing != clip.id) {
+                        TextButton(
+                            onClick = { onTiming(clip) },
+                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：时间" },
+                        ) { Text("时间", fontSize = 12.sp) }
+                        TextButton(
+                            onClick = { onEdit(clip) },
+                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：改字" },
+                        ) { Text("改", fontSize = 12.sp) }
+                        TextButton(
+                            onClick = { onDelete(clip) },
+                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：删除" },
+                        ) {
+                            Text("删", color = ConcatColors.danger, fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (timingFor == clip.id) {
+                    Text(
+                        "开始 ${timecode(clip.start, fps)} · 时长 %.1f 秒".format(clip.duration),
+                        color = Palette.muted,
+                        fontSize = 11.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { onShift(clip, -0.1) }) { Text("开始 −0.1", fontSize = 12.sp) }
+                        TextButton(onClick = { onShift(clip, 0.1) }) { Text("开始 +0.1", fontSize = 12.sp) }
+                        TextButton(onClick = { onFromPlayhead(clip) }) { Text("用播放头", fontSize = 12.sp) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { onLength(clip, -0.1) }) { Text("时长 −0.1", fontSize = 12.sp) }
+                        TextButton(onClick = { onLength(clip, 0.1) }) { Text("时长 +0.1", fontSize = 12.sp) }
+                        if (playhead > clip.start + 0.05 && playhead < clip.end - 0.05) {
+                            TextButton(onClick = { onSplit(clip) }) { Text("在这里分开", fontSize = 12.sp) }
+                        }
+                        lines.getOrNull(index + 1)?.let { next ->
+                            TextButton(onClick = { onMerge(clip, next) }) { Text("合并下一句", fontSize = 12.sp) }
+                        }
+                    }
+                    SectionLabel("播放头在 ${timecode(playhead, fps)}。")
+                }
+                if (editing == clip.id) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = onDraft,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 3,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("取消") }
+                        TextButton(onClick = { onRuns(clip) }) { Text("局部强调", fontSize = 12.sp) }
+                        Button(
+                            onClick = { onSave(clip) },
+                            enabled = draft.isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("保存") }
+                    }
+                } else {
+                    Text(
+                        clip.text?.optString("content") ?: clip.name,
+                        color = ConcatColors.fg,
+                        fontSize = 13.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { onStep(-1) }, enabled = lines.size > 1, modifier = Modifier.weight(1f)) { Text("上一句") }
+        OutlinedButton(onClick = { onStep(1) }, enabled = lines.size > 1, modifier = Modifier.weight(1f)) { Text("下一句") }
+    }
+}
+
+@Composable
+private fun StyleChip(text: String, selected: Boolean, onPick: () -> Unit) =
+    ChoiceChip(text, selected, onPick)
+
+/**
+ * A caption lane's whole look: its words stay each line's own, the style
+ * restyles every caption on the lane through `setCaptionLook`.
+ */
+@Composable
+private fun CaptionStyleEditor(lane: Track, editor: EditorViewModel) {
+    val captions = lane.captions ?: return
+    val base = captions.optJSONObject("style") ?: JSONObject()
+    var style by remember(lane.id) { mutableStateOf(JSONObject(base.toString())) }
+    var offsetY by remember(lane.id) { mutableFloatStateOf(captions.optDouble("offsetY", 0.0).toFloat()) }
+    var localSize by remember(lane.id) { mutableFloatStateOf(style.optDouble("fontSize", 0.05).toFloat()) }
+    var localLine by remember(lane.id) { mutableFloatStateOf(style.optDouble("lineHeight", 1.2).toFloat()) }
+    var pickingFont by remember { mutableStateOf(false) }
+    var families by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(lane.id) { families = runCatching { editor.fontFamilies() }.getOrDefault(emptyList()) }
+    // One look for the whole lane; every change is its own undo step.
+    fun commit(block: (JSONObject) -> Unit) {
+        val next = JSONObject(style.toString())
+        block(next)
+        style = next
+        localSize = next.optDouble("fontSize", localSize.toDouble()).toFloat()
+        localLine = next.optDouble("lineHeight", localLine.toDouble()).toFloat()
+        editor.setCaptionLook(lane.id, next, offsetY.toDouble())
+    }
+    val strokeWidth = style.optDouble("strokeWidth", 0.0).toFloat()
+    val weight = style.optDouble("fontWeight", 700.0)
+    val colour = style.optString("color", "#ffffff")
+    val align = style.optString("align", "center")
+
+    Column(
+        Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SectionLabel("模板（一次改整条字幕轨）")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            for (name in listOf("白字黑边", "黑底白字", "黄字描边", "大字标题")) {
+                StyleChip(name, false) {
+                    commit { look ->
+                        when (name) {
+                            "白字黑边" -> {
+                                look.put("color", "#ffffff")
+                                look.put("strokeColor", "#000000")
+                                look.put("strokeWidth", 0.005)
+                                look.put("shadow", false)
+                                look.put("background", "")
+                            }
+                            "黑底白字" -> {
+                                look.put("color", "#ffffff")
+                                look.put("background", "#000000aa")
+                                look.put("backgroundRadius", 0.02)
+                                look.put("backgroundPaddingX", 0.02)
+                                look.put("backgroundPaddingY", 0.01)
+                                look.put("strokeWidth", 0.0)
+                                look.put("shadow", false)
+                            }
+                            "黄字描边" -> {
+                                look.put("color", "#ffd60a")
+                                look.put("strokeColor", "#000000")
+                                look.put("strokeWidth", 0.005)
+                                look.put("shadow", true)
+                                look.put("background", "")
+                            }
+                            else -> {
+                                look.put("fontSize", 0.1)
+                                look.put("fontWeight", 900.0)
+                                look.put("color", "#ffffff")
+                                look.put("strokeColor", "#000000")
+                                look.put("strokeWidth", 0.006)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        SectionLabel("字体")
+        OutlinedButton(onClick = { pickingFont = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("字体：${style.optString("fontFamily").ifBlank { "默认" }}")
+        }
+        if (pickingFont) {
+            FontPickerDialog(
+                families = families,
+                selected = style.optString("fontFamily"),
+                onPick = { family ->
+                    pickingFont = false
+                    commit { it.put("fontFamily", family) }
+                },
+                onDismiss = { pickingFont = false },
+            )
+        }
+        ValueSlider("字号", localSize, 0.03f..0.16f, { "${(it * 100).roundToInt()}%" }, onChange = { localSize = it }, onDone = {
+            commit { it.put("fontSize", localSize.toDouble()) }
+        })
+        SectionLabel("粗细")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StyleChip("常规", weight < 600.0) { commit { it.put("fontWeight", 400.0) } }
+            StyleChip("粗体", weight in 600.0..800.0) { commit { it.put("fontWeight", 700.0) } }
+            StyleChip("特粗", weight > 800.0) { commit { it.put("fontWeight", 900.0) } }
+        }
+        SectionLabel("颜色")
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (hex in TEXT_COLOURS) {
+                val picked = hex.equals(colour, ignoreCase = true)
+                Box(
+                    Modifier.size(30.dp).clip(CircleShape)
+                        .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, CircleShape)
+                        .clip(CircleShape)
+                        .background(colourOf(hex))
+                        .clickable { commit { it.put("color", hex) } },
+                )
+            }
+        }
+        SectionLabel("描边")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StyleChip("无", strokeWidth <= 0.0005f) { commit { it.put("strokeWidth", 0.0) } }
+            StyleChip("细", strokeWidth in 0.0006f..0.006f) {
+                commit {
+                    it.put("strokeWidth", 0.004)
+                    it.put("strokeColor", "#000000")
+                }
+            }
+            StyleChip("粗", strokeWidth > 0.006f) {
+                commit {
+                    it.put("strokeWidth", 0.008)
+                    it.put("strokeColor", "#000000")
+                }
+            }
+        }
+        SectionLabel("阴影与底板")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StyleChip("阴影开", style.optBoolean("shadow")) { commit { it.put("shadow", !it.optBoolean("shadow")) } }
+            StyleChip("无底板", style.optString("background").isBlank()) { commit { it.put("background", "") } }
+            StyleChip("黑底", style.optString("background").startsWith("#000000")) {
+                commit {
+                    it.put("background", "#000000aa")
+                    it.put("backgroundRadius", 0.02)
+                    it.put("backgroundPaddingX", 0.02)
+                    it.put("backgroundPaddingY", 0.01)
+                }
+            }
+        }
+        SectionLabel("对齐")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StyleChip("左", align == "left") { commit { it.put("align", "left") } }
+            StyleChip("中", align == "center") { commit { it.put("align", "center") } }
+            StyleChip("右", align == "right") { commit { it.put("align", "right") } }
+        }
+        ValueSlider("行距", localLine, 0.8f..2.0f, { "%.1f".format(it) }, onChange = { localLine = it }, onDone = {
+            commit { it.put("lineHeight", localLine.toDouble()) }
+        })
+        ValueSlider("位置（正数往下）", offsetY, -0.5f..0.5f, { "${(it * 100).roundToInt()}%" }, onChange = { offsetY = it }, onDone = {
+            editor.setCaptionLook(lane.id, style, offsetY.toDouble())
+        })
+        SectionLabel("样式改的是整条字幕轨；单句只改文字。")
+    }
+}
+
+/**
+ * A stretch of one caption's characters in a colour and weight of its own,
+ * for emphasis. Taps pick the first and last character; what lies between
+ * becomes the run (`TextRun`: start up to, not including, end).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CaptionRunDialog(clip: Clip, onApply: (JSONArray) -> Unit, onDismiss: () -> Unit) {
+    val content = clip.text?.optString("content").orEmpty()
+    var from by remember(clip.id) { mutableIntStateOf(-1) }
+    var to by remember(clip.id) { mutableIntStateOf(-1) }
+    var colour by remember(clip.id) { mutableStateOf("#ffd60a") }
+    var bold by remember(clip.id) { mutableStateOf(true) }
+    val first = if (from < 0) -1 else minOf(from, if (to >= 0) to else from)
+    val last = if (from < 0) -1 else maxOf(from, if (to >= 0) to else from)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("局部强调") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionLabel("点第一个字和最后一个字，选中要强调的一段。")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    content.forEachIndexed { index, ch ->
+                        val picked = first >= 0 && index in first..last
+                        Box(
+                            Modifier.clip(RoundedCornerShape(4.dp))
+                                .background(if (picked) ConcatColors.accentSoft else ConcatColors.raised)
+                                .clickable {
+                                    when {
+                                        from < 0 || to >= 0 -> {
+                                            from = index
+                                            to = -1
+                                        }
+                                        index >= from -> to = index
+                                        else -> {
+                                            to = from
+                                            from = index
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                        ) { Text(ch.toString(), color = ConcatColors.fg, fontSize = 17.sp) }
+                    }
+                }
+                SectionLabel("颜色")
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for (hex in TEXT_COLOURS) {
+                        val picked = hex.equals(colour, ignoreCase = true)
+                        Box(
+                            Modifier.size(28.dp).clip(CircleShape)
+                                .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, CircleShape)
+                                .clip(CircleShape)
+                                .background(colourOf(hex))
+                                .clickable { colour = hex },
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StyleChip("加粗", bold) { bold = true }
+                    StyleChip("常规", !bold) { bold = false }
+                }
+                SectionLabel(if (first >= 0) "已选第 ${first + 1} 到 ${last + 1} 个字。" else "还没选字。")
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (first >= 0) {
+                        val run = JSONObject().put("start", first).put("end", last + 1).put("color", colour)
+                        if (bold) run.put("fontWeight", 700.0)
+                        onApply(JSONArray().put(run))
+                    }
+                },
+                enabled = first >= 0,
+            ) { Text("用这个") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDismiss) { Text("取消") }
+                TextButton(onClick = { onApply(JSONArray()) }) { Text("清除强调") }
+            }
+        },
+    )
+}
+
+/**
+ * Whole-lane housekeeping: every entry says in one line that it changes
+ * every line of the track, so 断句 and 清理 are never mistaken for one
+ * sentence's edit.
+ */
+@Composable
+private fun CaptionTidy(
+    replacing: Boolean,
+    onReplacing: (Boolean) -> Unit,
+    find: String,
+    onFind: (String) -> Unit,
+    replacement: String,
+    onReplacement: (String) -> Unit,
+    onResegment: () -> Unit,
+    onTidy: () -> Unit,
+    onReplace: () -> Unit,
+    onImport: () -> Unit,
+    onExport: () -> Unit,
+) {
+    Column(
+        Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SectionLabel("以下每一项都作用于整条字幕轨，不只是当前句。")
+        TidyRow("按标点断句", "一句里含多个句号时拆成多条，时间按字数分摊。", onResegment)
+        TidyRow("清理标点", "全角字母数字转半角，补齐中文标点，压缩多余空格。", onTidy)
+        if (replacing) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = find,
+                    onValueChange = onFind,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("查找") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = replacement,
+                    onValueChange = onReplacement,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("换成") },
+                    singleLine = true,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onReplacing(false) }, modifier = Modifier.weight(1f)) { Text("收起") }
+                Button(onClick = onReplace, enabled = find.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("全部替换") }
+            }
+        } else {
+            TidyRow("批量替换", "整条轨里所有句子的文字做查找替换。", { onReplacing(true) })
+        }
+        TidyRow("导入 SRT", "用文件里的时间码和文字替换整条字幕轨。", onImport)
+        TidyRow("导出 SRT", "把整条字幕轨存成 .srt 文件。", onExport)
+    }
+}
+
+/** One whole-lane action: its name, and a line saying what it changes. */
+@Composable
+private fun TidyRow(title: String, hint: String, onClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ConcatColors.raised)
+            .clickable(role = Role.Button, onClickLabel = title, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(title, fontSize = 14.sp, color = ConcatColors.fg)
+        Text(hint, color = Palette.muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+fun FontPickerDialog(families: List<String>, selected: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        title = { Text("字体") },
+        text = {
+            if (families.isEmpty()) {
+                Text("正在读取字体…", color = Palette.muted, fontSize = 13.sp)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel("共 ${families.size} 款，超出 6 款收进「更多」。")
+                    OptionRow(
+                        options = families,
+                        selected = families.firstOrNull { it.equals(selected, ignoreCase = true) },
+                        label = { it },
+                        onSelect = onPick,
+                    )
+                }
+            }
+        },
+    )
 }

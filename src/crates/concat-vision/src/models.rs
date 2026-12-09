@@ -26,8 +26,12 @@ pub enum ModelId {
     /// edge, carrying state from one frame to the next.
     Person,
     /// IS-Net from the DIS paper: the one thing a picture is of, whatever
-    /// it is.
+    /// it is, fast enough to follow footage.
     Object,
+    /// RMBG-2.0, a BiRefNet with a large Swin backbone: the same one thing,
+    /// at a much higher precision and a much higher cost. Stills only: a
+    /// frame takes tens of seconds on a desktop CPU.
+    ObjectQuality,
     /// SlimSAM's image encoder: a picture into the embeddings the brush
     /// decoder reads.
     BrushEncoder,
@@ -65,7 +69,7 @@ pub struct ModelSpec {
 }
 
 /// Every downloadable model.
-pub const MODELS: [ModelSpec; 7] = [
+pub const MODELS: [ModelSpec; 8] = [
     ModelSpec {
         id: ModelId::Person,
         file: "rvm-mobilenetv3.onnx",
@@ -81,6 +85,14 @@ pub const MODELS: [ModelSpec; 7] = [
         bytes: 178_648_008,
         sha256: "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a",
         licence: "Apache-2.0",
+    },
+    ModelSpec {
+        id: ModelId::ObjectQuality,
+        file: "rmbg-2.0-int8.onnx",
+        upstream: "https://huggingface.co/yamura4/RMBG-2.0-ONNX/resolve/fcd7830ebd0cc92c5e6262da225a7cc41f2a9afd/onnx/model_int8.onnx",
+        bytes: 365_031_295,
+        sha256: "b6c9da4c4e1e90a9c5cb0731f5ec33d96baed9d7510e4aa312fa907bd47c798c",
+        licence: "CC-BY-NC-4.0",
     },
     ModelSpec {
         id: ModelId::BrushEncoder,
@@ -141,6 +153,7 @@ impl ModelId {
         match self {
             ModelId::Person => "rvm-mobilenetv3",
             ModelId::Object => "isnet-1024",
+            ModelId::ObjectQuality => "rmbg-2.0",
             ModelId::BrushEncoder => "slimsam-77-encoder",
             ModelId::BrushDecoder => "slimsam-77-decoder",
             ModelId::Enhance => "realesr-general-x4v3",

@@ -136,6 +136,15 @@ impl Model {
         Ok(Model { session })
     }
 
+    /// A model on the CPU alone, on every core, with the arena and memory
+    /// pattern on: a segmenter's frame fills the machine on its own, and
+    /// the reuse is what keeps a video's peak where the first frame put it.
+    pub fn from_file_on_cpu(path: &std::path::Path) -> Result<Model, String> {
+        let bytes = std::fs::read(path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        Model::build(&bytes, &[], vec![ort::ep::CPU::default().build()])
+    }
+
     fn build(
         bytes: &[u8],
         dims: &[(&str, i64)],

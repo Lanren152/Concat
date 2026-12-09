@@ -159,6 +159,20 @@ pub fn preference() -> (SourcePreference, String) {
         .unwrap_or_default()
 }
 
+/// The same bytes elsewhere, for a file whose upstream lives only on
+/// GitHub: hf-mirror carries Hugging Face and not GitHub, and GitHub's
+/// downloads are where mainland China stalls. Pinned to a commit, and
+/// checked against the same digest as every other source.
+fn extra_mirrors(file: &str) -> &'static [&'static str] {
+    match file {
+        "isnet-general-use.onnx" => &[
+            "https://huggingface.co/jellybox/isnet-general-use/resolve/bc3706ce4ee38a3db2c3c58082a92582fcdfcfdc/isnet-general-use_1024.onnx",
+            "https://huggingface.co/skillsafe-ai/isnet-general-use/resolve/63a3042f10276918a44e1a3f397440a7107ee398/isnet-general-use.onnx",
+        ],
+        _ => &[],
+    }
+}
+
 /// Where to try for `file`, in order, for the preference in force.
 ///
 /// Every source that could hold the file is in the list once; the
@@ -182,12 +196,15 @@ fn sources_for(
     let hugging_face = (!HF_REPO.is_empty())
         .then(|| format!("https://huggingface.co/{HF_REPO}/resolve/main/{file}"));
     let custom = (!custom_base.is_empty()).then(|| format!("{custom_base}/{file}"));
+    let extras = extra_mirrors(file);
     // hf-mirror carries whatever Hugging Face does: our own repository
-    // there, and any upstream that lives there.
+    // there, any upstream that lives there, and the extra copies of the
+    // files whose upstream does not.
     let hf_mirrored: Vec<String> = hugging_face
         .iter()
         .map(String::as_str)
         .chain(std::iter::once(upstream))
+        .chain(extras.iter().copied())
         .filter_map(hf_mirror)
         .collect();
 
@@ -206,6 +223,7 @@ fn sources_for(
     push(github);
     hugging_face.iter().cloned().for_each(&mut push);
     push(upstream.to_owned());
+    extras.iter().for_each(|url| push((*url).to_owned()));
     hf_mirrored.iter().cloned().for_each(&mut push);
     custom.iter().cloned().for_each(&mut push);
     ordered
@@ -708,6 +726,26 @@ mod tests {
         assert!(list[0].starts_with("https://hf-mirror.com/"));
         assert_eq!(list.len(), 3);
         assert_eq!(hf_mirror("https://github.com/x/y"), None);
+    }
+
+    #[test]
+    fn a_file_that_only_lives_on_github_is_also_offered_through_an_hf_copy() {
+        let list = sources_for(
+            "isnet-general-use.onnx",
+            "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx",
+            SourcePreference::HfMirror,
+            "",
+        );
+        assert!(
+            list[0].starts_with("https://hf-mirror.com/jellybox/isnet-general-use/"),
+            "{list:?}"
+        );
+        assert!(list
+            .iter()
+            .any(|url| url.starts_with("https://huggingface.co/skillsafe-ai/")));
+        // and a file with no known copy is left as it was
+        let list = sources_for("model.onnx", "https://elsewhere.example/model.onnx", SourcePreference::Auto, "");
+        assert_eq!(list.len(), 2);
     }
 
     #[test]

@@ -39,7 +39,7 @@ mod builtins {
 }
 
 pub use applied::{AppliedFilter, ParamKey};
-pub use catalogue::{At, Catalogue, Fixture, Package, Probe, package_folders, package_stamp};
+pub use catalogue::{At, Catalogue, Fixture, Package, Probe, package_folders, package_stamp, set_home_dir};
 pub use manifest::{CardSettings, FORMAT, Kind, Manifest, Param, ParamType, Space};
 pub use shader::{Contract, Shader, TransitionShader};
 

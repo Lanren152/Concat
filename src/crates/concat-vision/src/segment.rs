@@ -3,7 +3,7 @@
 
 //! Finding the subject in a picture.
 //!
-//! Three models, one interface: a frame in, a probability per pixel out.
+//! Four models, one interface: a frame in, a probability per pixel out.
 //!
 //! - **Selfie**: MediaPipe's selfie segmentation, compiled into the binary
 //!   (see `models/NOTICE.md`). A person, at 256 × 256, in a few
@@ -14,7 +14,9 @@
 //!   flicker. Frames must therefore arrive in order: [`Segmenter::begin`]
 //!   starts a run.
 //! - **Object**: IS-Net. The one thing the picture is of, whatever it is,
-//!   at 1024 × 1024; the answer for a car, a product, a cartoon.
+//!   at 1024 × 1024; fast enough to follow footage.
+//! - **ObjectQuality**: RMBG-2.0. The same subject at 1024 × 1024 with a
+//!   much larger backbone; tens of seconds a frame, so stills only.
 //!
 //! A source of any shape is resampled to the model's size on the way in
 //! and the mask is read as covering the whole source on the way out, which
@@ -50,6 +52,8 @@ pub enum Kind {
     Person,
     /// The downloaded object model.
     Object,
+    /// The downloaded high-precision object model, for stills.
+    ObjectQuality,
 }
 
 /// A loaded model, ready to run. `Send + Sync`; the runtime's own threads
@@ -81,7 +85,7 @@ impl Segmenter {
     pub fn person(file: &Path) -> Result<Segmenter, String> {
         Ok(Segmenter {
             kind: Kind::Person,
-            model: Mutex::new(Model::from_file(file)?),
+            model: Mutex::new(Model::from_file_on_cpu(file)?),
             state: Mutex::new(None),
         })
     }
@@ -90,7 +94,21 @@ impl Segmenter {
     pub fn object(file: &Path) -> Result<Segmenter, String> {
         Ok(Segmenter {
             kind: Kind::Object,
-            model: Mutex::new(Model::from_file(file)?),
+            model: Mutex::new(Model::from_file_on_cpu(file)?),
+            state: Mutex::new(None),
+        })
+    }
+
+    /// The high-precision object model, from its downloaded file.
+    ///
+    /// Every segmenter runs on the CPU. The platform's NNAPI driver spends
+    /// minutes deciding whether it can take these graphs - and on MediaTek
+    /// never decides, wedging the analysis with the app still alive - while
+    /// the answer is the same on the cores.
+    pub fn quality(file: &Path) -> Result<Segmenter, String> {
+        Ok(Segmenter {
+            kind: Kind::ObjectQuality,
+            model: Mutex::new(Model::from_file_on_cpu(file)?),
             state: Mutex::new(None),
         })
     }
@@ -106,6 +124,7 @@ impl Segmenter {
             Kind::Selfie => MODEL_ID,
             Kind::Person => ModelId::Person.name(),
             Kind::Object => ModelId::Object.name(),
+            Kind::ObjectQuality => ModelId::ObjectQuality.name(),
         }
     }
 
@@ -115,7 +134,7 @@ impl Segmenter {
     pub fn input_size(&self, width: u32, height: u32) -> (u32, u32) {
         match self.kind {
             Kind::Selfie => (MODEL_SIZE, MODEL_SIZE),
-            Kind::Object => (OBJECT_SIZE, OBJECT_SIZE),
+            Kind::Object | Kind::ObjectQuality => (OBJECT_SIZE, OBJECT_SIZE),
             Kind::Person => {
                 let (width, height) = (width.max(1) as f64, height.max(1) as f64);
                 let scale = f64::from(PERSON_EDGE) / width.max(height);
@@ -143,10 +162,14 @@ impl Segmenter {
             return Err("cutout: an empty frame".to_owned());
         }
         let (width, height) = self.input_size(frame.width(), frame.height());
-        let planes = planes(frame, width, height);
+        let planes = match self.kind {
+            Kind::ObjectQuality => smooth_planes(frame, width, height),
+            _ => planes(frame, width, height),
+        };
         match self.kind {
             Kind::Selfie => self.selfie_mask(planes, width, height),
             Kind::Object => self.object_mask(planes, width, height),
+            Kind::ObjectQuality => self.quality_mask(planes, width, height),
             Kind::Person => self.person_mask(planes, width, height),
         }
     }
@@ -195,6 +218,27 @@ impl Segmenter {
             .collect();
         let mask = Mask::from_bytes(width, height, bytes)
             .ok_or_else(|| "cutout: the model's answer is the wrong size".to_owned())?;
+        Ok(mask.shrunk(OBJECT_SHRINK))
+    }
+
+    /// RMBG-2.0: the picture normalised as its training recipe says, and
+    /// a probability already in `0..=1` back.
+    fn quality_mask(&self, mut planes: Vec<f32>, width: u32, height: u32) -> Result<Mask, String> {
+        const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+        const STD: [f32; 3] = [0.229, 0.224, 0.225];
+        let size = (width * height) as usize;
+        for (channel, (mean, std)) in MEAN.iter().zip(STD).enumerate() {
+            for value in &mut planes[channel * size..(channel + 1) * size] {
+                *value = (*value - mean) / std;
+            }
+        }
+        let input = Input {
+            name: "pixel_values",
+            dims: vec![1, 3, height as usize, width as usize],
+            data: planes.into(),
+        };
+        let outputs = self.run(vec![input], &["alphas"])?;
+        let mask = probabilities(&outputs[0].data, size, width, height)?;
         Ok(mask.shrunk(OBJECT_SHRINK))
     }
 
@@ -261,6 +305,37 @@ fn planes(frame: &Frame, width: u32, height: u32) -> Vec<f32> {
                 let sx = (x * fw / width).min(fw - 1);
                 data[(c * height + y) * width + x] =
                     f32::from(pixels[(sy * fw + sx) * BYTES_PER_PIXEL + c]) / 255.0;
+            }
+        }
+    }
+    data
+}
+
+/// The same planes, bilinearly resampled: the precision model was trained
+/// on a smooth resize, and nearest sampling aliases the edges it exists to
+/// find.
+fn smooth_planes(frame: &Frame, width: u32, height: u32) -> Vec<f32> {
+    let (fw, fh) = (frame.width() as usize, frame.height() as usize);
+    let (width, height) = (width as usize, height as usize);
+    let pixels = frame.pixels();
+    let mut data = vec![0f32; 3 * width * height];
+    for c in 0..3 {
+        for y in 0..height {
+            let fy = (((y as f32 + 0.5) * fh as f32 / height as f32) - 0.5).clamp(0.0, (fh - 1) as f32);
+            let y0 = fy.floor() as usize;
+            let y1 = (y0 + 1).min(fh - 1);
+            let ty = fy - y0 as f32;
+            for x in 0..width {
+                let fx = (((x as f32 + 0.5) * fw as f32 / width as f32) - 0.5).clamp(0.0, (fw - 1) as f32);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min(fw - 1);
+                let tx = fx - x0 as f32;
+                let at = |sx: usize, sy: usize| {
+                    f32::from(pixels[(sy * fw + sx) * BYTES_PER_PIXEL + c]) / 255.0
+                };
+                let top = at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx;
+                let bottom = at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx;
+                data[(c * height + y) * width + x] = top * (1.0 - ty) + bottom * ty;
             }
         }
     }

@@ -54,6 +54,17 @@ sha256 = "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a"
 licence = "Apache-2.0"
 upstream = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx"
 
+# RMBG-2.0: the stills model. Non-commercial use only, which is what this
+# app's own use is; the weights themselves are CC-BY-NC-4.0.
+[[model]]
+id = "cutout-object-quality"
+family = "cutout"
+file = "rmbg-2.0-int8.onnx"
+bytes = 365031295
+sha256 = "b6c9da4c4e1e90a9c5cb0731f5ec33d96baed9d7510e4aa312fa907bd47c798c"
+licence = "CC-BY-NC-4.0"
+upstream = "https://huggingface.co/yamura4/RMBG-2.0-ONNX/resolve/fcd7830ebd0cc92c5e6262da225a7cc41f2a9afd/onnx/model_int8.onnx"
+
 [[model]]
 id = "cutout-brush-encoder"
 family = "cutout"

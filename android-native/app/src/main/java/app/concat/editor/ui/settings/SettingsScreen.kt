@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -112,6 +113,76 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                 ModelRow(info, models.downloads[info.id]?.fraction, onDownload = { model.models.download(info) }, onDelete = { deleting = info })
             }
             if (!models.loaded) item { Text("加载中…", color = Palette.muted, fontSize = 12.sp) }
+            item { Heading("云端语音（小米 MiMo）") }
+            item {
+                val context = LocalContext.current
+                var hasKey by remember { mutableStateOf(app.concat.editor.cloud.MiMoTts.hasKey(context)) }
+                var value by remember { mutableStateOf("") }
+                var testNote by remember { mutableStateOf<String?>(null) }
+                var testing by remember { mutableStateOf(false) }
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                val view = androidx.compose.ui.platform.LocalView.current
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (hasKey) "已保存 API Key，输入新的可以替换。" else "填入小米 MiMo 开放平台的 API Key，云端朗读才会启用。",
+                        color = Palette.muted,
+                        fontSize = 12.sp,
+                    )
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = { value = it },
+                        singleLine = true,
+                        label = { Text("API Key") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                app.concat.editor.cloud.MiMoTts.saveKey(context, value)
+                                value = ""
+                                hasKey = app.concat.editor.cloud.MiMoTts.hasKey(context)
+                            },
+                            enabled = value.isNotBlank(),
+                        ) { Text("保存") }
+                        if (hasKey) {
+                            TextButton(onClick = {
+                                app.concat.editor.cloud.MiMoTts.saveKey(context, "")
+                                hasKey = false
+                            }) { Text("清除") }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val key = value.trim().ifBlank { app.concat.editor.cloud.MiMoTts.key(context) }
+                                testing = true
+                                testNote = "正在测试…"
+                                view.announceForAccessibility("正在测试小米云端语音。")
+                                scope.launch {
+                                    val result = runCatching {
+                                        app.concat.editor.cloud.MiMoTts.synthesize(key, "你好，这是云端语音测试。", app.concat.editor.cloud.MiMoTts.voice(context))
+                                    }
+                                    testing = false
+                                    result.onSuccess { audio ->
+                                        val size = "${(audio.size + 1023) / 1024} KB"
+                                        testNote = "测试成功：云端返回了 $size 音频，Key 有效。"
+                                        view.announceForAccessibility("测试成功，云端返回了 $size 音频，Key 有效。")
+                                    }.onFailure { error ->
+                                        val message = error.message ?: "未知错误"
+                                        testNote = "测试失败：$message"
+                                        view.announceForAccessibility("测试失败：$message")
+                                    }
+                                }
+                            },
+                            enabled = !testing && (value.isNotBlank() || hasKey),
+                        ) { Text(if (testing) "正在测试…" else "测试") }
+                    }
+                    testNote?.let { Text(it, color = Palette.muted, fontSize = 12.sp) }
+                    Text("Key 用系统密钥库加密，只存在这台手机；云端朗读会把文字发到小米服务器。", color = Palette.muted, fontSize = 11.sp)
+                }
+            }
             item { Heading("关于") }
             item {
                 Column(
@@ -147,7 +218,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                 }) { Text("删除") }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("保留") } },
-            text = { Text("删除 ${info.label}？可释放 ${sizeLabel(info.sizeBytes)}，之后可以重新下载。") },
+            text = { Text("删除 ${info.localLabel}？可释放 ${sizeLabel(info.sizeBytes)}，之后可以重新下载。") },
         )
     }
     models.error?.let { message ->
@@ -176,7 +247,7 @@ private fun ModelRow(info: ModelInfo, progress: Float?, onDownload: () -> Unit, 
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(info.label, color = Palette.text, fontWeight = FontWeight.Medium)
+                Text(info.localLabel, color = Palette.text, fontWeight = FontWeight.Medium)
                 ModelFacts(info)
             }
             when {

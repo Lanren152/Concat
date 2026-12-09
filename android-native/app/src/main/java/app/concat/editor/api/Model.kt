@@ -115,7 +115,11 @@ data class Clip(
     /** Clockwise degrees about the picture's centre. */
     val rotation: Double = 0.0,
     val opacity: Double = 1.0,
+    /** The speed graph a curve was drawn from, `[at, speed]` pairs; empty for a constant speed. */
+    val speedCurve: List<Pair<Double, Double>> = emptyList(),
     val muted: Boolean = false,
+    /** Voices kept at their pitch when the speed is not 1. */
+    val keepPitch: Boolean = true,
     val flipH: Boolean = false,
     val fadeIn: Double = 0.0,
     val fadeOut: Double = 0.0,
@@ -123,6 +127,8 @@ data class Clip(
     val keys: Map<String, List<Double>> = emptyMap(),
     /** The crop (`left`, `top`, `right`, `bottom`, each `0..1` cut off), or none. */
     val crop: JSONObject? = null,
+    /** The cutout (`mode`, `subject`, `feather`, `strokes`), or none. */
+    val cutout: JSONObject? = null,
     /** The masks, top first, as the document holds them. */
     val masks: List<JSONObject> = emptyList(),
     /** The entrance (`in`), exit (`out`) and loop (`loop`), or none. */
@@ -224,6 +230,12 @@ data class ProjectView(
                         sourceStart = it.optDouble("sourceStart", 0.0),
                         volume = it.optDouble("volume", 1.0),
                         speed = it.optDouble("speed", 1.0),
+                        speedCurve = it.optJSONArray("speedCurve")?.let { list ->
+                            (0 until list.length()).mapNotNull { i ->
+                                val pair = list.optJSONArray(i) ?: return@mapNotNull null
+                                pair.optDouble(0).takeIf { v -> !v.isNaN() }?.let { at -> at to pair.optDouble(1, 1.0) }
+                            }
+                        }.orEmpty(),
                         text = it.optJSONObject("text"),
                         videoEffects = AppliedEffect.list(it.optJSONArray("videoEffects")),
                         filters = AppliedEffect.list(it.optJSONArray("filters")),
@@ -233,11 +245,13 @@ data class ProjectView(
                         rotation = it.optDouble("rotation", 0.0).takeIf { v -> !v.isNaN() } ?: 0.0,
                         opacity = it.optDouble("opacity", 1.0).takeIf { v -> !v.isNaN() } ?: 1.0,
                         muted = it.optBoolean("muted"),
+                        keepPitch = it.optBoolean("keepPitch", true),
                         flipH = it.optBoolean("flipH"),
                         fadeIn = it.optDouble("fadeIn", 0.0).takeIf { v -> !v.isNaN() } ?: 0.0,
                         fadeOut = it.optDouble("fadeOut", 0.0).takeIf { v -> !v.isNaN() } ?: 0.0,
                         keys = keysOf(it.optJSONArray("keys")),
                         crop = it.optJSONObject("crop"),
+                        cutout = it.optJSONObject("cutout"),
                         masks = it.optJSONArray("masks")?.let { list -> (0 until list.length()).mapNotNull { i -> list.optJSONObject(i) } }.orEmpty(),
                         motion = it.optJSONObject("motion"),
                     )
@@ -298,6 +312,49 @@ data class ModelInfo(
     val sizeBytes: Long,
     val downloaded: Boolean,
 ) {
+    /** The engine names its models in English; the phone says them in Chinese. */
+    val localLabel: String
+        get() = when (id) {
+            "tiny.en" -> "微型（英文）"
+            "tiny" -> "微型（多语言）"
+            "base.en" -> "基础（英文）"
+            "base" -> "基础（多语言）"
+            "small.en" -> "小型（英文）"
+            "small" -> "小型（多语言）"
+            "sensevoice" -> "SenseVoice 中文增强"
+            "qwen3-asr" -> "Qwen3-ASR 高精度"
+            "system-voice" -> "手机语音"
+            "chatterbox-turbo-q8" -> "录音室语音"
+            "kokoro", "kokoro-82m-v1.0" -> "多音色"
+            else -> label
+        }
+
+    val localBlurb: String
+        get() = when (id) {
+            "tiny.en" -> "最快草稿，人名和标点容易出错。"
+            "tiny" -> "最快草稿，支持任意语言。"
+            "base.en" -> "速度与质量较平衡，约为实时的 10 倍。"
+            "base" -> "质量更稳，支持任意语言。"
+            "small.en" -> "措辞明显更好，但慢几倍。"
+            "small" -> "内置模型里质量最好，支持任意语言。"
+            "sensevoice" -> "中英日韩粤，中文最准，约为实时的十六倍。约 238 MB 下载。"
+            "qwen3-asr" -> "三十多种语言与汉语方言，最准但较慢。约 986 MB 下载。"
+            "system-voice" -> "用手机自带的语音，立即可用，无需下载。"
+            "chatterbox-turbo-q8" -> "最接近录音室；可用内置音色或你自己的声音样本。英文，较慢，约 1 GB。"
+            "kokoro", "kokoro-82m-v1.0" -> "54 种音色，其中 8 种中文。离线合成，随包内置。"
+            else -> blurb
+        }
+
+    /** The language codes this recogniser takes, or null where whisper's full list applies. */
+    val languages: List<String>?
+        get() = when (id) {
+            "sensevoice" -> listOf("zh", "yue", "en", "ja", "ko")
+            else -> null
+        }
+
+    /** Whether a language choice changes anything; Qwen3-ASR hears the language itself. */
+    val languageHint: Boolean get() = id != "qwen3-asr"
+
     companion object {
         fun from(json: JSONObject) = ModelInfo(
             id = json.optString("id"),
@@ -311,7 +368,7 @@ data class ModelInfo(
     }
 }
 
-data class VoiceItem(val id: Int, val name: String, val family: String)
+data class VoiceItem(val id: Int, val name: String, val family: String, val language: String? = null)
 
 /** `models.list`: what hears (captions), what reads aloud, and the voices. */
 data class ModelsInfo(val transcribers: List<ModelInfo>, val speech: List<ModelInfo>, val voices: List<VoiceItem>) {
@@ -322,7 +379,12 @@ data class ModelsInfo(val transcribers: List<ModelInfo>, val speech: List<ModelI
             transcribers = (json.optJSONArray("transcribers") ?: JSONArray()).objects().map(ModelInfo::from),
             speech = (json.optJSONArray("speech") ?: JSONArray()).objects().map(ModelInfo::from),
             voices = (json.optJSONArray("voices") ?: JSONArray()).objects().map {
-                VoiceItem(it.optInt("id"), it.optString("name"), it.optString("family"))
+                VoiceItem(
+                    it.optInt("id"),
+                    it.optString("name"),
+                    it.optString("family"),
+                    it.optString("language").ifBlank { null },
+                )
             },
         )
     }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,11 +26,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +62,7 @@ import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.PanelLabel
+import app.concat.editor.ui.components.OptionRow
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.icons.ConcatIcons
@@ -78,11 +83,25 @@ import org.json.JSONObject
 
 private val SPEEDS = listOf(0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0)
 
-/** Speed on a log rail from 0.1x to 10x, with the usual stops as chips. */
+/** Speed graphs the panel offers: `[at, speed]` pairs over the clip. */
+private val SPEED_CURVES = listOf(
+    "匀速" to null,
+    "先慢后快" to listOf(0.0 to 0.5, 0.5 to 1.0, 1.0 to 3.0),
+    "先快后慢" to listOf(0.0 to 3.0, 0.5 to 1.0, 1.0 to 0.5),
+    "慢快慢" to listOf(0.0 to 0.5, 0.25 to 1.0, 0.5 to 2.0, 0.75 to 1.0, 1.0 to 0.5),
+)
+
+/** Speed on a log rail from 0.1x to 10x, with the usual stops as chips and a few speed graphs. */
 @Composable
-fun SpeedPanel(clip: Clip, onApply: (Double) -> Unit, onClose: () -> Unit) {
+fun SpeedPanel(
+    clip: Clip,
+    onApply: (Double, Boolean?) -> Unit,
+    onCurve: (List<Pair<Double, Double>>?) -> Unit,
+    onClose: () -> Unit,
+) {
     // The rail is log2 of the speed, so 1x sits in the middle.
     var rail by remember(clip.id) { mutableFloatStateOf(log2(clip.speed).toFloat()) }
+    var keep by remember(clip.id) { mutableStateOf(clip.keepPitch) }
     ToolPanel("速度", onClose = onClose, onConfirm = onClose) {
         ValueSlider(
             "速度",
@@ -90,18 +109,41 @@ fun SpeedPanel(clip: Clip, onApply: (Double) -> Unit, onClose: () -> Unit) {
             log2(0.1).toFloat()..log2(10.0).toFloat(),
             { "%.2fx".format(2.0.pow(it.toDouble())) },
             onChange = { rail = it },
-            onDone = { onApply(roundSpeed(2.0.pow(rail.toDouble()))) },
+            onDone = { onApply(roundSpeed(2.0.pow(rail.toDouble())), null) },
         )
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            for (speed in SPEEDS) {
-                ChoiceChip(
-                    if (speed < 1) "${speed}x" else "${speed.toInt()}${if (speed % 1.0 != 0.0) ".5" else ""}x",
-                    selected = abs(clip.speed - speed) < 1e-3,
-                    onClick = {
-                        rail = log2(speed).toFloat()
-                        onApply(speed)
-                    },
-                )
+        OptionRow(
+            options = SPEEDS,
+            selected = SPEEDS.firstOrNull { abs(clip.speed - it) < 1e-3 },
+            label = { speed -> if (speed < 1) "${speed}x" else "${speed.toInt()}${if (speed % 1.0 != 0.0) ".5" else ""}x" },
+            onSelect = { speed ->
+                rail = log2(speed).toFloat()
+                onApply(speed, null)
+            },
+        )
+        SectionLabel("曲线")
+        val shown = SPEED_CURVES.indexOfFirst { (_, curve) ->
+            if (curve == null) clip.speedCurve.isEmpty()
+            else curve.size == clip.speedCurve.size &&
+                curve.zip(clip.speedCurve).all { (a, b) -> abs(a.first - b.first) < 1e-3 && abs(a.second - b.second) < 1e-3 }
+        }
+        OptionRow(
+            options = SPEED_CURVES,
+            selected = SPEED_CURVES.getOrNull(shown),
+            label = { it.first },
+            onSelect = { (_, curve) -> onCurve(curve) },
+        )
+        if (clip.speedCurve.isNotEmpty()) PanelLabel("现在是曲线；拖速度或点速度档会退回匀速。")
+        if (clip.kind.hasSound) {
+            SectionLabel("音调")
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                ChoiceChip("保持音调", selected = keep, onClick = {
+                    keep = true
+                    onApply(clip.speed, true)
+                })
+                ChoiceChip("磁带变调", selected = !keep, onClick = {
+                    keep = false
+                    onApply(clip.speed, false)
+                })
             }
         }
         PanelLabel("时长 ${"%.1f".format(clip.duration)} 秒，${"%.2f".format(clip.speed)} 倍速")
@@ -110,6 +152,71 @@ fun SpeedPanel(clip: Clip, onApply: (Double) -> Unit, onClose: () -> Unit) {
 
 private fun log2(value: Double) = ln(value.coerceAtLeast(1e-3)) / ln(2.0)
 private fun roundSpeed(value: Double) = (value * 100).toInt() / 100.0
+
+/** The frame under the playhead held for a chosen length. */
+@Composable
+fun FreezePanel(onApply: (Double) -> Unit, onClose: () -> Unit) {
+    var seconds by remember { mutableFloatStateOf(1.0f) }
+    ToolPanel("定格", onClose = onClose, onConfirm = onClose) {
+        PanelLabel("播放头停住的那一帧，按选定时长接在片段后面。")
+        ValueSlider("时长", seconds, 0.2f..10f, { "%.1fs".format(it) }, onChange = { seconds = it })
+        Button(onClick = {
+            onApply(seconds.toDouble())
+            onClose()
+        }, modifier = Modifier.fillMaxWidth()) { Text("在当前画面定格") }
+    }
+}
+
+private val KEY_EASES = listOf(
+    "线性" to listOf(0.0, 0.0, 1.0, 1.0),
+    "缓出" to listOf(0.16, 1.0, 0.3, 1.0),
+    "缓入缓出" to listOf(0.42, 0.0, 0.58, 1.0),
+)
+
+private val KEY_PROPERTIES = listOf(
+    "scale" to "缩放",
+    "offsetX" to "横向位置",
+    "offsetY" to "纵向位置",
+    "rotation" to "旋转",
+    "opacity" to "不透明度",
+)
+
+/** Each property keyed on its own, with the easing new points take. */
+@Composable
+fun KeyframePanel(
+    clip: Clip,
+    at: Double,
+    tolerance: Double,
+    onToggle: (String, org.json.JSONArray?) -> Unit,
+    onClear: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    var easeIndex by remember { mutableIntStateOf(0) }
+    ToolPanel("关键帧", onClose = onClose, onConfirm = onClose) {
+        PanelLabel("播放头在片段 ${(at * 100).toInt()}% 处；每个属性单独打点。")
+        SectionLabel("新点的缓动")
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            for ((index, ease) in KEY_EASES.withIndex()) {
+                ChoiceChip(ease.first, selected = easeIndex == index, onClick = { easeIndex = index })
+            }
+        }
+        for ((property, label) in KEY_PROPERTIES) {
+            val keys = clip.keys[property].orEmpty()
+            val here = keys.any { abs(it - at) <= tolerance }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(label, color = ConcatColors.fg, modifier = Modifier.weight(1f))
+                Text("${keys.size} 点", color = ConcatColors.fgMuted)
+                androidx.compose.material3.TextButton(onClick = {
+                    val ease = org.json.JSONArray().apply { KEY_EASES[easeIndex].second.forEach { put(it) } }
+                    onToggle(property, ease)
+                }) { Text(if (here) "删这点" else "打点") }
+                if (keys.isNotEmpty()) {
+                    androidx.compose.material3.TextButton(onClick = { onClear(property) }) { Text("清空") }
+                }
+            }
+        }
+    }
+}
 
 /** The clip's gain, 0 to 200%. */
 @Composable
@@ -152,6 +259,23 @@ fun FadePanel(clip: Clip, onApply: (Double, Double) -> Unit, onClose: () -> Unit
     }
 }
 
+/** Noise reduction across the sound: which model suits the scene, and how hard it works. */
+@Composable
+fun DenoisePanel(strength: Int, scene: String, onScene: (String) -> Unit, onApply: (Int) -> Unit, onOff: () -> Unit, onClose: () -> Unit) {
+    var value by remember { mutableFloatStateOf(strength.toFloat()) }
+    ToolPanel("降噪", onClose = onClose, onConfirm = onClose) {
+        SectionLabel("场景")
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            for ((id, label) in DENOISE_SCENES) {
+                ChoiceChip(label, selected = scene == id, onClick = { onScene(id) })
+            }
+        }
+        Text("强度越高越干净，越低越保留原声。", style = ConcatType.body, color = ConcatColors.fgMuted)
+        ValueSlider("降噪强度", value, 0f..100f, { "${it.toInt()}%" }, onChange = { value = it }, steps = 19, onDone = { onApply(value.toInt()) })
+        ChoiceChip("关闭降噪", selected = false, onClick = onOff)
+    }
+}
+
 val TEXT_COLOURS = listOf("#ffffff", "#000000", "#cbf53f", "#ffd60a", "#ff9f0a", "#ff375f", "#bf5af2", "#0a84ff", "#30d158")
 
 fun colourOf(hex: String): Color = try {
@@ -163,28 +287,51 @@ fun colourOf(hex: String): Color = try {
 /**
  * A title's words and look: a new one (at the playhead) or [existing]
  * restyled. The words in a field that takes the keyboard at once.
+ * Everything in the style is put together here and written on 保存.
  */
 @Composable
 fun TextPanel(
     existing: Clip?,
-    onSave: (content: String, size: Double, colour: String, weight: Double) -> Unit,
+    onSave: (JSONObject) -> Unit,
     onClose: () -> Unit,
     caption: Boolean = false,
+    loadFamilies: suspend () -> List<String> = { emptyList() },
 ) {
-    val style = existing?.text
-    var content by remember(existing?.id) { mutableStateOf(style?.optString("content") ?: "") }
+    val base = existing?.text
+    var style by remember(existing?.id) { mutableStateOf(JSONObject(base?.toString() ?: "{}")) }
+    var content by remember(existing?.id) { mutableStateOf(base?.optString("content") ?: "") }
     // The document's size is a fraction of the frame's height.
-    var size by remember(existing?.id) { mutableFloatStateOf((style?.optDouble("fontSize", 0.07) ?: 0.07).toFloat()) }
-    var colour by remember(existing?.id) { mutableStateOf(style?.optString("color", "#ffffff") ?: "#ffffff") }
-    var weight by remember(existing?.id) { mutableStateOf(style?.optDouble("fontWeight", 700.0) ?: 700.0) }
+    var size by remember(existing?.id) { mutableFloatStateOf((base?.optDouble("fontSize", 0.07) ?: 0.07).toFloat()) }
+    var line by remember(existing?.id) { mutableFloatStateOf((base?.optDouble("lineHeight", 1.2) ?: 1.2).toFloat()) }
+    var pickingFont by remember { mutableStateOf(false) }
+    var families by remember { mutableStateOf<List<String>>(emptyList()) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(existing?.id) { if (existing == null) focus.requestFocus() }
+    LaunchedEffect(Unit) { families = runCatching { loadFamilies() }.getOrDefault(emptyList()) }
+    fun put(block: (JSONObject) -> Unit) {
+        val next = JSONObject(style.toString())
+        block(next)
+        style = next
+        size = next.optDouble("fontSize", size.toDouble()).toFloat()
+        line = next.optDouble("lineHeight", line.toDouble()).toFloat()
+    }
     fun save() {
-        if (content.isNotBlank()) onSave(content.trim(), size.toDouble(), colour, weight)
+        if (content.isNotBlank()) {
+            val next = JSONObject(style.toString())
+                .put("content", content.trim())
+                .put("fontSize", size.toDouble())
+                .put("lineHeight", line.toDouble())
+            onSave(next)
+        }
         onClose()
     }
+    val weight = style.optDouble("fontWeight", 700.0)
+    val colour = style.optString("color", "#ffffff")
+    val align = style.optString("align", "center")
+    val strokeWidth = style.optDouble("strokeWidth", 0.0).toFloat()
+    val italic = style.optBoolean("italic")
 
-    ToolPanel(if (existing == null) "添加文字" else if (caption) "字幕" else "文字", onClose = onClose, onConfirm = ::save) {
+    ToolPanel(if (existing == null) "添加文字" else if (caption) "字幕" else "文字", onClose = onClose, onConfirm = ::save, modifier = Modifier.imePadding()) {
         if (caption) PanelLabel("文字属于这条字幕；样式会改变所有字幕。")
         BasicTextField(
             value = content,
@@ -204,12 +351,29 @@ fun TextPanel(
                 }
             },
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            ChoiceChip("常规", selected = weight < 600, onClick = { weight = 400.0 })
-            ChoiceChip("粗体", selected = weight >= 600 && weight < 800, onClick = { weight = 700.0 })
-            ChoiceChip("特粗", selected = weight >= 800, onClick = { weight = 900.0 })
+        SectionLabel("字体")
+        OutlinedButton(onClick = { pickingFont = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("字体：${style.optString("fontFamily").ifBlank { "默认" }}")
         }
-        ValueSlider("大小", size, 0.03f..0.2f, { "${(it * 100).toInt()}" }, onChange = { size = it })
+        if (pickingFont) {
+            FontPickerDialog(
+                families = families,
+                selected = style.optString("fontFamily"),
+                onPick = { family ->
+                    pickingFont = false
+                    put { it.put("fontFamily", family) }
+                },
+                onDismiss = { pickingFont = false },
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            ChoiceChip("常规", selected = weight < 600, onClick = { put { it.put("fontWeight", 400.0) } })
+            ChoiceChip("粗体", selected = weight >= 600 && weight < 800, onClick = { put { it.put("fontWeight", 700.0) } })
+            ChoiceChip("特粗", selected = weight >= 800, onClick = { put { it.put("fontWeight", 900.0) } })
+            ChoiceChip("斜体", selected = italic, onClick = { put { it.put("italic", !italic) } })
+        }
+        ValueSlider("大小", size, 0.03f..0.2f, { "${(it * 100).toInt()}%" }, onChange = { size = it })
+        SectionLabel("颜色")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for (hex in TEXT_COLOURS) {
                 val picked = hex.equals(colour, ignoreCase = true)
@@ -219,10 +383,46 @@ fun TextPanel(
                         .padding(if (picked) 4.dp else 0.dp)
                         .clip(CircleShape)
                         .background(colourOf(hex))
-                        .clickable { colour = hex },
+                        .clickable { put { it.put("color", hex) } },
                 )
             }
         }
+        SectionLabel("描边")
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            ChoiceChip("无", selected = strokeWidth <= 0.0005f, onClick = { put { it.put("strokeWidth", 0.0) } })
+            ChoiceChip("细", selected = strokeWidth in 0.0006f..0.006f, onClick = {
+                put {
+                    it.put("strokeWidth", 0.004)
+                    it.put("strokeColor", "#000000")
+                }
+            })
+            ChoiceChip("粗", selected = strokeWidth > 0.006f, onClick = {
+                put {
+                    it.put("strokeWidth", 0.008)
+                    it.put("strokeColor", "#000000")
+                }
+            })
+        }
+        SectionLabel("阴影与底板")
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            ChoiceChip("阴影", selected = style.optBoolean("shadow"), onClick = { put { it.put("shadow", !it.optBoolean("shadow")) } })
+            ChoiceChip("无底板", selected = style.optString("background").isBlank(), onClick = { put { it.put("background", "") } })
+            ChoiceChip("黑底", selected = style.optString("background").startsWith("#000000"), onClick = {
+                put {
+                    it.put("background", "#000000aa")
+                    it.put("backgroundRadius", 0.02)
+                    it.put("backgroundPaddingX", 0.02)
+                    it.put("backgroundPaddingY", 0.01)
+                }
+            })
+        }
+        SectionLabel("对齐")
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            ChoiceChip("左", selected = align == "left", onClick = { put { it.put("align", "left") } })
+            ChoiceChip("中", selected = align == "center", onClick = { put { it.put("align", "center") } })
+            ChoiceChip("右", selected = align == "right", onClick = { put { it.put("align", "right") } })
+        }
+        ValueSlider("行距", line, 0.8f..2.0f, { "%.1f".format(it) }, onChange = { line = it })
     }
 }
 
@@ -288,19 +488,18 @@ fun PackagePanel(
             }
             items(offered, key = { it.id }) { pkg ->
                 PackageTileSmall(
-                    name = pkg.name,
+                    name = zhPackageName(pkg.id, pkg.name),
                     tint = tileColour(pkg),
                     selected = pkg.id in applied,
                     enabled = clip != null || shelf == Shelf.Transitions,
-                ) { editor.applyPackage(pkg.kind, pkg.id, pkg.name) }
+                ) { editor.applyPackage(pkg.kind, pkg.id, zhPackageName(pkg.id, pkg.name)) }
             }
         }
         // The newest link's strength, live as the finger moves.
         val newest = links.maxByOrNull { if (it.first == "videoEffects") 1000 + it.second else it.second }
         val pkg = newest?.let { catalogue.find(it.third.id) }
         val knob = pkg?.params?.firstOrNull { it.key == pkg.intensity } ?: pkg?.params?.firstOrNull { it.type == "float" || it.type == "int" }
-        // A transition's knobs are the clip itself, changed by picking another.
-        if (clip != null && clip.kind != ClipKind.Transition && newest != null && pkg != null && knob != null) {
+        if (clip != null && newest != null && pkg != null && knob != null) {
             LinkStrength(clip, newest.first, newest.second, newest.third, pkg, knob, editor)
         }
     }
@@ -322,13 +521,21 @@ private fun LinkStrength(
     Column(Modifier.padding(horizontal = Spacing.lg)) {
         ValueSlider(
             // The effect's name says what its strength is; another knob is named after it.
-            if (knob.key == pkg.intensity) pkg.name else "${pkg.name} ${knob.label.lowercase()}",
+            if (knob.key == pkg.intensity) zhPackageName(pkg.id, pkg.name) else "${zhPackageName(pkg.id, pkg.name)} ${zhLabel(knob.label)}",
             value,
             low..high,
             { if (knob.type == "int" || knob.step >= 1) "%.0f%s".format(it, knob.unit) else "%.2f%s".format(it, knob.unit) },
             onChange = {
                 value = it
-                editor.setLink(clip.id, field, index, link.withParam(knob.key, it.toDouble()))
+                if (clip.kind == ClipKind.Transition) {
+                    // A transition's knobs are the clip itself: the whole set goes with the one moved.
+                    val params = JSONObject()
+                    link.params.forEach { (key, was) -> params.put(key, was) }
+                    params.put(knob.key, it.toDouble())
+                    editor.setTransitionParams(clip.id, params)
+                } else {
+                    editor.setLink(clip.id, field, index, link.withParam(knob.key, it.toDouble()))
+                }
             },
         )
     }
@@ -414,22 +621,44 @@ fun AspectPanel(view: ProjectView, onPick: (AspectChoice) -> Unit, onClose: () -
 private val BACKGROUNDS = listOf("#000000", "#ffffff", "#1e1e22", "#cbf53f", "#ff375f", "#0a84ff", "#ffd60a", "#bf5af2")
 
 @Composable
-fun BackgroundPanel(onPick: (JSONObject) -> Unit, onClose: () -> Unit) {
+fun BackgroundPanel(onPick: (JSONObject) -> Unit, onPicture: (android.net.Uri?) -> Unit, onClose: () -> Unit) {
+    var blur by remember { mutableFloatStateOf(0.6f) }
+    var hex by remember { mutableStateOf("") }
+    val valid = Regex("^#[0-9a-fA-F]{6}$").matches(hex)
+    val pickPicture = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
+    ) { uri -> if (uri != null) onPicture(uri) }
     ToolPanel("背景", onClose = onClose, onConfirm = onClose) {
         PanelLabel("位于主轨道下方，画面没铺满时的背景。")
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            ChoiceChip("无", selected = false, onClick = { onPick(JSONObject().put("kind", "none")) })
+            ChoiceChip("图片", selected = false, onClick = {
+                pickPicture.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+            })
+        }
+        SectionLabel("模糊主画面")
+        ValueSlider("模糊", blur, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { blur = it }, onDone = {
+            onPick(JSONObject().put("kind", "blur").put("amount", blur.toDouble()))
+        })
+        SectionLabel("颜色")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(Radii.sm)).background(ConcatColors.raised)
-                    .clickable { onPick(JSONObject().put("kind", "blur").put("amount", 0.6)) },
-                contentAlignment = Alignment.Center,
-            ) { Text("模糊", style = ConcatType.caption, color = ConcatColors.fg) }
-            for (hex in BACKGROUNDS) {
+            for (colour in BACKGROUNDS) {
                 Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(Radii.sm)).background(colourOf(hex))
+                    Modifier.size(40.dp).clip(RoundedCornerShape(Radii.sm)).background(colourOf(colour))
                         .border(1.dp, ConcatColors.lineStrong, RoundedCornerShape(Radii.sm))
-                        .clickable { onPick(JSONObject().put("kind", "color").put("color", hex)) },
+                        .clickable { onPick(JSONObject().put("kind", "color").put("color", colour)) },
                 )
             }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            androidx.compose.material3.OutlinedTextField(
+                value = hex,
+                onValueChange = { hex = it.trim() },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text("任意颜色 #RRGGBB") },
+            )
+            ChoiceChip("用这个", selected = false, onClick = { if (valid) onPick(JSONObject().put("kind", "color").put("color", hex)) })
         }
     }
 }

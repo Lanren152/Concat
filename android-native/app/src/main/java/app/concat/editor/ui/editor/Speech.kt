@@ -4,116 +4,318 @@
 package app.concat.editor.ui.editor
 
 import android.app.Application
+import android.media.MediaPlayer
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import app.concat.editor.ConcatApplication
 import app.concat.editor.api.JobTracker
 import app.concat.editor.api.errorMessage
 import app.concat.editor.api.wasCancelled
+import app.concat.editor.cloud.EdgeTts
 import app.concat.editor.concat
+import app.concat.editor.speech.MsEmbeddedTts
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.components.OptionRow
 import app.concat.editor.ui.components.ToolPanel
+import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.theme.ConcatColors
+import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 data class SpeechUi(
     val text: String = "",
-    val model: String? = null,
-    val voice: Int? = null,
+    /** Which engine reads: "embedded" (offline Microsoft), "edge" (online), "cloud" (MiMo), or "system". */
+    val source: String = "embedded",
+    val msVoice: String = MsEmbeddedTts.DEFAULT.folder,
+    val edgeVoice: String = EdgeTts.DEFAULT.id,
     val speed: Float = 1f,
+    val cloudVoice: String = "mimo_default",
+    /** Whether a Xiaomi MiMo key is on file, read when the sheet opens. */
+    val cloudReady: Boolean = false,
     val running: Boolean = false,
+    /** The voice being auditioned, by its Chinese label; null when nothing plays. */
+    val previewing: String? = null,
     val stage: String = "",
     val fraction: Float = 0f,
+    /** The title clip this sheet reads for; null for free text. */
+    val textClip: String? = null,
+    /** Whether [textClip] already has a read-aloud sound linked to it. */
+    val linked: Boolean = false,
+    /** The title's words changed after its sound was made. */
+    val stale: Boolean = false,
     val error: String? = null,
+    val note: String? = null,
 )
 
 /**
- * Text read aloud: `speech.speak` as a job, then the file it wrote
- * imported and placed at the playhead as it was when Speak was pressed.
+ * Text read aloud, from Microsoft's embedded voices (the default, fully
+ * offline), Microsoft's free online read-aloud voices, Xiaomi MiMo's cloud,
+ * or the phone's own TTS engine; the file it makes is imported and placed at
+ * the playhead as it was when the button was pressed. Every voice is
+ * auditioned first: one short line, cached after the first time.
  */
 class SpeechViewModel(application: Application, private val path: String) : AndroidViewModel(application) {
     private val api = application.concat.api
-    private val _ui = MutableStateFlow(SpeechUi())
+    private val _ui = MutableStateFlow(SpeechUi(cloudVoice = app.concat.editor.cloud.MiMoTts.voice(application)))
     val ui: StateFlow<SpeechUi> = _ui
     private val tracker = JobTracker("speech", ::handle)
     private var editor: EditorViewModel? = null
     private var at = 0.0
     private var finished: (() -> Unit)? = null
+    private var cloudJob: Job? = null
+    private var msJob: Job? = null
+    private var previewJob: Job? = null
+    private var player: MediaPlayer? = null
+    private var systemTarget: String? = null
 
     init {
         viewModelScope.launch { api.rawEvents.collect { tracker.offer(it) } }
     }
+
+    private fun app() = getApplication<Application>()
 
     private fun handle(event: JSONObject) {
         when (event.optString("event")) {
             "speech.progress" -> _ui.update { it.copy(stage = event.optString("stage"), fraction = event.optDouble("fraction", 0.0).toFloat()) }
             "speech.done" -> {
                 tracker.stop()
+                val spoken = _ui.value.text
                 _ui.update { it.copy(running = false, text = "") }
-                editor?.placeSound(event.optString("file"), at, "朗读")
+                val file = event.optString("file")
+                val target = systemTarget
+                systemTarget = null
+                if (target != null && file.isNotBlank()) {
+                    val linked = editor?.speechLink(target)?.audioId
+                        ?.let { editor?.ui?.value?.view?.clip(it) } != null
+                    val seconds = editor?.placeSpeechForText(target, File(file), "system", "system", spoken) ?: 0.0
+                    val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
+                    _ui.update { it.copy(linked = true, stale = false, note = if (linked) "已替换朗读音频$howLong，放在原处。" else "已生成朗读音频$howLong。") }
+                    editor?.announce(if (linked) "朗读音频已替换$howLong。" else "朗读音频已生成$howLong。")
+                } else {
+                    editor?.placeSound(file, at, "朗读")
+                }
                 finished?.invoke()
                 finished = null
             }
             "speech.failed" -> {
                 tracker.stop()
+                systemTarget = null
                 _ui.update { it.copy(running = false, error = if (event.wasCancelled()) null else event.errorMessage()) }
             }
         }
     }
 
     fun setText(text: String) = _ui.update { it.copy(text = text) }
-    fun chooseModel(id: String) = _ui.update { it.copy(model = id) }
-    fun chooseVoice(id: Int) = _ui.update { it.copy(voice = id) }
+    fun setSource(source: String) = _ui.update { it.copy(source = source) }
+    fun chooseMsVoice(folder: String) = _ui.update { it.copy(msVoice = folder) }
+    fun chooseEdgeVoice(id: String) = _ui.update { it.copy(edgeVoice = id) }
     fun setSpeed(speed: Float) = _ui.update { it.copy(speed = speed) }
+    fun setCloudVoice(voice: String) {
+        app.concat.editor.cloud.MiMoTts.setVoice(app(), voice)
+        _ui.update { it.copy(cloudVoice = voice) }
+    }
 
+    /** Re-reads whether a key is on file: the settings page may have just set one. */
+    fun refreshCloud() = _ui.update { it.copy(cloudReady = app.concat.editor.cloud.MiMoTts.hasKey(app())) }
+
+    /**
+     * Points the sheet at a title clip: fills in its words, the voice its
+     * sound was made with, and whether the words changed since. A null
+     * target is free text, as the "文字转语音" menu opens it.
+     */
+    fun target(editor: EditorViewModel, textId: String?) {
+        if (textId == null) {
+            _ui.update { it.copy(textClip = null, linked = false, stale = false, note = null, error = null) }
+            return
+        }
+        val clip = editor.ui.value.view?.clip(textId) ?: return
+        val words = clip.text?.optString("content").orEmpty()
+        val link = editor.speechLink(textId)
+        _ui.update { ui ->
+            val source = link?.source?.takeIf { it in SOURCES } ?: ui.source
+            ui.copy(
+                textClip = textId,
+                text = words.ifBlank { ui.text },
+                source = source,
+                linked = link != null,
+                stale = link != null && link.text != words,
+                msVoice = if (source == "embedded" && link != null) link.voice else ui.msVoice,
+                edgeVoice = if (source == "edge" && link != null) link.voice else ui.edgeVoice,
+                cloudVoice = if (source == "cloud" && link != null) link.voice else ui.cloudVoice,
+                error = null,
+                note = null,
+            )
+        }
+    }
+
+    /** The start button: whichever source is chosen reads the text. */
     fun speak(editor: EditorViewModel, done: () -> Unit) {
+        if (_ui.value.text.isBlank()) return
+        when (_ui.value.source) {
+            "embedded" -> speakEmbedded(editor, done)
+            "edge" -> speakEdge(editor, done)
+            "cloud" -> speakCloud(editor, done)
+            else -> speakSystem(editor, done)
+        }
+    }
+
+    /** Microsoft's free read-aloud voice: text out, mp3 back, no key. */
+    private fun speakEdge(editor: EditorViewModel, done: () -> Unit) {
         val now = _ui.value
-        val model = now.model ?: return
-        val voice = now.voice ?: 0
-        if (now.text.isBlank()) return
         this.editor = editor
         at = editor.ui.value.position
         finished = done
+        _ui.update { it.copy(running = true, stage = "正在请求微软语音", fraction = 0f, error = null, note = null) }
+        editor.announce("正在请求微软语音，请稍候。")
+        cloudJob = viewModelScope.launch {
+            try {
+                val audio = EdgeTts.synthesize(now.text.trim(), now.edgeVoice, now.speed)
+                val target = now.textClip
+                val linked = target != null && editor.speechLink(target)?.audioId
+                    ?.let { editor.ui.value.view?.clip(it) } != null
+                val seconds = if (target != null) {
+                    editor.placeSpeechBytes(target, audio, "mp3", "微软语音", "edge", now.edgeVoice, now.text.trim())
+                } else {
+                    editor.placeSoundBytes(audio, "mp3", at, "微软语音", "微软语音")
+                }
+                val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
+                val size = "${(audio.size + 1023) / 1024} KB"
+                val note = if (linked) "已替换朗读音频$howLong（$size），放在原处。" else "已生成微软语音$howLong（$size），放在播放头处。"
+                _ui.update { it.copy(running = false, text = "", stage = "", note = note, linked = target != null, stale = false) }
+                editor.announce(if (linked) "朗读音频已替换$howLong。" else "微软语音已生成$howLong，已放到播放头位置。")
+                finished?.invoke()
+                finished = null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val message = error.message ?: "微软语音失败。"
+                _ui.update { it.copy(running = false, error = message) }
+                editor.announce("微软语音失败：$message")
+            }
+        }
+    }
+
+    /** Microsoft's embedded voice: the model runs on the phone, offline. */
+    private fun speakEmbedded(editor: EditorViewModel, done: () -> Unit) {
+        val now = _ui.value
+        val voice = MsEmbeddedTts.VOICES.firstOrNull { it.folder == now.msVoice } ?: MsEmbeddedTts.DEFAULT
+        this.editor = editor
+        at = editor.ui.value.position
+        finished = done
+        val firstUse = !MsEmbeddedTts.ready(app(), voice)
+        _ui.update {
+            it.copy(
+                running = true,
+                stage = if (firstUse) "首次使用，正在解包语音" else "正在本机合成",
+                fraction = 0f, error = null, note = null,
+            )
+        }
+        editor.announce(if (firstUse) "首次使用，正在解包微软离线语音，请稍候。" else "正在用微软离线语音合成，请稍候。")
+        msJob = viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    val tmp = File(app().cacheDir, "ms-voice-${System.nanoTime()}.wav")
+                    try {
+                        MsEmbeddedTts.synthesize(app(), voice, now.speed, now.text.trim(), tmp)
+                        tmp.readBytes()
+                    } finally {
+                        tmp.delete()
+                    }
+                }
+                val target = now.textClip
+                val linked = target != null && editor.speechLink(target)?.audioId
+                    ?.let { editor.ui.value.view?.clip(it) } != null
+                val seconds = if (target != null) {
+                    editor.placeSpeechBytes(target, bytes, "wav", "微软离线", "embedded", voice.folder, now.text.trim())
+                } else {
+                    editor.placeSoundBytes(bytes, "wav", at, "朗读", "微软离线")
+                }
+                val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
+                val note = if (linked) "已替换朗读音频$howLong，放在原处。" else "已用微软离线语音生成$howLong，放在播放头处。"
+                _ui.update { it.copy(running = false, text = "", stage = "", note = note, linked = target != null, stale = false) }
+                editor.announce(if (linked) "朗读音频已替换$howLong。" else "微软离线语音已生成$howLong，已放到播放头位置。")
+                finished?.invoke()
+                finished = null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val message = error.message ?: "本机合成失败。"
+                _ui.update { it.copy(running = false, error = message) }
+                editor.announce("本机合成失败：$message")
+            } finally {
+                msJob = null
+            }
+        }
+    }
+
+    /** The phone's own TTS engine, through the engine's "system-voice" model. */
+    private fun speakSystem(editor: EditorViewModel, done: () -> Unit) {
+        val now = _ui.value
+        this.editor = editor
+        at = editor.ui.value.position
+        systemTarget = now.textClip
+        finished = done
         _ui.update { it.copy(running = true, stage = "starting", fraction = 0f, error = null) }
-        tracker.expect()
+        val voice = 3000
         viewModelScope.launch {
             try {
-                tracker.start(api.speechSpeak(path, now.text.trim(), model, voice, now.speed.toDouble()))
+                tracker.expect()
+                tracker.start(api.speechSpeak(path, now.text.trim(), "system-voice", voice, now.speed.toDouble()))
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -123,7 +325,156 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
         }
     }
 
+    /** The same words from Xiaomi MiMo's cloud, as mp3, then placed like any read-aloud. */
+    private fun speakCloud(editor: EditorViewModel, done: () -> Unit) {
+        val now = _ui.value
+        val key = app.concat.editor.cloud.MiMoTts.key(app())
+        if (key.isBlank()) {
+            _ui.update { it.copy(error = "先在设置里填写小米 MiMo API Key。") }
+            editor.announce("还没有填小米 MiMo API Key，云端语音无法生成。")
+            return
+        }
+        this.editor = editor
+        at = editor.ui.value.position
+        finished = done
+        _ui.update { it.copy(running = true, stage = "正在请求云端语音", fraction = 0f, error = null, note = null) }
+        editor.announce("正在请求小米云端语音，请稍候。")
+        cloudJob = viewModelScope.launch {
+            try {
+                val audio = app.concat.editor.cloud.MiMoTts.synthesize(key, now.text.trim(), now.cloudVoice)
+                val target = now.textClip
+                val linked = target != null && editor.speechLink(target)?.audioId
+                    ?.let { editor.ui.value.view?.clip(it) } != null
+                val seconds = if (target != null) {
+                    editor.placeSpeechBytes(target, audio, "mp3", "云端语音", "cloud", now.cloudVoice, now.text.trim())
+                } else {
+                    editor.placeSoundBytes(audio, "mp3", at, "云端语音")
+                }
+                val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
+                val size = "${(audio.size + 1023) / 1024} KB"
+                val note = if (linked) "已替换朗读音频$howLong（$size），放在原处。" else "已生成云端语音$howLong（$size），放在播放头处。"
+                _ui.update { it.copy(running = false, text = "", stage = "", note = note, linked = target != null, stale = false) }
+                editor.announce(if (linked) "朗读音频已替换$howLong。" else "云端语音已生成$howLong，已放到播放头位置。")
+                finished?.invoke()
+                finished = null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val message = error.message ?: "云端语音失败。"
+                _ui.update { it.copy(running = false, error = message) }
+                editor.announce("云端语音失败：$message")
+            }
+        }
+    }
+
+    /** Auditions a Microsoft voice: one short line, cached after the first request. */
+    fun previewEdge(editor: EditorViewModel, voice: EdgeTts.Voice) = preview(editor, voice.label) {
+        val cache = File(app().cacheDir, "edge-${voice.id}.mp3")
+        if (cache.isFile && cache.length() > 0) {
+            cache
+        } else {
+            val bytes = EdgeTts.synthesize(MsEmbeddedTts.SAMPLE_TEXT, voice.id, 1f)
+            cache.writeBytes(bytes)
+            cache
+        }
+    }
+
+    /** Auditions an offline Microsoft voice: one short line, cached after the first synthesis. */
+    fun previewEmbedded(editor: EditorViewModel, voice: MsEmbeddedTts.Voice) = preview(editor, voice.label) {
+        val cache = File(app().cacheDir, "ms-${voice.folder}.wav")
+        if (cache.isFile && cache.length() > 0) {
+            cache
+        } else {
+            MsEmbeddedTts.synthesize(app(), voice, 1f, MsEmbeddedTts.SAMPLE_TEXT, cache)
+            cache
+        }
+    }
+
+    /** Auditions the phone's voice: one short line, synthesised now. */
+    fun previewSystem(editor: EditorViewModel) = preview(editor, "手机默认") {
+        val file = File(app().cacheDir, "preview-system.wav")
+        val voice = (app() as? ConcatApplication)?.phoneVoice
+            ?: error("手机朗读还没有准备好。")
+        voice.say(MsEmbeddedTts.SAMPLE_TEXT, file.absolutePath, 1f)?.let { error(it) }
+        file
+    }
+
+    /** Auditions a MiMo voice: one short line through the cloud, billed like any request. */
+    fun previewCloud(editor: EditorViewModel, id: String, label: String) {
+        val key = app.concat.editor.cloud.MiMoTts.key(app())
+        if (key.isBlank()) {
+            _ui.update { it.copy(error = "先在设置里填写小米 MiMo API Key。") }
+            editor.announce("还没有填小米 MiMo API Key。")
+            return
+        }
+        preview(editor, label) {
+            val audio = app.concat.editor.cloud.MiMoTts.synthesize(key, MsEmbeddedTts.SAMPLE_TEXT, id)
+            File(app().cacheDir, "preview-cloud-${id}.mp3").apply { writeBytes(audio) }
+        }
+    }
+
+    private fun preview(editor: EditorViewModel, label: String, work: suspend () -> File) {
+        if (_ui.value.previewing != null) return
+        _ui.update { it.copy(previewing = label, error = null, note = null) }
+        editor.announce("正在试听 $label。")
+        previewJob = viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { work() }
+                play(file)
+                _ui.update { it.copy(previewing = null, note = "正在试听 $label。") }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val message = error.message ?: "试听失败。"
+                _ui.update { it.copy(previewing = null, error = message) }
+                editor.announce("试听失败：$message")
+            } finally {
+                previewJob = null
+            }
+        }
+    }
+
+    private fun play(file: File) {
+        stopPlayback()
+        player = MediaPlayer().apply {
+            setDataSource(file.absolutePath)
+            setOnCompletionListener {
+                stopPlayback()
+                _ui.update { it.copy(note = null) }
+            }
+            setOnErrorListener { _, _, _ ->
+                stopPlayback()
+                _ui.update { it.copy(note = null) }
+                true
+            }
+            prepare()
+            start()
+        }
+    }
+
+    private fun stopPlayback() {
+        val old = player ?: return
+        player = null
+        runCatching { old.stop() }
+        old.release()
+    }
+
     fun cancel() {
+        stopPlayback()
+        msJob?.let { job ->
+            msJob = null
+            finished = null
+            job.cancel()
+            _ui.update { it.copy(running = false) }
+            return
+        }
+        cloudJob?.let { job ->
+            cloudJob = null
+            finished = null
+            job.cancel()
+            _ui.update { it.copy(running = false) }
+            return
+        }
         val job = tracker.job ?: return
         finished = null
         viewModelScope.launch {
@@ -139,81 +490,158 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
     /** The sheet closed: what finishes still lands, the sheet just is not there to close. */
     fun detach() {
         finished = null
+        stopPlayback()
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SpeechSheet(speech: SpeechViewModel, editor: EditorViewModel, onDismiss: () -> Unit) {
-    val ui by speech.ui.collectAsStateWithLifecycle()
-    val store = editor.models
-    val models by store.state.collectAsStateWithLifecycle()
-    val model = models.info.speech.firstOrNull { it.id == ui.model }
-    val voices = models.info.voices.filter { model == null || it.family == model.family }
+private val SOURCES = listOf("embedded", "edge", "cloud", "system")
+private val SOURCE_LABELS = listOf("微软离线", "微软免费", "小米 MiMo", "系统语音")
 
-    LaunchedEffect(Unit) { store.refresh() }
-    LaunchedEffect(models.info.speech) {
-        if (ui.model == null || models.info.speech.none { it.id == ui.model && it.downloaded }) {
-            models.info.speech.firstOrNull { it.downloaded }?.let { speech.chooseModel(it.id) }
-        }
+/** One voice in the pill row: what it says, and what tapping it and its 试听 do. */
+private data class VoiceChoice(
+    val key: String,
+    val label: String,
+    val selected: Boolean,
+    val ready: Boolean,
+    val select: () -> Unit,
+    val preview: () -> Unit,
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SpeechSheet(
+    speech: SpeechViewModel,
+    editor: EditorViewModel,
+    onDismiss: () -> Unit,
+    textClipId: String? = null,
+) {
+    val ui by speech.ui.collectAsStateWithLifecycle()
+    val context = editor.getApplication<Application>()
+    val canStart = ui.text.isNotBlank() && when (ui.source) {
+        "cloud" -> ui.cloudReady
+        else -> true
     }
-    LaunchedEffect(ui.model, voices) {
-        if (voices.none { it.id == ui.voice }) voices.firstOrNull()?.let { speech.chooseVoice(it.id) }
-    }
+
+    LaunchedEffect(textClipId) { speech.target(editor, textClipId) }
+    LaunchedEffect(Unit) { speech.refreshCloud() }
     val close = {
         speech.detach()
         onDismiss()
     }
+    val choices: List<VoiceChoice> = when (ui.source) {
+        "edge" -> EdgeTts.VOICES.map { voice ->
+            VoiceChoice(
+                voice.id, voice.label, ui.edgeVoice == voice.id, !ui.running,
+                { speech.chooseEdgeVoice(voice.id) },
+                { speech.previewEdge(editor, voice) },
+            )
+        }
+        "embedded" -> MsEmbeddedTts.VOICES.map { voice ->
+            VoiceChoice(
+                voice.folder, voice.label, ui.msVoice == voice.folder, !ui.running,
+                { speech.chooseMsVoice(voice.folder) },
+                { speech.previewEmbedded(editor, voice) },
+            )
+        }
+        "cloud" -> app.concat.editor.cloud.MiMoTts.VOICES.map { (id, label) ->
+            VoiceChoice(
+                id, label, ui.cloudVoice == id, ui.cloudReady && !ui.running,
+                { speech.setCloudVoice(id) },
+                { speech.previewCloud(editor, id, label) },
+            )
+        }
+        else -> listOf(
+            VoiceChoice("system", "手机默认", true, !ui.running, {}, { speech.previewSystem(editor) }),
+        )
+    }
 
-    ToolPanel("文字转语音", onClose = close, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+    ToolPanel("文字转语音", onClose = close, scroll = false, padding = PaddingValues(0.dp)) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding().heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            ui.error?.let { Text(it, color = ConcatColors.warn, fontSize = 12.sp) }
-            OutlinedTextField(
-                value = ui.text,
-                onValueChange = speech::setText,
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("要朗读的内容") },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                minLines = 3,
-                maxLines = 8,
-                enabled = !ui.running,
-            )
-            SectionLabel("模型")
-            ModelPicker(models.info.speech, ui.model, models.downloads, { speech.chooseModel(it.id) }, store::download)
-            if (voices.isNotEmpty()) {
-                SectionLabel("声音")
-                ChoiceChips(voices.map { it.id }, ui.voice ?: -1, { id -> voiceName(voices.first { it.id == id }.name) }, speech::chooseVoice)
+            ui.error?.let {
+                Text(it, color = ConcatColors.warn, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SectionLabel("速度")
-                Spacer(Modifier.weight(1f))
-                Text("%.2fx".format(ui.speed), color = Palette.accent, fontSize = 12.sp)
+            SectionLabel("音源")
+            ChoiceChips(SOURCES, ui.source, { id -> SOURCE_LABELS[SOURCES.indexOf(id)] }, { id ->
+                speech.setSource(id)
+                speech.refreshCloud()
+            })
+            if (ui.source == "cloud" && !ui.cloudReady) {
+                Text("还没填小米 MiMo API Key，去设置里填。", color = ConcatColors.warn, fontSize = 12.sp)
             }
-            Slider(value = ui.speed, onValueChange = speech::setSpeed, valueRange = 0.5f..2f, steps = 5, modifier = Modifier.semantics { contentDescription = "速度" })
-            if (ui.running) {
-                JobProgress(ui.stage, ui.fraction)
-                OutlinedButton(onClick = speech::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
-            } else {
+            if (ui.source == "embedded") {
+                Text("微软离线语音不用联网；首次使用会解包，之后直接合成。小甄、云哲说繁体中文。", color = Palette.muted, fontSize = 11.sp)
+            }
+            if (ui.source == "edge") {
+                Text("微软语音免费、不用 Key，需要联网；文字会发到微软的服务器。", color = Palette.muted, fontSize = 11.sp)
+            }
+
+            Row(verticalAlignment = Alignment.Top) {
+                OutlinedTextField(
+                    value = ui.text,
+                    onValueChange = speech::setText,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("要朗读的内容") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    minLines = 2,
+                    maxLines = 4,
+                    enabled = !ui.running,
+                )
+                Spacer(Modifier.width(8.dp))
                 Button(
-                    onClick = { speech.speak(editor, onDismiss) },
-                    enabled = ui.text.isNotBlank() && model?.downloaded == true,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("朗读并放在播放头处") }
+                    onClick = { if (ui.running) speech.cancel() else speech.speak(editor) { onDismiss() } },
+                    enabled = ui.running || canStart,
+                    modifier = Modifier.width(80.dp).height(56.dp),
+                ) { Text(if (ui.running) "取消" else "开始") }
+            }
+            if (ui.running) JobProgress(ui.stage, ui.fraction)
+            if (ui.textClip != null) {
+                Text(
+                    when {
+                        ui.stale -> "文字改过了，现有的朗读还是旧内容。再点开始会替换成新的朗读。"
+                        ui.linked -> "这段文字已经配过朗读，换音色再点开始会直接替换原来的音频。"
+                        else -> "开始后会在文字下面放一段朗读，跟这段文字对齐。"
+                    },
+                    color = if (ui.stale) ConcatColors.warn else Palette.muted,
+                    fontSize = 11.sp,
+                )
+            }
+
+            SectionLabel("声音")
+            if (ui.source == "embedded" && !MsEmbeddedTts.ready(context, MsEmbeddedTts.VOICES.firstOrNull { it.folder == ui.msVoice } ?: MsEmbeddedTts.DEFAULT)) {
+                Text("离线语音首次使用会在本机解包，需要一会儿。", color = Palette.muted, fontSize = 12.sp)
+            }
+            OptionRow(
+                options = choices,
+                selected = choices.firstOrNull { it.selected },
+                label = { it.label },
+                onSelect = { choice ->
+                    choice.select()
+                    choice.preview()
+                },
+                enabled = { it.ready },
+            )
+
+            if (ui.source != "cloud") {
+                ValueSlider(
+                    label = "语速",
+                    value = ui.speed,
+                    range = 0.5f..2f,
+                    describe = { "%.2fx".format(it) },
+                    onChange = speech::setSpeed,
+                    steps = 14,
+                )
+            }
+            if (ui.source == "cloud") {
+                Text("云端语音会把文字发到小米服务器，按字符计费；试听也会调用一次接口。", color = Palette.muted, fontSize = 11.sp)
+            }
+
+            ui.note?.let {
+                Text(it, color = ConcatColors.fg, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
             Spacer(Modifier.navigationBarsPadding().padding(bottom = 8.dp))
         }
     }
-}
-
-/**
- * A voice's name as a person says it: "bf_ruth" is Ruth (the prefix is
- * its accent and gender), the phone's voice is the phone's.
- */
-internal fun voiceName(name: String): String = when (name) {
-    "system_default" -> "手机默认"
-    "chatterbox_clone" -> "所选片段的声音"
-    else -> name.substringAfter('_').replaceFirstChar { it.uppercase() }
 }

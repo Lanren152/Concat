@@ -4,6 +4,7 @@
 package app.concat.editor.media
 
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.getValue
@@ -13,8 +14,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import app.concat.editor.api.ConcatApi
 import app.concat.editor.api.Peaks
+import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -35,7 +39,12 @@ data class RangeKey(val file: String, val from: Double, val to: Double, val heig
  * block: a miss starts the request and returns what it has, and
  * [version] changes when something lands so whatever drew it draws again.
  */
-class MediaCache(private val api: ConcatApi, private val scope: CoroutineScope) {
+class MediaCache(
+    private val api: ConcatApi,
+    private val scope: CoroutineScope,
+    /** Where strips are kept between runs, so an evicted one comes back without the engine. */
+    private val disk: File? = null,
+) {
     /** Read by whatever draws from the cache, so a load redraws it. */
     var version by mutableIntStateOf(0)
         private set
@@ -48,34 +57,43 @@ class MediaCache(private val api: ConcatApi, private val scope: CoroutineScope) 
     }
     private val peaks = LruCache<String, Peaks>(48)
     private val pending = HashSet<Any>()
-    private val refused = HashSet<Any>()
+    /** When a failed ask may be tried again, and how many times it has failed. */
+    private val retry = HashMap<Any, Pair<Long, Int>>()
     private val gate = Semaphore(2)
+
+    init {
+        if (disk != null) scope.launch(Dispatchers.IO) { prune(disk) }
+    }
 
     /** The strip for [key], or the nearest one held for the same stretch, or null while it loads. */
     fun strip(key: StripKey): ImageBitmap? {
         strips.get(key)?.let { return it }
-        if (key !in pending && key !in refused) {
+        if (key !in pending && mayAsk(key)) {
             pending += key
             scope.launch(Dispatchers.Main) {
+                var wait = 0L
                 try {
-                    val image = gate.withPermit {
-                        val bytes = api.mediaFilmstrip(key.file, key.from, key.to, key.count, key.height)
-                        withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-                    }
+                    val image = gate.withPermit { load(key) }
                     if (image != null) {
+                        retry.remove(key)
                         strips.put(key, image)
                         nearest.put(key.range, image)
                         version++
                     } else {
-                        refused += key
+                        wait = failed(key)
                     }
                 } catch (error: Exception) {
                     // An engine without the method, a file that will not decode:
-                    // the clip keeps its plain colour.
+                    // the clip keeps its plain colour until a later try lands.
                     Log.w(TAG, "no filmstrip for ${key.file}: ${error.message}")
-                    refused += key
+                    wait = failed(key)
                 } finally {
                     pending -= key
+                }
+                if (wait > 0) {
+                    // Nothing draws while paused; nudge the redraw that asks again.
+                    delay(wait)
+                    version++
                 }
             }
         }
@@ -86,27 +104,91 @@ class MediaCache(private val api: ConcatApi, private val scope: CoroutineScope) 
     fun peaks(projectPath: String?, file: String): Peaks? {
         peaks.get(file)?.let { return it }
         val key = "peaks:$file"
-        if (key !in pending && key !in refused) {
+        if (key !in pending && mayAsk(key)) {
             pending += key
             scope.launch(Dispatchers.Main) {
+                var wait = 0L
                 try {
                     val outline = gate.withPermit { api.mediaPeaks(projectPath, file, PER_SECOND) }
+                    retry.remove(key)
                     peaks.put(file, outline)
                     version++
                 } catch (error: Exception) {
                     Log.w(TAG, "no peaks for $file: ${error.message}")
-                    refused += key
+                    wait = failed(key)
                 } finally {
                     pending -= key
+                }
+                if (wait > 0) {
+                    delay(wait)
+                    version++
                 }
             }
         }
         return null
     }
 
+    /** Whether [key] may be asked for now: not while another ask is due anyway. */
+    private fun mayAsk(key: Any): Boolean {
+        val next = retry[key]?.first ?: return true
+        return SystemClock.uptimeMillis() >= next
+    }
+
+    /** Records a miss: backs off 2s, 4s, 8s, 16s and then every 30s; answers the wait. */
+    private fun failed(key: Any): Long {
+        val count = (retry[key]?.second ?: 0) + 1
+        val wait = minOf(2000L shl (count - 1).coerceAtMost(4), 30_000L)
+        retry[key] = SystemClock.uptimeMillis() + wait to count
+        return wait
+    }
+
+    /** A strip from disk if it is there, else from the engine, then kept on disk. */
+    private suspend fun load(key: StripKey): ImageBitmap? {
+        val file = diskFile(key)
+        if (file != null && file.isFile) {
+            val held = withContext(Dispatchers.IO) {
+                BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+            }
+            if (held != null) return held
+        }
+        val bytes = api.mediaFilmstrip(key.file, key.from, key.to, key.count, key.height)
+        return withContext(Dispatchers.Default) {
+            val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            if (image != null && file != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        file.parentFile?.mkdirs()
+                        file.writeBytes(bytes)
+                    }
+                }
+            }
+            image
+        }
+    }
+
+    private fun diskFile(key: StripKey): File? {
+        val dir = disk ?: return null
+        val digest = MessageDigest.getInstance("SHA-1")
+            .digest("${key.file}|${key.from}|${key.to}|${key.count}|${key.height}".toByteArray())
+        return File(dir, digest.joinToString("") { "%02x".format(it) } + ".png")
+    }
+
+    /** Keeps the folder under its budget, oldest first: a cache, not a store. */
+    private fun prune(dir: File) {
+        val files = dir.listFiles()?.filter { it.isFile } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= DISK_BYTES) return
+        for (file in files.sortedBy { it.lastModified() }) {
+            if (total <= DISK_BYTES) break
+            total -= file.length()
+            file.delete()
+        }
+    }
+
     companion object {
         private const val TAG = "concat-media"
-        private const val STRIP_BYTES = 24 * 1024 * 1024
+        private const val STRIP_BYTES = 32 * 1024 * 1024
+        private const val DISK_BYTES = 64L * 1024 * 1024
         const val PER_SECOND = 20
 
         /** The strip counts asked for: a few sizes, so zooming reuses strips rather than asking anew at every step. */

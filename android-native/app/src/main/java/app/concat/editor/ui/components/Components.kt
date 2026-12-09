@@ -6,6 +6,7 @@ package app.concat.editor.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -33,19 +33,26 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -192,9 +199,17 @@ fun ValueSlider(
 }
 
 /**
+ * What the open panel acts on, said in one line under its title: the
+ * selected clip with its span, or that the whole project does. Set once
+ * around the editor so every panel says the same thing the same way.
+ */
+val LocalPanelScope = compositionLocalOf<String?> { null }
+
+/**
  * A tool's options: a panel over the bottom of the timeline,
  * above the toolbar, so the preview stays in sight. A title row with a
- * close mark and (when it confirms) a check; the body scrolls when tall.
+ * close mark and (when it confirms) a check; the scope line under it
+ * says what the panel changes; the body scrolls when tall.
  */
 @Composable
 fun ToolPanel(
@@ -240,6 +255,16 @@ fun ToolPanel(
                 ) { ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 20.dp, label = "完成") }
             }
         }
+        LocalPanelScope.current?.takeIf { it.isNotBlank() }?.let { scope ->
+            Text(
+                scope,
+                style = ConcatType.caption,
+                color = ConcatColors.fgMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(start = Spacing.lg, end = Spacing.lg).padding(bottom = Spacing.xs),
+            )
+        }
         // Weighted, so a body taller than the room left scrolls (or clips)
         // inside it rather than pushing the header out.
         val body = Modifier.weight(1f, fill = false).fillMaxWidth().padding(padding)
@@ -253,7 +278,7 @@ fun ToolPanel(
     }
 }
 
-/** One tool of the bottom toolbar: the glyph over its 11sp label. */
+/** One tool of the bottom toolbar: the glyph over its 11sp label. A null [width] lets the row share its space equally. */
 @Composable
 fun ToolButton(
     icon: ImageVector,
@@ -262,11 +287,11 @@ fun ToolButton(
     modifier: Modifier = Modifier,
     active: Boolean = false,
     enabled: Boolean = true,
-    width: Dp = 64.dp,
+    width: Dp? = 72.dp,
 ) {
     Column(
         modifier
-            .widthIn(min = width)
+            .then(if (width == null) Modifier.fillMaxWidth() else Modifier.width(width))
             .fillMaxHeight()
             .clip(RoundedCornerShape(Radii.md))
             .clickable(
@@ -302,3 +327,141 @@ fun ToolButton(
 @Composable
 fun PanelLabel(text: String, modifier: Modifier = Modifier) =
     Text(text, style = ConcatType.label, color = ConcatColors.fgMuted, modifier = modifier)
+
+/** How many options one row shows before 更多 takes over. */
+const val OPTION_ROW_MAX = 6
+
+/**
+ * A compact option chip: one focus, [status] read out with the name, a
+ * determinate [progress] (0..1) drawn along its foot while work runs.
+ */
+@Composable
+fun OptionChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    progress: Float? = null,
+    status: String? = null,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier
+            .height(32.dp)
+            .clip(shape)
+            .background(if (selected) ConcatColors.accentSoft else ConcatColors.raised)
+            .border(1.dp, if (selected) ConcatColors.accent else Color.Transparent, shape)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = if (status.isNullOrBlank()) text else "$text，$status" }
+            .alpha(if (enabled) 1f else 0.4f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            style = ConcatType.label,
+            color = if (selected) ConcatColors.accent else ConcatColors.fg,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 14.dp).clearAndSetSemantics {},
+        )
+        if (progress != null) {
+            Box(Modifier.align(Alignment.BottomCenter).padding(horizontal = 6.dp).fillMaxWidth().height(2.dp).background(ConcatColors.line)) {
+                Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(2.dp).background(ConcatColors.accent))
+            }
+        }
+    }
+}
+
+/**
+ * Options in rows of their own: one horizontal row up to [OPTION_ROW_MAX]
+ * chips, anything past it behind 更多, which unfolds the rest in further
+ * rows in place. One focus per chip; rows are not merged.
+ *
+ * When the list overflows the row, 更多 is measured into the row's own
+ * width, so it stays on screen however long the option names run.
+ */
+@Composable
+fun <T> OptionRow(
+    options: List<T>,
+    selected: T?,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: (T) -> Boolean = { true },
+    status: (T) -> String? = { null },
+    progress: (T) -> Float? = { null },
+) {
+    var expanded by remember(options.size) { mutableStateOf(false) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        when {
+            !expanded && options.size <= OPTION_ROW_MAX -> Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                for (option in options) {
+                    OptionChip(label(option), option == selected, { onSelect(option) }, enabled = enabled(option), progress = progress(option), status = status(option))
+                }
+            }
+            !expanded -> MeasuredOptionRow(options, selected, label, onSelect, enabled, status, progress) { expanded = true }
+            else -> {
+                options.chunked(OPTION_ROW_MAX).forEach { row ->
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    ) {
+                        for (option in row) {
+                            OptionChip(label(option), option == selected, { onSelect(option) }, enabled = enabled(option), progress = progress(option), status = status(option))
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth()) { OptionChip("收起", false, { expanded = false }) }
+            }
+        }
+    }
+}
+
+/** The collapsed row: as many chips as the width takes (never past [OPTION_ROW_MAX]), then 更多. */
+@Composable
+private fun <T> MeasuredOptionRow(
+    options: List<T>,
+    selected: T?,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    enabled: (T) -> Boolean,
+    status: (T) -> String?,
+    progress: (T) -> Float?,
+    onMore: () -> Unit,
+) {
+    SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
+        val gap = Spacing.xs.roundToPx()
+        val chips = options.mapIndexed { index, option ->
+            subcompose(index) {
+                OptionChip(label(option), option == selected, { onSelect(option) }, enabled = enabled(option), progress = progress(option), status = status(option))
+            }.first()
+        }
+        // Reserve the widest form of 更多, choose the chips that fit, then say how many actually hide.
+        val reserve = subcompose("more-reserve") { OptionChip("更多 ${options.size}", false, onMore) }.first()
+            .measure(Constraints(maxWidth = constraints.maxWidth))
+        val limit = constraints.maxWidth - reserve.width - gap
+        val placed = mutableListOf<Placeable>()
+        val xs = mutableListOf<Int>()
+        var cursor = 0
+        for (chip in chips) {
+            if (placed.size >= OPTION_ROW_MAX) break
+            val p = chip.measure(Constraints(maxWidth = constraints.maxWidth))
+            val start = if (placed.isEmpty()) 0 else cursor + gap
+            if (placed.isNotEmpty() && start + p.width > limit) break
+            placed += p
+            xs += start
+            cursor = start + p.width
+        }
+        val more = subcompose("more") { OptionChip("更多 ${options.size - placed.size}", false, onMore) }.first()
+            .measure(Constraints(maxWidth = constraints.maxWidth))
+        val moreX = if (placed.isEmpty()) 0 else cursor + gap
+        val height = maxOf(reserve.height, placed.maxOfOrNull { it.height } ?: 0)
+        layout(constraints.maxWidth, height) {
+            placed.forEachIndexed { i, p -> p.placeRelative(xs[i], (height - p.height) / 2) }
+            more.placeRelative(moreX, (height - more.height) / 2)
+        }
+    }
+}
