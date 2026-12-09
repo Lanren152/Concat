@@ -79,6 +79,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -121,11 +122,18 @@ import app.concat.editor.ui.theme.Spacing
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
-/** Which row of tools shows when nothing is selected. */
-private enum class Menu { Root, Audio, Text }
+/** A tool's options, open above the toolbar or as a page of its own. */
+private enum class Panel {
+    Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, Animation, Freeze, Keyframes,
+    TextNew, TextEdit, CaptionText, Effects, Filters, Transitions, Aspect, Background,
+    Captions, Speech, Voiceover, Stickers, Cover, Denoise,
+}
 
-/** A tool's options, open above the toolbar. */
-private enum class Panel { Speed, Volume, Opacity, Fade, Crop, Mask, Cutout, Animation, Freeze, Keyframes, TextNew, TextEdit, Effects, Filters, Transitions, Aspect, Background, Captions, Speech, Voiceover, Stickers, Cover, Denoise }
+/** Panels that need a page: lists, the keyboard, a long job or the full frame. */
+private val PAGE_PANELS = setOf(
+    Panel.Captions, Panel.Speech, Panel.Voiceover, Panel.TextNew, Panel.TextEdit,
+    Panel.CaptionText, Panel.Cutout, Panel.Effects, Panel.Filters, Panel.Transitions,
+)
 
 /**
  * The screen reader's reading order: the sections of the editor, top to
@@ -138,10 +146,22 @@ private const val ORDER_TIMELINE = 3f
 private const val ORDER_TOOLBAR = 5f
 
 /** The panels that belong to the selected clip, closed when it is let go. */
-private val CLIP_PANELS = setOf(Panel.Speed, Panel.Volume, Panel.Opacity, Panel.Fade, Panel.Crop, Panel.Mask, Panel.Cutout, Panel.Animation, Panel.Freeze, Panel.Keyframes, Panel.TextEdit, Panel.Effects, Panel.Filters)
+private val CLIP_PANELS = setOf(
+    Panel.Speed, Panel.ClipAudio, Panel.ClipTiming, Panel.Transform, Panel.Crop, Panel.Mask,
+    Panel.Cutout, Panel.Animation, Panel.Freeze, Panel.Keyframes, Panel.TextEdit, Panel.CaptionText,
+    Panel.Effects, Panel.Filters, Panel.Transitions,
+)
 
-/** One tool of the bottom toolbar. */
-private class Tool(val icon: ImageVector, val label: String, val enabled: Boolean = true, val active: Boolean = false, val onClick: () -> Unit)
+/** One tool of the bottom toolbar. [group] and [hint] sort and explain it in 更多工具. */
+private class Tool(
+    val icon: ImageVector,
+    val label: String,
+    val enabled: Boolean = true,
+    val active: Boolean = false,
+    val onClick: () -> Unit,
+    val group: String? = null,
+    val hint: String? = null,
+)
 
 /**
  * The editor: a top bar, the preview (at most about 42% of
@@ -180,7 +200,6 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     )
     val ui by model.ui.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
-    var menu by remember { mutableStateOf(Menu.Root) }
     var panel by remember {
         mutableStateOf(
             when (startTool) {
@@ -205,8 +224,11 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     }
     var listMode by remember { mutableStateOf(talkbackOn) }
     var jumping by remember { mutableStateOf(false) }
-    var addMenu by remember { mutableStateOf(false) }
+    var addSheet by remember { mutableStateOf(false) }
+    var canvasSheet by remember { mutableStateOf(false) }
+    var purgeOpen by remember { mutableStateOf(false) }
     var pickingMedia by remember { mutableStateOf(false) }
+    var pickingOverlay by remember { mutableStateOf(false) }
     // Where a main-track add lands: after the selected clip, none for the
     // quick add, which puts pictures at the end.
     var insertAt by remember { mutableStateOf<Double?>(null) }
@@ -249,7 +271,6 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             fullscreen -> fullscreen = false
             panel != null -> panel = null
             ui.selected != null -> model.select(null)
-            menu != Menu.Root -> menu = Menu.Root
             else -> model.close(onClosed)
         }
     }
@@ -277,6 +298,9 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     // Global sound layers (denoise) are settings, not tracks: they never
     // reach the timeline, so nobody can select one and find clip actions on it.
     val view = ui.view?.withoutSoundLayers()
+    val unusedMedia = remember(view) {
+        view?.let { v -> v.media.filter { media -> v.clips.none { it.mediaId == media.id } } }.orEmpty()
+    }
     val coverImage = remember(ui.cover) { ui.cover?.asImageBitmap() }
     val selected = view?.clip(ui.selected)
     val mainTrackId = view?.let { v -> v.tracks.getOrNull(mainTrackIndex(v))?.id }
@@ -293,16 +317,129 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             else -> "片段"
         }
     }
+    val captionLaneIds = view?.tracks?.filter { it.captions != null }?.map { it.id }?.toSet().orEmpty()
+    val captionLines = view?.clips?.filter { it.kind == ClipKind.Text && it.trackId in captionLaneIds }?.sortedBy { it.start }.orEmpty()
+    val captionIndex = selected?.let { clip -> captionLines.indexOfFirst { it.id == clip.id } } ?: -1
     val panelScope: String? = selected?.let { clip ->
         val fps = view?.fps ?: 30.0
-        "作用于：当前片段 · $selectedKind · ${timecode(clip.start, fps)}–${timecode(clip.end, fps)}"
+        if (captionIndex >= 0) {
+            "作用于：第 ${captionIndex + 1} 句字幕（只改这一句，不动整轨样式）"
+        } else {
+            "作用于：当前${selectedKind}片段「${clip.name.take(16)}」 · ${timecode(clip.start, fps)}–${timecode(clip.end, fps)}"
+        }
     }
-    val barContext = if (selected == null) "项目操作" else "片段操作 · $selectedKind"
+    val barContext = if (selected == null) {
+        "当前层级：项目与画布"
+    } else if (captionIndex >= 0) {
+        "当前层级：字幕片段「第 ${captionIndex + 1} 句」"
+    } else {
+        "当前层级：${selectedKind}片段「${selected.name.take(16)}」"
+    }
 
     // A clip's panels go when the clip does.
     LaunchedEffect(selected?.id) {
         if (selected == null && panel in CLIP_PANELS) panel = null
         if (selected != null && panel == Panel.TextNew) panel = null
+    }
+
+    // One body for both hosts: dock panels sit over the timeline, pages cover
+    // the editor. A panel is only ever shown through this one switch.
+    val closePanel: () -> Unit = { panel = null }
+    val panelContent: @Composable (Panel?) -> Unit = { which ->
+        when (which) {
+            Panel.Speed -> selected?.let { clip -> SpeedPanel(clip, { s, k -> model.setSpeed(s, k) }, model::setSpeedCurve, closePanel) }
+            Panel.ClipAudio -> selected?.let { clip -> ClipAudioPanel(clip, model::setVolume, model::toggleMute, model::setFades, closePanel) }
+            Panel.ClipTiming -> selected?.let { clip ->
+                ClipTimingPanel(
+                    clip,
+                    view ?: return@let,
+                    { id, start, target -> model.move(id, start, target); model.select(id) },
+                    { id, edge, delta -> model.trim(id, edge, delta); model.select(id) },
+                    { name -> model.renameClip(clip.id, name) },
+                    { up -> model.swapWithNeighbor(clip.id, up) },
+                    closePanel,
+                    allowLaneMove = captionIndex < 0,
+                )
+            }
+            Panel.Transform -> selected?.let { clip ->
+                TransformPanel(
+                    clip,
+                    { scale, x, y, turn -> model.setTransform(clip.id, scale, x, y, turn) },
+                    model::setOpacity,
+                    model::flip,
+                    model::resetTransform,
+                    closePanel,
+                )
+            }
+            Panel.Freeze -> selected?.let { FreezePanel({ seconds -> model.freeze(seconds) }, closePanel) }
+            Panel.Keyframes -> selected?.let { clip ->
+                val at = if (clip.duration > 0) ((ui.position - clip.start) / clip.duration).coerceIn(0.0, 1.0) else 0.0
+                KeyframePanel(
+                    clip,
+                    at,
+                    0.5 / ((view?.fps ?: 30.0) * clip.duration.coerceAtLeast(1e-6)),
+                    { property, ease -> model.toggleOneKey(property, ease) },
+                    model::clearKeysOf,
+                    closePanel,
+                )
+            }
+            Panel.Crop -> selected?.let { CropPanel(it, { patch -> model.setLook("裁剪", patch) }, closePanel) }
+            Panel.Mask -> selected?.let { MaskPanel(it, maskLayer, { l -> maskLayer = l }, { patch -> model.setLook("蒙版", patch) }, closePanel) }
+            Panel.Cutout -> selected?.let { CutoutSheet(cutout, model, it, closePanel, onBrush = { brushClip = it }) }
+            Panel.Animation -> selected?.let { AnimationPanel(it, { patch -> model.setLook("动画", patch) }, closePanel) }
+            Panel.TextNew -> TextPanel(null, { style -> model.saveText(null, style) }, closePanel, loadFamilies = model::fontFamilies)
+            Panel.TextEdit -> selected?.let { clip ->
+                TextPanel(
+                    clip,
+                    { style -> model.saveText(clip.id, style) },
+                    closePanel,
+                    loadFamilies = model::fontFamilies,
+                )
+            }
+            Panel.CaptionText -> selected?.let { clip ->
+                CaptionTextPanel(
+                    clip,
+                    { text -> model.setCaptionText(clip.id, text) },
+                    closePanel,
+                )
+            }
+            Panel.Effects -> selected?.let { PackagePanel(Shelf.Effects, catalogue, model, onMore = {
+                catalogueAdjust = false
+                catalogueShelf = Shelf.Effects
+            }, onClose = closePanel) }
+            Panel.Filters -> selected?.let { PackagePanel(Shelf.Filters, catalogue, model, onMore = {
+                catalogueAdjust = false
+                catalogueShelf = Shelf.Filters
+            }, onClose = closePanel) }
+            Panel.Transitions -> PackagePanel(Shelf.Transitions, catalogue, model, onMore = {
+                catalogueAdjust = false
+                catalogueShelf = Shelf.Transitions
+            }, onClose = closePanel)
+            Panel.Aspect -> view?.let { v -> AspectPanel(v, { model.setAspect(it.width, it.height) }, closePanel) }
+            Panel.Background -> BackgroundPanel(model::setBackground, model::setBackgroundPicture, closePanel)
+            Panel.Cover -> CoverPanel(
+                ui.cover,
+                named = view?.cover != null,
+                onFrame = model::setCoverFrame,
+                onPicture = { pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onReset = model::resetCover,
+                onClose = closePanel,
+            )
+            Panel.Stickers -> StickersPanel(ui.stickers, { card -> model.addSticker(card, stickerName(card)) }, closePanel)
+            Panel.Captions -> CaptionsSheet(captions, model, preferClip = selected?.id, onDismiss = closePanel)
+            Panel.Speech -> SpeechSheet(speech, model, onDismiss = closePanel, textClipId = speechText)
+            Panel.Voiceover -> VoiceoverSheet(voiceover, model, onDismiss = closePanel)
+            Panel.Denoise -> DenoisePanel(
+                enabled = model.denoiseLayer() != null,
+                strength = model.denoiseStrength(),
+                scene = model.denoiseScene(),
+                onScene = model::setDenoiseScene,
+                onApply = model::setDenoiseStrength,
+                onToggle = model::toggleDenoise,
+                onClose = closePanel,
+            )
+            null -> Unit
+        }
     }
 
     // System bars and the notch box the editor in; the keyboard must not,
@@ -318,9 +455,9 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
         }
         Column(
             Modifier.fillMaxSize().then(
-                // While the picker covers the editor, nothing under it is
-                // read out or tapped: the picker is the screen.
-                if (pickingMedia) Modifier.clearAndSetSemantics {} else Modifier,
+                // While a picker or a full page covers the editor, nothing
+                // under it is read out or tapped: the covering thing is the screen.
+                if (pickingMedia || panel in PAGE_PANELS) Modifier.clearAndSetSemantics {} else Modifier,
             ),
         ) {
             TopBar(
@@ -364,10 +501,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                             selected = if (inlineEdit != null) null else ui.selected,
                             mainTrackId = mainTrackId,
                             bounds = ui.bounds,
-                            onSelect = {
-                                model.select(it)
-                                if (it != null) menu = Menu.Root
-                            },
+                            onSelect = model::select,
                             onCommit = { id, p -> model.setTransform(id, p.scale, p.offsetX, p.offsetY, p.rotation) },
                             onEditText = {
                                 model.pause()
@@ -402,15 +536,10 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 position = ui.position,
                 duration = view?.duration ?: 0.0,
                 playing = ui.playing,
-                keyframe = selected?.takeIf { it.placeable }?.let { clip ->
-                    val at = ((ui.position - clip.start) / clip.duration.coerceAtLeast(1e-6)).coerceIn(0.0, 1.0)
-                    clip.keyedAt(at, 0.5 / ((view?.fps ?: 30.0) * clip.duration.coerceAtLeast(1e-6)))
-                },
                 fullscreen = fullscreen,
                 onPlay = model::togglePlay,
                 onSeek = model::scrubTo,
                 onJump = { jumping = true },
-                onKeyframe = model::toggleKeyframe,
                 onFullscreen = { fullscreen = !fullscreen },
                 modifier = Modifier.semantics { traversalIndex = ORDER_TRANSPORT },
             )
@@ -427,30 +556,14 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                 position = ui.position,
                                 selected = ui.selected,
                                 onScrub = model::scrubTo,
-                                onSelect = {
-                                    model.select(it)
-                                    if (it != null) menu = Menu.Root
-                                },
-                                onMove = { id, start, target ->
-                                    model.move(id, start, target)
-                                    model.select(id)
-                                },
-                                onTrim = { id, edge, delta ->
-                                    model.trim(id, edge, delta)
-                                    model.select(id)
-                                },
-                                onAddMedia = { addMenu = true },
+                                onSelect = model::select,
+                                onAddMedia = { addSheet = true },
                                 onAddToMain = addToMain,
-                                onCover = {
-                                    model.select(null)
-                                    panel = Panel.Cover
-                                },
                                 onTrackVisible = model::setTrackVisible,
                                 onTrackMuted = model::setTrackMuted,
-                                onRenameClip = { name -> ui.selected?.let { model.renameClip(it, name) } },
-                                onSwap = { up -> ui.selected?.let { model.swapWithNeighbor(it, up) } },
-                                onPurgeMedia = model::purgeMedia,
-                                modifier = Modifier.fillMaxSize().semantics { traversalIndex = 0f },
+                                onSelectAtPlayhead = { model.selectAtPlayhead(mainTrackId) },
+                                modifier = Modifier.fillMaxSize().semantics { traversalIndex = 0f }
+                                    .then(if (panel != null) Modifier.clearAndSetSemantics {} else Modifier),
                             )
                         } else {
                             Timeline(
@@ -460,10 +573,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                 playhead = model.playhead,
                                 selected = ui.selected,
                                 onScrub = model::scrubTo,
-                                onSelect = {
-                                    model.select(it)
-                                    if (it != null) menu = Menu.Root
-                                },
+                                onSelect = model::select,
                                 onMove = model::move,
                                 onTrim = model::trim,
                                 onAddMedia = ::addMedia,
@@ -477,84 +587,19 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                     panel = Panel.Cover
                                 },
                                 cover = coverImage,
+                                modifier = Modifier.fillMaxSize()
+                                    .then(if (panel != null) Modifier.clearAndSetSemantics {} else Modifier),
                             )
                         }
                     }
-                    PanelSlot(visible = panel != null, modifier = Modifier.align(Alignment.BottomCenter).semantics { traversalIndex = 1f }) {
-                        CompositionLocalProvider(LocalPanelScope provides panelScope) {
-                        Box(Modifier.fillMaxWidth().heightIn(max = room)) {
-                            val close = { panel = null }
-                            when (shownPanel) {
-                                Panel.Speed -> selected?.let { SpeedPanel(it, { s, k -> model.setSpeed(s, k) }, model::setSpeedCurve, close) }
-                                Panel.Freeze -> selected?.let { FreezePanel({ seconds -> model.freeze(seconds) }, close) }
-                                Panel.Keyframes -> selected?.let { clip ->
-                                    val at = if (clip.duration > 0) ((ui.position - clip.start) / clip.duration).coerceIn(0.0, 1.0) else 0.0
-                                    KeyframePanel(
-                                        clip,
-                                        at,
-                                        0.5 / ((view?.fps ?: 30.0) * clip.duration.coerceAtLeast(1e-6)),
-                                        { property, ease -> model.toggleOneKey(property, ease) },
-                                        model::clearKeysOf,
-                                        close,
-                                    )
-                                }
-                                Panel.Volume -> selected?.let { VolumePanel(it, model::setVolume, model::toggleMute, close) }
-                                Panel.Opacity -> selected?.let { OpacityPanel(it, model::setOpacity, close) }
-                                Panel.Fade -> selected?.let { FadePanel(it, model::setFades, close) }
-                                Panel.Crop -> selected?.let { CropPanel(it, { patch -> model.setLook("裁剪", patch) }, close) }
-                                Panel.Mask -> selected?.let { MaskPanel(it, maskLayer, { l -> maskLayer = l }, { patch -> model.setLook("蒙版", patch) }, close) }
-                                Panel.Cutout -> selected?.let { CutoutSheet(cutout, model, it, close, onBrush = { brushClip = it }) }
-                                Panel.Animation -> selected?.let { AnimationPanel(it, { patch -> model.setLook("动画", patch) }, close) }
-                                Panel.TextNew -> TextPanel(null, { style -> model.saveText(null, style) }, close, loadFamilies = model::fontFamilies)
-                                Panel.TextEdit -> selected?.let { clip ->
-                                    TextPanel(
-                                        clip,
-                                        { style -> model.saveText(clip.id, style) },
-                                        close,
-                                        caption = view?.tracks?.firstOrNull { it.id == clip.trackId }?.captions != null,
-                                        loadFamilies = model::fontFamilies,
-                                    )
-                                }
-                                Panel.Effects -> PackagePanel(Shelf.Effects, catalogue, model, onMore = {
-                                    catalogueAdjust = false
-                                    catalogueShelf = Shelf.Effects
-                                }, onClose = close)
-                                Panel.Filters -> PackagePanel(Shelf.Filters, catalogue, model, onMore = {
-                                    catalogueAdjust = false
-                                    catalogueShelf = Shelf.Filters
-                                }, onClose = close)
-                                Panel.Transitions -> PackagePanel(Shelf.Transitions, catalogue, model, onMore = {
-                                    catalogueAdjust = false
-                                    catalogueShelf = Shelf.Transitions
-                                }, onClose = close)
-                                Panel.Aspect -> view?.let { v -> AspectPanel(v, { model.setAspect(it.width, it.height) }, close) }
-                                Panel.Background -> BackgroundPanel(model::setBackground, model::setBackgroundPicture, close)
-                                Panel.Cover -> CoverPanel(
-                                    ui.cover,
-                                    named = view?.cover != null,
-                                    onFrame = model::setCoverFrame,
-                                    onPicture = { pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                    onReset = model::resetCover,
-                                    onClose = close,
-                                )
-                                Panel.Stickers -> StickersPanel(ui.stickers, { card -> model.addSticker(card, stickerName(card)) }, close)
-                                Panel.Captions -> CaptionsSheet(captions, model, preferClip = selected?.id, onDismiss = close)
-                                Panel.Speech -> SpeechSheet(speech, model, onDismiss = close, textClipId = speechText)
-                                Panel.Voiceover -> VoiceoverSheet(voiceover, model, onDismiss = close)
-                                Panel.Denoise -> DenoisePanel(
-                                    strength = model.denoiseStrength(),
-                                    scene = model.denoiseScene(),
-                                    onScene = model::setDenoiseScene,
-                                    onApply = model::setDenoiseStrength,
-                                    onOff = {
-                                        model.toggleDenoise()
-                                        panel = null
-                                    },
-                                    onClose = close,
-                                )
-                                null -> Unit
+                    if (panel != null && panel !in PAGE_PANELS) {
+                        PanelSlot(
+                            visible = true,
+                            modifier = Modifier.align(Alignment.BottomCenter).semantics { traversalIndex = 1f },
+                        ) {
+                            CompositionLocalProvider(LocalPanelScope provides panelScope) {
+                                Box(Modifier.fillMaxWidth().heightIn(max = room)) { panelContent(shownPanel) }
                             }
-                        }
                         }
                     }
                 }
@@ -562,10 +607,8 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 if (!imeVisible) {
                     val tools = toolsFor(
                         selected = selected,
-                        menu = menu,
                         mainTrackId = mainTrackId,
-                        captionLane = selected != null &&
-                            view?.tracks?.firstOrNull { it.id == selected.trackId }?.captions != null,
+                        captionIndex = captionIndex,
                         panel = panel,
                         actions = ToolActions(
                             openPanel = {
@@ -576,18 +619,12 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                 speechText = id
                                 panel = Panel.Speech
                             },
-                            setMenu = { menu = it },
                             deselect = {
                                 model.select(null)
                                 panel = null
                             },
-                            addMedia = ::addMedia,
-                            addOverlay = { pickOverlay.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                            addAudio = { pickAudio.launch(arrayOf("audio/*")) },
-                            openDenoise = {
-                                if (model.denoiseLayer() == null) model.toggleDenoise()
-                                panel = Panel.Denoise
-                            },
+                            openAddSheet = { addSheet = true },
+                            openCanvasSheet = { canvasSheet = true },
                             replace = { sound ->
                                 if (sound) pickReplacementSound.launch(arrayOf("audio/*"))
                                 else pickReplacement.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -607,7 +644,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     )
                     Toolbar(
                         tools,
-                        key = "${selected?.kind}-${selected != null}-$menu",
+                        key = "${selected?.kind}-${selected != null}-${captionIndex >= 0}",
                         context = barContext,
                         onMore = { moreTools = it },
                         modifier = Modifier.semantics { traversalIndex = ORDER_TOOLBAR },
@@ -641,15 +678,29 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
         // window they are given, cutting the bottom row off.
         if (pickingMedia) {
             MediaPicker(
-                onDismiss = { pickingMedia = false; insertAt = null },
+                onDismiss = { pickingMedia = false; pickingOverlay = false; insertAt = null },
                 onPicked = { uris, original ->
+                    val overlay = pickingOverlay
                     pickingMedia = false
+                    pickingOverlay = false
                     val at = insertAt
                     insertAt = null
-                    model.import(uris, audio = false, original = original, insertAt = at)
+                    if (overlay) model.importOverlay(uris)
+                    else model.import(uris, audio = false, original = original, insertAt = at)
                 },
                 modifier = Modifier.matchParentSize(),
             )
+        }
+
+        // A page is the screen: the editor's own nodes are silent under it,
+        // and its own header is where the reader lands.
+        if (panel != null && panel in PAGE_PANELS) {
+            Box(
+                Modifier.matchParentSize().background(ConcatColors.page)
+                    .semantics { traversalIndex = 4f },
+            ) {
+                CompositionLocalProvider(LocalPanelScope provides panelScope) { panelContent(shownPanel) }
+            }
         }
     }
 
@@ -689,20 +740,83 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             }
         }
     }
-    if (addMenu) {
+    if (addSheet) {
+        ListSheet(
+            title = "添加素材",
+            scope = "作用于：当前项目「${view?.name.orEmpty()}」，落点写在下一条里",
+            entries = listOf(
+                SheetEntry("视频或图片到主轨", "接在主轨最后，或选中片段之后") {
+                    addSheet = false
+                    addToMain()
+                },
+                SheetEntry("画中画素材", "放到播放头处的上层轨") {
+                    addSheet = false
+                    insertAt = ui.position
+                    pickingOverlay = true
+                    pickingMedia = true
+                },
+                SheetEntry("导入音频", "从手机里选一段音乐或音效") {
+                    addSheet = false
+                    pickAudio.launch(arrayOf("audio/*"))
+                },
+                SheetEntry("录音配音", "用麦克风现场录一段人声") {
+                    addSheet = false
+                    panel = Panel.Voiceover
+                },
+                SheetEntry("图形贴纸", "方形、圆形、箭头等，放在播放头") {
+                    addSheet = false
+                    panel = Panel.Stickers
+                },
+                SheetEntry("新建文字", "在播放头放一条文字片段") {
+                    addSheet = false
+                    panel = Panel.TextNew
+                },
+            ),
+            onDismiss = { addSheet = false },
+        )
+    }
+    if (canvasSheet) {
+        ListSheet(
+            title = "画布与项目",
+            scope = "作用于：当前项目「${view?.name.orEmpty()}」与全片画布",
+            entries = listOf(
+                SheetEntry("画布比例", "改整片画框的宽高比") {
+                    canvasSheet = false
+                    panel = Panel.Aspect
+                },
+                SheetEntry("画布背景", "画面没铺满时垫在下面的一层") {
+                    canvasSheet = false
+                    panel = Panel.Background
+                },
+                SheetEntry("项目封面", "项目列表里显示的那张图") {
+                    canvasSheet = false
+                    panel = Panel.Cover
+                },
+                SheetEntry("清理未使用素材（${unusedMedia.size} 个）", "删掉时间轴已经不再引用的文件") {
+                    canvasSheet = false
+                    purgeOpen = unusedMedia.isNotEmpty()
+                },
+                SheetEntry("重命名项目", "改项目名字，不碰内容") {
+                    canvasSheet = false
+                    renaming = true
+                },
+            ),
+            onDismiss = { canvasSheet = false },
+        )
+    }
+    if (purgeOpen) {
         AlertDialog(
-            onDismissRequest = { addMenu = false },
+            onDismissRequest = { purgeOpen = false },
             containerColor = ConcatColors.launchRaised,
-            title = { Text("添加什么", style = ConcatType.title) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    TextButton(onClick = { addMenu = false; insertAt = null; pickingMedia = true }) { Text("视频或图片") }
-                    TextButton(onClick = { addMenu = false; pickAudio.launch(arrayOf("audio/*")) }) { Text("音频") }
-                    TextButton(onClick = { addMenu = false; panel = Panel.TextNew }) { Text("文字") }
-                }
+            title = { Text("清理未使用素材", style = ConcatType.title) },
+            text = { Text("删除 ${unusedMedia.size} 个已不在时间轴上的素材文件？删除后不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    model.purgeMedia(unusedMedia)
+                    purgeOpen = false
+                }) { Text("删除") }
             },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { addMenu = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { purgeOpen = false }) { Text("取消") } },
         )
     }
     if (renaming && view != null) {
@@ -758,18 +872,6 @@ private fun TopBar(
         Box(Modifier.weight(1f).fillMaxHeight().clickable(onClickLabel = "重命名", onClick = onRename).semantics { contentDescription = name }, contentAlignment = Alignment.Center) {
             Text(name, style = ConcatType.heading, color = ConcatColors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = Spacing.sm).clearAndSetSemantics {})
         }
-        if (resolution.isNotEmpty()) {
-            Box(
-                Modifier.height(28.dp).clip(RoundedCornerShape(Radii.sm)).border(1.dp, ConcatColors.lineStrong, RoundedCornerShape(Radii.sm))
-                    .clickable(onClickLabel = "导出设置", onClick = onExport).semantics { contentDescription = "$resolution，导出设置" }.padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(resolution, style = ConcatType.badge.copy(fontSize = 11.sp), color = ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
-                    ConcatIcon(ConcatIcons.ChevronDown, tint = ConcatColors.fgMuted, size = 14.dp)
-                }
-            }
-        }
         IconAction(
             icon = if (listMode) ConcatIcons.Film else ConcatIcons.Rows,
             label = if (listMode) "切到画面时间轴" else "切到列表时间轴",
@@ -779,7 +881,15 @@ private fun TopBar(
             tint = if (listMode) ConcatColors.accent else ConcatColors.fg,
         )
         Spacer(Modifier.width(Spacing.sm))
-        AccentButton("导出", onExport, enabled = canExport, height = 32.dp, modifier = Modifier.padding(end = Spacing.xs))
+        AccentButton(
+            "导出视频",
+            onExport,
+            enabled = canExport,
+            height = 32.dp,
+            modifier = Modifier.padding(end = Spacing.xs).semantics {
+                contentDescription = if (resolution.isNotEmpty()) "导出视频，当前 $resolution" else "导出视频"
+            },
+        )
     }
 }
 
@@ -788,12 +898,10 @@ private fun Transport(
     position: Double,
     duration: Double,
     playing: Boolean,
-    keyframe: Boolean?,
     fullscreen: Boolean,
     onPlay: () -> Unit,
     onSeek: (Double) -> Unit,
     onJump: () -> Unit,
-    onKeyframe: () -> Unit,
     onFullscreen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -823,16 +931,6 @@ private fun Transport(
         SeekButton("+1 秒", speak = "前进 1 秒", duration > 0 && position < duration - 0.01) { onSeek((position + 1.0).coerceAtMost(duration)) }
         SeekButton("结尾", speak = "跳到结尾", duration > 0 && position < duration - 0.01) { onSeek(duration) }
         Spacer(Modifier.weight(1f))
-        if (keyframe != null) {
-            IconAction(
-                if (keyframe) ConcatIcons.KeyframeFilled else ConcatIcons.Keyframe,
-                "关键帧",
-                onKeyframe,
-                tint = if (keyframe) ConcatColors.accent else ConcatColors.fg,
-                size = 18.dp,
-                box = 36.dp,
-            )
-        }
         IconAction(ConcatIcons.Maximize, if (fullscreen) "退出全屏" else "全屏", onFullscreen, size = 18.dp, box = 36.dp,
             tint = if (fullscreen) ConcatColors.accent else ConcatColors.fg)
     }
@@ -908,23 +1006,72 @@ private fun MoreToolsSheet(tools: List<Tool>, onPick: (Tool) -> Unit, onDismiss:
     ) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = Spacing.md).padding(bottom = Spacing.lg),
-            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
-            Text("更多工具", style = ConcatType.heading, color = ConcatColors.fg)
-            for (row in tools.chunked(4)) {
-                Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                    for (tool in row) {
-                        ToolButton(
-                            tool.icon,
-                            tool.label,
-                            { onPick(tool) },
-                            modifier = Modifier.weight(1f),
-                            active = tool.active,
-                            enabled = tool.enabled,
-                            width = null,
-                        )
+            Text("更多工具（${tools.size}）", style = ConcatType.heading, color = ConcatColors.fg)
+            Text("按功能分组，每一项都说明自己做什么。", style = ConcatType.caption, color = ConcatColors.fgMuted)
+            // One column, grouped: a reader can hear where one group ends.
+            val groups = tools.groupBy { it.group ?: "其他" }
+            for ((group, items) in groups) {
+                Text(
+                    group,
+                    style = ConcatType.label,
+                    color = ConcatColors.fgMuted,
+                    modifier = Modifier.padding(top = Spacing.sm, bottom = 2.dp).semantics { heading() },
+                )
+                for (tool in items) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(Radii.md))
+                            .clickable(enabled = tool.enabled, role = androidx.compose.ui.semantics.Role.Button) { onPick(tool) }
+                            .semantics { contentDescription = tool.label + (tool.hint?.let { "，$it" } ?: "") }
+                            .padding(horizontal = Spacing.sm, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ConcatIcon(tool.icon, tint = if (tool.active) ConcatColors.accent else ConcatColors.fg, size = 22.dp)
+                        Spacer(Modifier.width(Spacing.sm))
+                        Column(Modifier.weight(1f)) {
+                            Text(tool.label, style = ConcatType.label, color = if (tool.enabled) ConcatColors.fg else ConcatColors.fgDim)
+                            tool.hint?.let { Text(it, style = ConcatType.caption, color = ConcatColors.fgMuted, maxLines = 2) }
+                        }
                     }
-                    for (i in row.size until 4) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/** One line of a project menu: what it does, and one plain sentence more. */
+private class SheetEntry(val label: String, val hint: String, val onClick: () -> Unit)
+
+/** The project's own menus: a single column of named rows, each with its one-line explanation. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ListSheet(title: String, scope: String, entries: List<SheetEntry>, onDismiss: () -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = ConcatColors.launchPanel,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = Spacing.md).padding(bottom = Spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            Text(title, style = ConcatType.heading, color = ConcatColors.fg)
+            Text(scope, style = ConcatType.caption, color = ConcatColors.fgMuted)
+            for (entry in entries) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(Radii.md))
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = entry.onClick)
+                        .semantics { contentDescription = "${entry.label}，${entry.hint}" }
+                        .padding(horizontal = Spacing.sm, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(entry.label, style = ConcatType.label, color = ConcatColors.fg)
+                        Text(entry.hint, style = ConcatType.caption, color = ConcatColors.fgMuted, maxLines = 2)
+                    }
+                    ConcatIcon(ConcatIcons.ChevronRight, tint = ConcatColors.fgMuted, size = 18.dp)
                 }
             }
         }
@@ -957,8 +1104,11 @@ private fun Toolbar(
         // anything past them behind one 更多 cell. No row to scroll.
         val back = tools.firstOrNull()?.takeIf { it.label.isEmpty() }
         val rest = if (back != null) tools.drop(1) else tools
-        val shown = rest.take(TOOLBAR_CELLS)
-        val overflow = rest.drop(TOOLBAR_CELLS)
+        // A clip row keeps four core tools beside 取消选中; a row of five or
+        // fewer (captions, transitions) shows them all; the project row has five.
+        val cells = if (back == null) TOOLBAR_CELLS else if (rest.size <= 5) 5 else 4
+        val shown = rest.take(cells)
+        val overflow = rest.drop(cells)
         // Keyed by what is selected, not by the tools' states, so a tool
         // lighting up does not swap the row.
         Crossfade(targetState = key, animationSpec = Motion.tweenShort(), label = "toolbar") { _ ->
@@ -968,7 +1118,9 @@ private fun Toolbar(
             ) {
                 if (back != null) {
                     Box(
-                        Modifier.width(44.dp).fillMaxHeight().clip(RoundedCornerShape(Radii.md)).clickable(onClickLabel = "返回", onClick = back.onClick).semantics { contentDescription = "返回" },
+                        Modifier.width(44.dp).fillMaxHeight().clip(RoundedCornerShape(Radii.md))
+                            .clickable(onClickLabel = "取消选中当前片段，回到项目与画布", onClick = back.onClick)
+                            .semantics { contentDescription = "取消选中" },
                         contentAlignment = Alignment.Center,
                     ) { ConcatIcon(back.icon, size = 22.dp) }
                     Box(Modifier.width(1.dp).height(32.dp).background(ConcatColors.lineStrong))
@@ -989,10 +1141,11 @@ private fun Toolbar(
                     if (overflow.isNotEmpty()) {
                         ToolButton(
                             ConcatIcons.More,
-                            "更多",
+                            "更多 ${overflow.size}",
                             { onMore(overflow) },
                             modifier = Modifier.weight(1f),
                             width = null,
+                            speak = "更多工具，还有 ${overflow.size} 个",
                         )
                     }
                 }
@@ -1004,15 +1157,11 @@ private fun Toolbar(
 
 private class ToolActions(
     val openPanel: (Panel) -> Unit,
-    /** Opens the speech sheet for a title clip (null for free text). */
+    /** Opens the speech page for a caption or title clip (null for free text). */
     val openSpeech: (String?) -> Unit,
-    val setMenu: (Menu) -> Unit,
     val deselect: () -> Unit,
-    val addMedia: () -> Unit,
-    val addOverlay: () -> Unit,
-    val addAudio: () -> Unit,
-    /** Opens the denoise page, turning it on first when it is off. */
-    val openDenoise: () -> Unit,
+    val openAddSheet: () -> Unit,
+    val openCanvasSheet: () -> Unit,
     /** A file picked to stand in for the selected clip's: a sound file when true. */
     val replace: (Boolean) -> Unit,
     /** The clip a reverse is being written for, and how far it is. */
@@ -1023,111 +1172,115 @@ private class ToolActions(
     val model: EditorViewModel,
 )
 
-/** The toolbar for what is selected (or the menu open when nothing is): only what the engine does. */
+private const val GROUP_CUT = "剪辑与素材"
+private const val GROUP_PICTURE = "画面与构图"
+private const val GROUP_LOOK = "效果与动态"
+private const val GROUP_MAIN = "主轨衔接"
+
+/** The toolbar: five project tools when nothing is picked, four core plus 更多 when something is. */
 private fun toolsFor(
     selected: Clip?,
-    menu: Menu,
     mainTrackId: String?,
-    captionLane: Boolean,
+    captionIndex: Int,
     panel: Panel?,
     actions: ToolActions,
 ): List<Tool> {
     val a = actions
     val m = a.model
     fun open(which: Panel) = { a.openPanel(which) }
-    if (selected == null) {
-        return when (menu) {
-            Menu.Root -> listOf(
-                Tool(ConcatIcons.Razor, "编辑", onClick = a.selectMain),
-                Tool(ConcatIcons.Music, "音频") { a.setMenu(Menu.Audio) },
-                Tool(ConcatIcons.TextMark, "文字") { a.setMenu(Menu.Text) },
-                Tool(ConcatIcons.Sticker, "贴纸", active = panel == Panel.Stickers, onClick = open(Panel.Stickers)),
-                Tool(ConcatIcons.Image, "叠加", onClick = a.addOverlay),
-                Tool(ConcatIcons.Sparkle, "特效", active = panel == Panel.Effects) {
-                    a.selectMain()
-                    a.openPanel(Panel.Effects)
-                },
-                Tool(ConcatIcons.Filter, "滤镜", active = panel == Panel.Filters) {
-                    a.selectMain()
-                    a.openPanel(Panel.Filters)
-                },
-                Tool(ConcatIcons.Rows, "字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
-                Tool(ConcatIcons.Transition, "转场", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)),
-                Tool(ConcatIcons.Fit, "画幅", active = panel == Panel.Aspect, onClick = open(Panel.Aspect)),
-                Tool(ConcatIcons.Slot, "背景", active = panel == Panel.Background, onClick = open(Panel.Background)),
-                Tool(ConcatIcons.Sliders, "调整") {
-                    a.selectMain()
-                    a.catalogue(Shelf.Effects, true)
-                },
-                Tool(ConcatIcons.Import, "媒体", onClick = a.addMedia),
-            )
-            Menu.Audio -> listOf(
-                Tool(ConcatIcons.ChevronLeft, "") { a.setMenu(Menu.Root) },
-                Tool(ConcatIcons.Import, "音效", onClick = a.addAudio),
-                Tool(ConcatIcons.Waveform, "降噪", active = m.denoiseLayer() != null) { a.openDenoise() },
-                Tool(ConcatIcons.Mic, "配音", active = panel == Panel.Voiceover, onClick = open(Panel.Voiceover)),
-                Tool(ConcatIcons.Waveform, "文字转语音", active = panel == Panel.Speech) { a.openSpeech(null) },
-                Tool(ConcatIcons.Rows, "字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
-            )
-            Menu.Text -> listOf(
-                Tool(ConcatIcons.ChevronLeft, "") { a.setMenu(Menu.Root) },
-                Tool(ConcatIcons.Plus, "添加文字", active = panel == Panel.TextNew, onClick = open(Panel.TextNew)),
-                Tool(ConcatIcons.Rows, "字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
-                Tool(ConcatIcons.Waveform, "文字转语音", active = panel == Panel.Speech) { a.openSpeech(null) },
-            )
-        }
-    }
     val back = Tool(ConcatIcons.ChevronLeft, "", onClick = a.deselect)
+
+    if (selected == null) {
+        return listOf(
+            Tool(ConcatIcons.Import, "添加素材", onClick = a.openAddSheet),
+            Tool(ConcatIcons.Rows, "整轨字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
+            Tool(ConcatIcons.Mic, "文字朗读", active = panel == Panel.Speech, onClick = { a.openSpeech(null) }),
+            Tool(ConcatIcons.Waveform, "全片降噪", active = panel == Panel.Denoise, onClick = open(Panel.Denoise)),
+            Tool(ConcatIcons.Slot, "画布与项目", onClick = a.openCanvasSheet),
+        )
+    }
+
     if (selected.kind == ClipKind.Transition) {
         return listOf(
             back,
-            Tool(ConcatIcons.Transition, "更换", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)),
-            Tool(ConcatIcons.Sliders, "调整") { a.catalogue(Shelf.Transitions, true) },
-            Tool(ConcatIcons.Copy, "复制", onClick = m::duplicate),
-            Tool(ConcatIcons.Trash, "删除", onClick = m::delete),
+            Tool(ConcatIcons.Transition, "更换转场", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)),
+            Tool(ConcatIcons.Sliders, "转场参数", onClick = { a.catalogue(Shelf.Transitions, true) }),
+            Tool(ConcatIcons.Copy, "复制转场", onClick = m::duplicate),
+            Tool(ConcatIcons.Trash, "删除转场", onClick = m::delete),
         )
     }
+
+    if (captionIndex >= 0) {
+        return listOf(
+            back,
+            Tool(ConcatIcons.TextMark, "改这句文字", active = panel == Panel.CaptionText, onClick = open(Panel.CaptionText)),
+            Tool(ConcatIcons.Rows, "调这句时间", active = panel == Panel.ClipTiming, onClick = open(Panel.ClipTiming)),
+            Tool(ConcatIcons.Trash, "删除这句", onClick = { m.deleteCaption(selected.id) }),
+            Tool(ConcatIcons.Mic, "朗读这句", active = panel == Panel.Speech, onClick = { a.openSpeech(selected.id) }),
+            Tool(ConcatIcons.Rows, "整轨字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
+        )
+    }
+
     val picture = selected.kind == ClipKind.Video || selected.kind == ClipKind.Image
     val sound = selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio
-    val moved = selected.scale != 1.0 || selected.offsetX != 0.0 || selected.offsetY != 0.0 || selected.rotation != 0.0
-    return buildList {
+    val placeable = selected.placeable
+    val core = buildList {
         add(back)
-        if (selected.kind == ClipKind.Text) add(Tool(ConcatIcons.TextMark, "编辑", active = panel == Panel.TextEdit, onClick = open(Panel.TextEdit)))
-        if (selected.kind == ClipKind.Text && captionLane) add(Tool(ConcatIcons.Rows, "字幕列表", active = panel == Panel.Captions, onClick = open(Panel.Captions)))
-        if (selected.kind == ClipKind.Text) add(Tool(ConcatIcons.Mic, "朗读", active = panel == Panel.Speech) { a.openSpeech(selected.id) })
-        add(Tool(ConcatIcons.Split, "分割", onClick = a.split))
-        // Speed is a property of moving footage and recorded sound, not of
-        // pictures, titles or effects.
-        if (selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio) add(Tool(ConcatIcons.SpeedConstant, "速度", active = panel == Panel.Speed, onClick = open(Panel.Speed)))
-        if (sound) add(Tool(ConcatIcons.Volume, "音量", active = panel == Panel.Volume, onClick = open(Panel.Volume)))
-        if (sound) add(Tool(ConcatIcons.Curves, "淡入淡出", active = panel == Panel.Fade, onClick = open(Panel.Fade)))
-        add(Tool(ConcatIcons.Trash, "删除", onClick = m::delete))
-        add(Tool(ConcatIcons.Copy, "复制", onClick = m::duplicate))
-        add(Tool(ConcatIcons.Sparkle, "特效", active = panel == Panel.Effects, onClick = open(Panel.Effects)))
-        if (selected.kind != ClipKind.Audio) add(Tool(ConcatIcons.Filter, "滤镜", active = panel == Panel.Filters, onClick = open(Panel.Filters)))
-        add(Tool(ConcatIcons.Sliders, "调整") { a.catalogue(Shelf.Effects, true) })
-        if (selected.kind != ClipKind.Audio) add(Tool(ConcatIcons.Eye, "不透明度", active = panel == Panel.Opacity, onClick = open(Panel.Opacity)))
-        if (picture) add(Tool(ConcatIcons.FlipH, "翻转", active = selected.flipH, onClick = m::flip))
-        if (selected.placeable) add(Tool(ConcatIcons.Wand, "动画", active = panel == Panel.Animation, onClick = open(Panel.Animation)))
-        if (selected.placeable) add(Tool(ConcatIcons.Keyframe, "关键帧", active = panel == Panel.Keyframes, onClick = open(Panel.Keyframes)))
-        if (picture) add(Tool(ConcatIcons.Frame, "裁剪", active = panel == Panel.Crop, onClick = open(Panel.Crop)))
-        if (picture) add(Tool(ConcatIcons.MaskCircle, "蒙版", active = panel == Panel.Mask, onClick = open(Panel.Mask)))
-        if (picture) add(Tool(ConcatIcons.Cutout, "抠像", active = panel == Panel.Cutout, onClick = open(Panel.Cutout)))
-        if (picture) add(Tool(ConcatIcons.Pause, "定格", active = panel == Panel.Freeze, onClick = open(Panel.Freeze)))
+        if (selected.kind == ClipKind.Text) {
+            add(Tool(ConcatIcons.TextMark, "改字与样式", active = panel == Panel.TextEdit, onClick = open(Panel.TextEdit)))
+        }
+        add(Tool(ConcatIcons.Split, "分割片段", onClick = a.split))
+        add(Tool(ConcatIcons.Magnet, "位置与时长", active = panel == Panel.ClipTiming, onClick = open(Panel.ClipTiming)))
+        when {
+            sound -> add(Tool(ConcatIcons.Volume, "片段声音", active = panel == Panel.ClipAudio, onClick = open(Panel.ClipAudio)))
+            picture -> add(Tool(ConcatIcons.Frame, "画面裁剪", active = panel == Panel.Crop, onClick = open(Panel.Crop)))
+            selected.kind == ClipKind.Text ->
+                add(Tool(ConcatIcons.Mic, "朗读这段", active = panel == Panel.Speech, onClick = { a.openSpeech(selected.id) }))
+            placeable -> add(Tool(ConcatIcons.Wand, "画面变换", active = panel == Panel.Transform, onClick = open(Panel.Transform)))
+        }
+        add(Tool(ConcatIcons.Trash, "删除片段", onClick = m::delete))
+    }
+
+    val more = buildList {
+        if (selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio) {
+            add(Tool(ConcatIcons.SpeedConstant, "变速与曲线", active = panel == Panel.Speed, onClick = open(Panel.Speed), group = GROUP_CUT, hint = "改倍速，或选一条快慢曲线。"))
+        }
+        if (selected.kind == ClipKind.Video) {
+            add(Tool(ConcatIcons.Pause, "定格画面", active = panel == Panel.Freeze, onClick = open(Panel.Freeze), group = GROUP_CUT, hint = "把播放头这一帧接成静止片段。"))
+        }
         if (selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio) {
             val running = a.reversing
-            when {
-                running?.first == selected.id ->
-                    add(Tool(ConcatIcons.Reverse, "正在倒放 ${(running.second * 100).toInt()}%", active = true, onClick = m::cancelReverse))
-                else -> add(Tool(ConcatIcons.Reverse, "倒放", enabled = running == null, onClick = m::reverse))
+            if (running?.first == selected.id) {
+                add(Tool(ConcatIcons.Reverse, "正在倒放 ${(running.second * 100).toInt()}%", active = true, onClick = m::cancelReverse, group = GROUP_CUT, hint = "点一下取消倒放。"))
+            } else {
+                add(Tool(ConcatIcons.Reverse, "倒放片段", enabled = running == null, onClick = m::reverse, group = GROUP_CUT, hint = "把这段倒着播。"))
             }
         }
-        if (picture || selected.kind == ClipKind.Audio) add(Tool(ConcatIcons.Import, "替换") { a.replace(selected.kind == ClipKind.Audio) })
-        if (selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio) add(Tool(if (selected.muted) ConcatIcons.VolumeOff else ConcatIcons.Volume, if (selected.muted) "取消静音" else "静音", onClick = m::toggleMute))
-        if (selected.placeable) add(Tool(ConcatIcons.Reset, "重置", enabled = moved, onClick = m::resetTransform))
-        if (selected.kind.hasSound) add(Tool(ConcatIcons.Rows, "字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)))
-        if (picture && selected.trackId == mainTrackId) add(Tool(ConcatIcons.Transition, "转场", active = panel == Panel.Transitions, onClick = open(Panel.Transitions)))
+        if (picture || selected.kind == ClipKind.Audio) {
+            add(Tool(ConcatIcons.Import, "替换素材", onClick = { a.replace(selected.kind == ClipKind.Audio) }, group = GROUP_CUT, hint = "换掉这段用的文件，时长与位置不动。"))
+        }
+        add(Tool(ConcatIcons.Copy, "复制片段", onClick = m::duplicate, group = GROUP_CUT, hint = "在时间轴上再放一份。"))
+        if (placeable && selected.kind != ClipKind.Shape) {
+            add(Tool(ConcatIcons.Wand, "画面变换", active = panel == Panel.Transform, onClick = open(Panel.Transform), group = GROUP_PICTURE, hint = "缩放、位置、旋转、不透明度与翻转。"))
+        }
+        if (picture) {
+            add(Tool(ConcatIcons.MaskCircle, "画面蒙版", active = panel == Panel.Mask, onClick = open(Panel.Mask), group = GROUP_PICTURE, hint = "只让画面的一部分露出来。"))
+            add(Tool(ConcatIcons.Cutout, "智能抠像", active = panel == Panel.Cutout, onClick = open(Panel.Cutout), group = GROUP_PICTURE, hint = "去掉背景，留下人或物。"))
+        }
+        if (placeable) {
+            add(Tool(ConcatIcons.Wand, "出入与循环动画", active = panel == Panel.Animation, onClick = open(Panel.Animation), group = GROUP_LOOK, hint = "进入、退出和一直循环的动效。"))
+            add(Tool(ConcatIcons.Keyframe, "属性关键帧", active = panel == Panel.Keyframes, onClick = open(Panel.Keyframes), group = GROUP_LOOK, hint = "给缩放、位置、旋转、不透明度打点。"))
+        }
+        add(Tool(ConcatIcons.Sparkle, "特效", active = panel == Panel.Effects, onClick = open(Panel.Effects), group = GROUP_LOOK, hint = "画面或声音的特效包。"))
+        if (selected.kind != ClipKind.Audio) {
+            add(Tool(ConcatIcons.Filter, "滤镜", active = panel == Panel.Filters, onClick = open(Panel.Filters), group = GROUP_LOOK, hint = "套一层色调滤镜。"))
+        }
+        add(Tool(ConcatIcons.Sliders, "调整", onClick = { a.catalogue(Shelf.Effects, true) }, group = GROUP_LOOK, hint = "逐项调这个片段已有的特效参数。"))
+        if (picture && selected.trackId == mainTrackId) {
+            add(Tool(ConcatIcons.Transition, "段前加转场", active = panel == Panel.Transitions, onClick = open(Panel.Transitions), group = GROUP_MAIN, hint = "在这一段开头和前一段之间加转场。"))
+        }
     }
+    return core + more
 }
 
 /** A title's words edited where they sit: the keyboard up, the words over a dimmed frame. */

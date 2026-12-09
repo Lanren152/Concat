@@ -555,9 +555,20 @@ fun SpeechSheet(
         )
     }
 
-    ToolPanel("文字转语音", onClose = close, scroll = false, padding = PaddingValues(0.dp)) {
+    ToolPanel(
+        "文字朗读",
+        onClose = close,
+        scroll = false,
+        page = true,
+        padding = PaddingValues(0.dp),
+        scope = if (textClipId != null) {
+            "作用于：当前文字片段（换音色会替换它下面已有的朗读）"
+        } else {
+            "作用于：当前项目（朗读音频放在播放头）"
+        },
+    ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding().heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ui.error?.let {

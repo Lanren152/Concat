@@ -78,6 +78,7 @@ import app.concat.editor.ui.Palette
 import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.LocalPanelScope
 import app.concat.editor.ui.components.OptionRow
+import app.concat.editor.ui.components.PanelLabel
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.theme.ConcatColors
@@ -274,6 +275,32 @@ class CaptionsViewModel(application: Application, private val path: String) : An
     }
 }
 
+/** One caption sentence's words, alone: no lane style is touched here. */
+@Composable
+fun CaptionTextPanel(clip: Clip, onSave: (String) -> Unit, onClose: () -> Unit) {
+    var text by remember(clip.id) { mutableStateOf(clip.text?.optString("content") ?: clip.name) }
+    ToolPanel(
+        "改这句文字",
+        onClose = onClose,
+        page = true,
+        onConfirm = {
+            if (text.isNotBlank()) onSave(text.trim())
+            onClose()
+        },
+        scope = "作用于：当前这一句字幕（只改这一句，不动整轨样式）",
+    ) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("这一句的文字") },
+            minLines = 2,
+            maxLines = 5,
+        )
+        PanelLabel("只改这一句。要改整条轨的字体、大小、颜色，去「整轨字幕 → 整轨样式」。")
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferClip: String?, onDismiss: () -> Unit) {
@@ -370,9 +397,9 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
     }
 
     CompositionLocalProvider(LocalPanelScope provides "作用于：整条字幕轨 · 共 ${lines.size} 句") {
-    ToolPanel("字幕", onClose = onDismiss, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+    ToolPanel("整轨字幕", onClose = onDismiss, scroll = false, page = true, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding(),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ui.error?.let { Text(it, color = ConcatColors.warn, fontSize = 12.sp) }
@@ -389,10 +416,10 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                             },
                             {
                                 when (it) {
-                                    "list" -> "句子（${lines.size}）"
-                                    "new" -> "识别设置"
+                                    "list" -> "字幕句子（${lines.size}）"
+                                    "new" -> "识别与导入"
                                     "style" -> "整轨样式"
-                                    else -> "整理整轨"
+                                    else -> "整轨整理"
                                 }
                             },
                             { mode ->
@@ -417,8 +444,6 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                             onResegment = { editor.resegmentCaptions() },
                             onTidy = { editor.tidyCaptions() },
                             onReplace = { editor.replaceInCaptions(find, replacement) },
-                            onImport = { importSrt.launch(arrayOf("text/plain", "application/x-subrip", "*/*")) },
-                            onExport = { exportSrt.launch("字幕.srt") },
                         )
                     } else if (!showNew && lines.isNotEmpty()) {
                         CaptionList(
@@ -496,6 +521,11 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                                 onClick = { importSrt.launch(arrayOf("text/plain", "application/x-subrip", "*/*")) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("导入 SRT 字幕文件") }
+                            OutlinedButton(
+                                onClick = { exportSrt.launch("字幕.srt") },
+                                enabled = lines.isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("导出 SRT（整条字幕轨）") }
                             Button(
                                 onClick = captions::transcribe,
                                 enabled = ui.clipId != null && models.info.transcribers.any { it.id == ui.model && it.downloaded },
@@ -792,7 +822,8 @@ private fun CaptionStyleEditor(lane: Track, editor: EditorViewModel) {
                         .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, CircleShape)
                         .clip(CircleShape)
                         .background(colourOf(hex))
-                        .clickable { commit { it.put("color", hex) } },
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { commit { it.put("color", hex) } }
+                        .semantics { contentDescription = "颜色：${colourName(hex)}${if (picked) "，已选" else ""}" },
                 )
             }
         }
@@ -894,7 +925,8 @@ private fun CaptionRunDialog(clip: Clip, onApply: (JSONArray) -> Unit, onDismiss
                                 .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, CircleShape)
                                 .clip(CircleShape)
                                 .background(colourOf(hex))
-                                .clickable { colour = hex },
+                                .clickable(role = androidx.compose.ui.semantics.Role.Button) { colour = hex }
+                                .semantics { contentDescription = "颜色：${colourName(hex)}${if (picked) "，已选" else ""}" },
                         )
                     }
                 }
@@ -942,8 +974,6 @@ private fun CaptionTidy(
     onResegment: () -> Unit,
     onTidy: () -> Unit,
     onReplace: () -> Unit,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
 ) {
     Column(
         Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
@@ -976,8 +1006,6 @@ private fun CaptionTidy(
         } else {
             TidyRow("批量替换", "整条轨里所有句子的文字做查找替换。", { onReplacing(true) })
         }
-        TidyRow("导入 SRT", "用文件里的时间码和文字替换整条字幕轨。", onImport)
-        TidyRow("导出 SRT", "把整条字幕轨存成 .srt 文件。", onExport)
     }
 }
 

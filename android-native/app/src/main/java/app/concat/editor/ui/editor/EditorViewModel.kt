@@ -1155,11 +1155,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val captions = lane?.captions
         change("文字") {
             if (existing != null && lane != null && captions != null) {
-                // A caption: its words are its own, its look is the lane's,
-                // and the lane's look restyles every caption on it - one edit.
+                // A caption's words are its own. Its lane's look is edited only
+                // in the caption workbench, so no text edit can restyle the lane.
                 val words = Commands.updateClip(existing.id, JSONObject().put("text", JSONObject(style.toString())))
-                val look = JSONObject(captions.toString()).put("style", JSONObject(style.toString()).put("content", ""))
-                apply(Commands.batch(listOf(words, Commands.setCaptionLook(lane.id, look))))
+                apply(words)
             } else if (existing != null) {
                 apply(Commands.updateClip(existing.id, JSONObject().put("text", JSONObject(style.toString()))))
             } else {

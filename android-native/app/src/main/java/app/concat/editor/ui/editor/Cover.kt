@@ -45,7 +45,7 @@ fun CoverPanel(
     onReset: () -> Unit,
     onClose: () -> Unit,
 ) {
-    ToolPanel("封面", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("项目封面", onClose = onClose, scope = "作用于：当前项目的封面（项目卡片与时间轴小图）") {
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(72.dp).clip(RoundedCornerShape(Radii.sm)).background(ConcatColors.raised),

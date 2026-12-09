@@ -102,7 +102,7 @@ fun SpeedPanel(
     // The rail is log2 of the speed, so 1x sits in the middle.
     var rail by remember(clip.id) { mutableFloatStateOf(log2(clip.speed).toFloat()) }
     var keep by remember(clip.id) { mutableStateOf(clip.keepPitch) }
-    ToolPanel("速度", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("变速与曲线", onClose = onClose) {
         ValueSlider(
             "速度",
             rail,
@@ -157,7 +157,7 @@ private fun roundSpeed(value: Double) = (value * 100).toInt() / 100.0
 @Composable
 fun FreezePanel(onApply: (Double) -> Unit, onClose: () -> Unit) {
     var seconds by remember { mutableFloatStateOf(1.0f) }
-    ToolPanel("定格", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("定格画面", onClose = onClose) {
         PanelLabel("播放头停住的那一帧，按选定时长接在片段后面。")
         ValueSlider("时长", seconds, 0.2f..10f, { "%.1fs".format(it) }, onChange = { seconds = it })
         Button(onClick = {
@@ -192,7 +192,7 @@ fun KeyframePanel(
     onClose: () -> Unit,
 ) {
     var easeIndex by remember { mutableIntStateOf(0) }
-    ToolPanel("关键帧", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("属性关键帧", onClose = onClose) {
         PanelLabel("播放头在片段 ${(at * 100).toInt()}% 处；每个属性单独打点。")
         SectionLabel("新点的缓动")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -218,65 +218,126 @@ fun KeyframePanel(
     }
 }
 
-/** The clip's gain, 0 to 200%. */
+/** One clip's sound: gain, mute, and the ramps at its ends. */
 @Composable
-fun VolumePanel(clip: Clip, onApply: (Double) -> Unit, onMute: () -> Unit, onClose: () -> Unit) {
+fun ClipAudioPanel(
+    clip: Clip,
+    onVolume: (Double) -> Unit,
+    onMute: () -> Unit,
+    onFades: (Double, Double) -> Unit,
+    onClose: () -> Unit,
+) {
     var value by remember(clip.id) { mutableFloatStateOf(clip.volume.toFloat()) }
-    ToolPanel("音量", onClose = onClose, onConfirm = onClose) {
-        ValueSlider("音量", value, 0f..2f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onApply(value.toDouble()) })
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            for (preset in listOf(0.0, 0.5, 1.0, 1.5, 2.0)) {
-                ChoiceChip("${(preset * 100).toInt()}%", selected = abs(clip.volume - preset) < 1e-3, onClick = {
-                    value = preset.toFloat()
-                    onApply(preset)
-                })
-            }
-        }
-        if (clip.kind == ClipKind.Video) {
-            ChoiceChip(if (clip.muted) "已静音：轻点恢复声音" else "静音此片段", selected = clip.muted, onClick = onMute)
-        }
-    }
-}
-
-/** How see-through a picture or title is. */
-@Composable
-fun OpacityPanel(clip: Clip, onApply: (Double) -> Unit, onClose: () -> Unit) {
-    var value by remember(clip.id) { mutableFloatStateOf(clip.opacity.toFloat()) }
-    ToolPanel("不透明度", onClose = onClose, onConfirm = onClose) {
-        ValueSlider("不透明度", value, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onApply(value.toDouble()) })
-    }
-}
-
-/** Sound ramps in and out. */
-@Composable
-fun FadePanel(clip: Clip, onApply: (Double, Double) -> Unit, onClose: () -> Unit) {
     val most = (clip.duration / 2).coerceIn(0.1, 5.0).toFloat()
     var fadeIn by remember(clip.id) { mutableFloatStateOf(clip.fadeIn.toFloat().coerceAtMost(most)) }
     var fadeOut by remember(clip.id) { mutableFloatStateOf(clip.fadeOut.toFloat().coerceAtMost(most)) }
-    ToolPanel("淡入淡出", onClose = onClose, onConfirm = onClose) {
-        ValueSlider("淡入", fadeIn, 0f..most, { "%.1fs".format(it) }, onChange = { fadeIn = it }, onDone = { onApply(fadeIn.toDouble(), fadeOut.toDouble()) })
-        ValueSlider("淡出", fadeOut, 0f..most, { "%.1fs".format(it) }, onChange = { fadeOut = it }, onDone = { onApply(fadeIn.toDouble(), fadeOut.toDouble()) })
+    ToolPanel("片段声音", onClose = onClose) {
+        ValueSlider("音量", value, 0f..2f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onVolume(value.toDouble()) })
+        OptionRow(
+            options = listOf(0.0, 0.5, 1.0, 1.5, 2.0),
+            selected = listOf(0.0, 0.5, 1.0, 1.5, 2.0).firstOrNull { abs(clip.volume - it) < 1e-3 },
+            label = { "${(it * 100).toInt()}%" },
+            onSelect = { preset ->
+                value = preset.toFloat()
+                onVolume(preset)
+            },
+        )
+        ChoiceChip(
+            if (clip.muted) "取消静音" else "静音此片段",
+            selected = clip.muted,
+            onClick = onMute,
+            action = true,
+        )
+        ValueSlider("淡入", fadeIn, 0f..most, { "%.1fs".format(it) }, onChange = { fadeIn = it }, onDone = { onFades(fadeIn.toDouble(), fadeOut.toDouble()) })
+        ValueSlider("淡出", fadeOut, 0f..most, { "%.1fs".format(it) }, onChange = { fadeOut = it }, onDone = { onFades(fadeIn.toDouble(), fadeOut.toDouble()) })
+        PanelLabel("静音只作用于这一段；淡入淡出让这一段的声音从无到有、从有到无。")
     }
 }
 
-/** Noise reduction across the sound: which model suits the scene, and how hard it works. */
+/** Where the picture sits in the frame, how big and which way round. */
 @Composable
-fun DenoisePanel(strength: Int, scene: String, onScene: (String) -> Unit, onApply: (Int) -> Unit, onOff: () -> Unit, onClose: () -> Unit) {
-    var value by remember { mutableFloatStateOf(strength.toFloat()) }
-    ToolPanel("降噪", onClose = onClose, onConfirm = onClose) {
-        SectionLabel("场景")
+fun TransformPanel(
+    clip: Clip,
+    onTransform: (Double, Double, Double, Double) -> Unit,
+    onOpacity: (Double) -> Unit,
+    onFlip: () -> Unit,
+    onReset: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var scale by remember(clip.id, clip.scale) { mutableFloatStateOf(clip.scale.toFloat()) }
+    var x by remember(clip.id, clip.offsetX) { mutableFloatStateOf(clip.offsetX.toFloat()) }
+    var y by remember(clip.id, clip.offsetY) { mutableFloatStateOf(clip.offsetY.toFloat()) }
+    var turn by remember(clip.id, clip.rotation) { mutableFloatStateOf(clip.rotation.toFloat()) }
+    fun send() = onTransform(scale.toDouble(), x.toDouble(), y.toDouble(), turn.toDouble())
+    ToolPanel("画面变换", onClose = onClose) {
+        ValueSlider("缩放", scale, 0.2f..3f, { "${(it * 100).toInt()}%" }, onChange = { scale = it }, onDone = { send() })
+        ValueSlider("横向位置", x, -1f..1f, { "${(it * 100).toInt()}%" }, onChange = { x = it }, onDone = { send() })
+        ValueSlider("纵向位置", y, -1f..1f, { "${(it * 100).toInt()}%" }, onChange = { y = it }, onDone = { send() })
+        ValueSlider("旋转", turn, -180f..180f, { "${it.toInt()}°" }, onChange = { turn = it }, onDone = { send() })
+        var opacity by remember(clip.id, clip.opacity) { mutableFloatStateOf(clip.opacity.toFloat()) }
+        ValueSlider("不透明度", opacity, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { opacity = it }, onDone = { onOpacity(opacity.toDouble()) })
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            for ((id, label) in DENOISE_SCENES) {
-                ChoiceChip(label, selected = scene == id, onClick = { onScene(id) })
+            if (clip.kind == ClipKind.Video || clip.kind == ClipKind.Image) {
+                ChoiceChip(if (clip.flipH) "取消水平翻转" else "水平翻转", selected = clip.flipH, onClick = onFlip, action = true)
             }
+            ChoiceChip("重置画面变换", selected = false, onClick = onReset, action = true)
         }
-        Text("强度越高越干净，越低越保留原声。", style = ConcatType.body, color = ConcatColors.fgMuted)
-        ValueSlider("降噪强度", value, 0f..100f, { "${it.toInt()}%" }, onChange = { value = it }, steps = 19, onDone = { onApply(value.toInt()) })
-        ChoiceChip("关闭降噪", selected = false, onClick = onOff)
+        PanelLabel("位置和旋转按画面比例算；播放头同时有这些属性的关键帧时，改的是那一帧的值。")
+    }
+}
+
+/** Noise reduction across every sound in the project: an explicit switch, then scene and strength. */
+@Composable
+fun DenoisePanel(
+    enabled: Boolean,
+    strength: Int,
+    scene: String,
+    onScene: (String) -> Unit,
+    onApply: (Int) -> Unit,
+    onToggle: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var value by remember(enabled) { mutableFloatStateOf(strength.toFloat()) }
+    ToolPanel("全片降噪", onClose = onClose, scope = "作用于：全片所有声音（跨所有轨道）") {
+        ChoiceChip(
+            if (enabled) "已开启：点此关闭全片降噪" else "开启全片降噪",
+            selected = enabled,
+            onClick = onToggle,
+            action = true,
+        )
+        if (enabled) {
+            SectionLabel("场景")
+            OptionRow(
+                options = DENOISE_SCENES.map { it.first },
+                selected = scene,
+                label = { id -> DENOISE_SCENES.firstOrNull { it.first == id }?.second ?: id },
+                onSelect = onScene,
+            )
+            Text("强度越高越干净，越低越保留原声。", style = ConcatType.body, color = ConcatColors.fgMuted)
+            ValueSlider("降噪强度", value, 0f..100f, { "${it.toInt()}%" }, onChange = { value = it }, steps = 19, onDone = { onApply(value.toInt()) })
+        } else {
+            PanelLabel("开启后，全片的底噪一起处理，导出也跟着变。")
+        }
     }
 }
 
 val TEXT_COLOURS = listOf("#ffffff", "#000000", "#cbf53f", "#ffd60a", "#ff9f0a", "#ff375f", "#bf5af2", "#0a84ff", "#30d158")
+
+/** What a reader calls each colour, so a swatch is never an unnamed button. */
+val COLOUR_NAMES = mapOf(
+    "#ffffff" to "白色",
+    "#000000" to "黑色",
+    "#cbf53f" to "荧光黄绿",
+    "#ffd60a" to "亮黄",
+    "#ff9f0a" to "橙色",
+    "#ff375f" to "玫红",
+    "#bf5af2" to "紫色",
+    "#0a84ff" to "蓝色",
+    "#30d158" to "绿色",
+    "#1e1e22" to "深灰",
+)
+
+fun colourName(hex: String): String = COLOUR_NAMES[hex.lowercase()] ?: hex
 
 fun colourOf(hex: String): Color = try {
     Color(android.graphics.Color.parseColor(hex))
@@ -294,7 +355,6 @@ fun TextPanel(
     existing: Clip?,
     onSave: (JSONObject) -> Unit,
     onClose: () -> Unit,
-    caption: Boolean = false,
     loadFamilies: suspend () -> List<String> = { emptyList() },
 ) {
     val base = existing?.text
@@ -331,8 +391,13 @@ fun TextPanel(
     val strokeWidth = style.optDouble("strokeWidth", 0.0).toFloat()
     val italic = style.optBoolean("italic")
 
-    ToolPanel(if (existing == null) "添加文字" else if (caption) "字幕" else "文字", onClose = onClose, onConfirm = ::save, modifier = Modifier.imePadding()) {
-        if (caption) PanelLabel("文字属于这条字幕；样式会改变所有字幕。")
+    ToolPanel(
+        if (existing == null) "添加文字" else "改字与样式",
+        onClose = onClose,
+        onConfirm = ::save,
+        page = true,
+        scope = if (existing == null) "作用于：新建文字片段（放在播放头）" else "作用于：当前文字片段「${existing.name.take(16)}」",
+    ) {
         BasicTextField(
             value = content,
             onValueChange = { content = it },
@@ -383,7 +448,8 @@ fun TextPanel(
                         .padding(if (picked) 4.dp else 0.dp)
                         .clip(CircleShape)
                         .background(colourOf(hex))
-                        .clickable { put { it.put("color", hex) } },
+                        .selectable(selected = picked, role = androidx.compose.ui.semantics.Role.RadioButton) { put { it.put("color", hex) } }
+                        .semantics { contentDescription = colourName(hex) },
                 )
             }
         }
@@ -461,7 +527,7 @@ fun PackagePanel(
     ToolPanel(
         shelf.title,
         onClose = onClose,
-        onConfirm = onClose,
+        page = true,
         actions = { GhostButton("全部", onMore, icon = ConcatIcons.Search, height = 32.dp, modifier = Modifier.padding(end = Spacing.sm)) },
         padding = androidx.compose.foundation.layout.PaddingValues(vertical = Spacing.xs),
     ) {
@@ -593,12 +659,15 @@ enum class AspectChoice(val label: String, val width: Int, val height: Int) {
 
 @Composable
 fun AspectPanel(view: ProjectView, onPick: (AspectChoice) -> Unit, onClose: () -> Unit) {
-    ToolPanel("画面比例", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("画布比例", onClose = onClose, scope = "作用于：全片画布（当前 ${view.width}×${view.height}）") {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
             for (choice in AspectChoice.entries) {
                 val picked = view.width * choice.height == view.height * choice.width
                 Column(
-                    Modifier.clip(RoundedCornerShape(Radii.md)).clickable { onPick(choice) }.padding(Spacing.xs),
+                    Modifier.clip(RoundedCornerShape(Radii.md))
+                        .selectable(selected = picked, role = androidx.compose.ui.semantics.Role.RadioButton) { onPick(choice) }
+                        .semantics { contentDescription = "${choice.label}，${choice.width}×${choice.height}" }
+                        .padding(Spacing.xs),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     val tall = 44.dp
@@ -628,13 +697,13 @@ fun BackgroundPanel(onPick: (JSONObject) -> Unit, onPicture: (android.net.Uri?) 
     val pickPicture = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
     ) { uri -> if (uri != null) onPicture(uri) }
-    ToolPanel("背景", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("画布背景", onClose = onClose, scope = "作用于：全片画布的最底层") {
         PanelLabel("位于主轨道下方，画面没铺满时的背景。")
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            ChoiceChip("无", selected = false, onClick = { onPick(JSONObject().put("kind", "none")) })
+            ChoiceChip("无", selected = false, onClick = { onPick(JSONObject().put("kind", "none")) }, action = true)
             ChoiceChip("图片", selected = false, onClick = {
                 pickPicture.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-            })
+            }, action = true)
         }
         SectionLabel("模糊主画面")
         ValueSlider("模糊", blur, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { blur = it }, onDone = {
@@ -646,7 +715,8 @@ fun BackgroundPanel(onPick: (JSONObject) -> Unit, onPicture: (android.net.Uri?) 
                 Box(
                     Modifier.size(40.dp).clip(RoundedCornerShape(Radii.sm)).background(colourOf(colour))
                         .border(1.dp, ConcatColors.lineStrong, RoundedCornerShape(Radii.sm))
-                        .clickable { onPick(JSONObject().put("kind", "color").put("color", colour)) },
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { onPick(JSONObject().put("kind", "color").put("color", colour)) }
+                        .semantics { contentDescription = "背景色：${colourName(colour)}" },
                 )
             }
         }
@@ -658,7 +728,7 @@ fun BackgroundPanel(onPick: (JSONObject) -> Unit, onPicture: (android.net.Uri?) 
                 singleLine = true,
                 placeholder = { Text("任意颜色 #RRGGBB") },
             )
-            ChoiceChip("用这个", selected = false, onClick = { if (valid) onPick(JSONObject().put("kind", "color").put("color", hex)) })
+            ChoiceChip("用这个", selected = false, onClick = { if (valid) onPick(JSONObject().put("kind", "color").put("color", hex)) }, action = true)
         }
     }
 }

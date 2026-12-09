@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,6 +58,7 @@ import app.concat.editor.api.MediaItem
 import app.concat.editor.api.ProjectView
 import app.concat.editor.api.Track
 import app.concat.editor.ui.components.ConcatIcon
+import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.icons.ConcatIcons
 import kotlin.math.roundToInt
 import app.concat.editor.ui.shortTimecode
@@ -79,20 +81,14 @@ fun AccessibleTimeline(
     selected: String?,
     onScrub: (Double) -> Unit,
     onSelect: (String?) -> Unit,
-    onMove: (clipId: String, start: Double, target: LaneTarget) -> Unit,
-    onTrim: (clipId: String, edge: String, delta: Double) -> Unit,
     onAddMedia: () -> Unit,
     onAddToMain: () -> Unit,
-    onCover: () -> Unit,
     onTrackVisible: (trackId: String, visible: Boolean) -> Unit,
     onTrackMuted: (trackId: String, muted: Boolean) -> Unit,
-    onRenameClip: (name: String) -> Unit,
-    onSwap: (up: Boolean) -> Unit,
-    onPurgeMedia: (List<MediaItem>) -> Unit,
+    onSelectAtPlayhead: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val total = view.duration.coerceAtLeast(0.1)
-    val selectedClip = view.clip(selected)
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("track-names", android.content.Context.MODE_PRIVATE) }
     val aliases = remember {
@@ -101,10 +97,6 @@ fun AccessibleTimeline(
         }
     }
     var renamingTrack by remember { mutableStateOf<String?>(null) }
-    var purgeOpen by remember { mutableStateOf(false) }
-    val unusedMedia = remember(view) {
-        view.media.filter { media -> view.clips.none { it.mediaId == media.id } }
-    }
     var zoom by remember { mutableStateOf(1) }
     val pxPerSecond = 8f * zoom
     val stripScroll = rememberScrollState()
@@ -121,9 +113,10 @@ fun AccessibleTimeline(
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TrackToggle("快捷添加", onAddMedia)
+            TrackToggle("添加素材", onAddMedia)
+            TrackToggle("选中播放头片段", onSelectAtPlayhead)
             Spacer(Modifier.weight(1f))
-            Text("缩放", style = ConcatType.caption, color = ConcatColors.fgMuted)
+            Text("时间轴缩放", style = ConcatType.caption, color = ConcatColors.fgMuted)
             for (level in listOf(1, 2, 4, 8)) {
                 StepChip("${level}×", zoom == level) { zoom = level }
             }
@@ -138,7 +131,10 @@ fun AccessibleTimeline(
                 value = position.toFloat().coerceIn(0f, total.toFloat()),
                 onValueChange = { onScrub(it.toDouble()) },
                 valueRange = 0f..total.toFloat(),
-                modifier = Modifier.weight(1f).semantics { contentDescription = "播放位置" },
+                modifier = Modifier.weight(1f).semantics {
+                    contentDescription = "播放位置"
+                    stateDescription = "${shortTimecode(position)}，全长 ${shortTimecode(view.duration)}"
+                },
             )
             Spacer(Modifier.width(Spacing.sm))
             Text(
@@ -192,37 +188,7 @@ fun AccessibleTimeline(
                     )
                 }
             }
-            item(key = "cover") {
-                Row(Modifier.fillMaxWidth().padding(vertical = Spacing.sm)) {
-                    TrackToggle("项目封面", onCover)
-                }
-            }
-            if (unusedMedia.isNotEmpty()) {
-                item(key = "purge") {
-                    Row(Modifier.fillMaxWidth().padding(bottom = Spacing.sm)) {
-                        TrackToggle("清理未使用素材（${unusedMedia.size} 个）") { purgeOpen = true }
-                    }
-                }
-            }
         }
-        selectedClip?.let { clip ->
-            ClipActions(clip, view, onMove, onTrim, onRenameClip, onSwap)
-        }
-    }
-    if (purgeOpen) {
-        AlertDialog(
-            onDismissRequest = { purgeOpen = false },
-            containerColor = ConcatColors.launchRaised,
-            title = { Text("清理未使用素材", style = ConcatType.title) },
-            text = { Text("删除 ${unusedMedia.size} 个已不在时间轴上的素材文件？删除后不可恢复。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    onPurgeMedia(unusedMedia)
-                    purgeOpen = false
-                }) { Text("删除") }
-            },
-            dismissButton = { TextButton(onClick = { purgeOpen = false }) { Text("取消") } },
-        )
     }
     renamingTrack?.let { id ->
         var text by remember(id) { mutableStateOf(aliases[id] ?: "") }
@@ -282,8 +248,8 @@ private fun TrackHeader(
                 .padding(vertical = 4.dp),
         )
         Spacer(Modifier.weight(1f))
-        if (hasPicture) TrackToggle(if (visible) "隐藏" else "显示", onVisible)
-        if (hasSound) TrackToggle(if (muted) "取消静音" else "静音", onMuted)
+        if (hasPicture) TrackToggle(if (visible) "隐藏" else "显示", onVisible, speak = "${if (visible) "隐藏" else "显示"}$label")
+        if (hasSound) TrackToggle(if (muted) "取消静音" else "静音", onMuted, speak = "${if (muted) "取消静音" else "静音"}$label")
     }
 }
 
@@ -329,13 +295,13 @@ private fun AddMainTile(onClick: () -> Unit) {
             .background(ConcatColors.accentSoft)
             .border(1.dp, ConcatColors.accent, shape)
             .clickable(onClick = onClick)
-            .semantics { contentDescription = "添加素材到主轨" }
+            .semantics { contentDescription = "追加视频或图片到主轨" }
             .padding(horizontal = Spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         ConcatIcon(ConcatIcons.Plus, tint = ConcatColors.accent, size = 14.dp)
-        Text("添加", style = ConcatType.caption, color = ConcatColors.accent, modifier = Modifier.clearAndSetSemantics {})
+        Text("追加", style = ConcatType.caption, color = ConcatColors.accent, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -372,13 +338,16 @@ private fun chipName(clip: Clip): String = when (clip.kind) {
 }
 
 @Composable
-private fun ClipActions(
+fun ClipTimingPanel(
     clip: Clip,
     view: ProjectView,
     onMove: (clipId: String, start: Double, target: LaneTarget) -> Unit,
     onTrim: (clipId: String, edge: String, delta: Double) -> Unit,
-    onRenameClip: (name: String) -> Unit,
+    onRenameClip: (String) -> Unit,
     onSwap: (up: Boolean) -> Unit,
+    onClose: () -> Unit,
+    /** A caption sentence stays on its lane: no 上轨 / 下轨. */
+    allowLaneMove: Boolean = true,
 ) {
     val stepOptions = listOf(0.1, 0.5, 1.0, 5.0)
     var step by remember { mutableStateOf(0.5) }
@@ -409,17 +378,7 @@ private fun ClipActions(
     val above = sameKind.getOrNull(index + 1)
     val below = sameKind.getOrNull(index - 1)
     fun moveTo(track: Track?) = track?.let { onMove(clip.id, clip.start, LaneTarget.Existing(it.id)) }
-    Column(
-        Modifier.fillMaxWidth()
-            .padding(vertical = Spacing.sm)
-            .clip(RoundedCornerShape(Radii.md))
-            .background(ConcatColors.launchPanel)
-            .height(248.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(Spacing.sm),
-        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-    ) {
-        Text("片段操作", style = ConcatType.caption, color = ConcatColors.fgMuted)
+    ToolPanel("位置与时长", onClose = onClose) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
@@ -428,7 +387,7 @@ private fun ClipActions(
             for (option in stepOptions) {
                 StepChip("${option} 秒", step == option) { step = option }
             }
-            StepChip(if (step in stepOptions) "自定义" else "${step} 秒", step !in stepOptions) { customOpen = true }
+            StepChip(if (step in stepOptions) "自定义" else "${step} 秒", step !in stepOptions, action = true) { customOpen = true }
         }
         if (customOpen) {
             var text by remember { mutableStateOf(step.toString()) }
@@ -460,8 +419,10 @@ private fun ClipActions(
             ActionButton("右移", speak = "向右移动 ${step} 秒", icon = ConcatIcons.ChevronRight, modifier = Modifier.weight(1f)) {
                 onMove(clip.id, clip.start + step, LaneTarget.Existing(clip.trackId))
             }
-            ActionButton("上轨", speak = "移到上一轨道", icon = ConcatIcons.ChevronUp, modifier = Modifier.weight(1f), enabled = above != null) { moveTo(above) }
-            ActionButton("下轨", speak = "移到下一轨道", icon = ConcatIcons.ChevronDown, modifier = Modifier.weight(1f), enabled = below != null) { moveTo(below) }
+            if (allowLaneMove) {
+                ActionButton("上轨", speak = "移到上一轨道", icon = ConcatIcons.ChevronUp, modifier = Modifier.weight(1f), enabled = above != null) { moveTo(above) }
+                ActionButton("下轨", speak = "移到下一轨道", icon = ConcatIcons.ChevronDown, modifier = Modifier.weight(1f), enabled = below != null) { moveTo(below) }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             ActionButton("开头−", speak = "片段开头缩短 ${step} 秒", icon = ConcatIcons.DeleteLeft, modifier = Modifier.weight(1f)) { onTrim(clip.id, "start", step) }
@@ -529,16 +490,19 @@ private fun ClipActions(
 }
 
 @Composable
-private fun StepChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun StepChip(label: String, selected: Boolean, action: Boolean = false, onClick: () -> Unit) {
     val shape = RoundedCornerShape(18.dp)
     Box(
         Modifier.height(36.dp).clip(shape)
-            .background(if (selected) ConcatColors.accentSoft else ConcatColors.raised)
-            .border(1.dp, if (selected) ConcatColors.accent else Color.Transparent, shape)
-            .clickable(onClick = onClick, role = Role.RadioButton)
+            .background(if (selected && !action) ConcatColors.accentSoft else ConcatColors.raised)
+            .border(1.dp, if (selected && !action) ConcatColors.accent else Color.Transparent, shape)
+            .then(
+                if (action) Modifier.clickable(onClick = onClick, role = Role.Button)
+                else Modifier.clickable(onClick = onClick, role = Role.RadioButton),
+            )
             .semantics {
                 contentDescription = label
-                if (selected) this.selected = true
+                if (selected && !action) this.selected = true
             }
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
@@ -546,7 +510,7 @@ private fun StepChip(label: String, selected: Boolean, onClick: () -> Unit) {
         Text(
             label,
             style = ConcatType.caption,
-            color = if (selected) ConcatColors.accent else ConcatColors.fg,
+            color = if (selected && !action) ConcatColors.accent else ConcatColors.fg,
             maxLines = 1,
             modifier = Modifier.clearAndSetSemantics {},
         )
@@ -566,7 +530,7 @@ private fun ActionButton(
     Column(
         modifier.height(56.dp).clip(shape)
             .border(1.dp, if (enabled) ConcatColors.lineStrong else ConcatColors.line, shape)
-            .clickable(enabled = enabled, onClickLabel = speak, onClick = onClick)
+            .clickable(enabled = enabled, onClickLabel = speak, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = speak }
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -587,11 +551,11 @@ private fun ActionButton(
 
 /** A track's toggle beside its title: a short label, 44dp tall. */
 @Composable
-private fun TrackToggle(label: String, onClick: () -> Unit) {
+private fun TrackToggle(label: String, onClick: () -> Unit, speak: String = label) {
     Box(
         Modifier.height(36.dp).clip(RoundedCornerShape(Radii.sm))
-            .clickable(onClickLabel = label, onClick = onClick)
-            .semantics { contentDescription = label }
+            .clickable(onClickLabel = speak, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = speak }
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {

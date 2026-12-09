@@ -6,6 +6,7 @@ package app.concat.editor.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -16,9 +17,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +38,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,15 +46,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -143,23 +156,36 @@ fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     }
 }
 
-/** A choice among a few: lime outline and text when picked. */
+/** A choice among a few: lime outline and text when picked. With [action], an ordinary button that never reads as chosen. */
 @Composable
-fun ChoiceChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun ChoiceChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    action: Boolean = false,
+) {
     val shape = RoundedCornerShape(16.dp)
     Box(
         modifier
             .height(32.dp)
             .clip(shape)
             .background(if (selected) ConcatColors.accentSoft else ConcatColors.raised)
-            .border(1.dp, if (selected) ConcatColors.accent else Color.Transparent, shape)
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .border(1.dp, if (selected && !action) ConcatColors.accent else Color.Transparent, shape)
+            .then(
+                if (action) {
+                    Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+                },
+            )
             .semantics { contentDescription = text }
             .padding(horizontal = 14.dp)
             .alpha(if (enabled) 1f else 0.4f),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = ConcatType.label, color = if (selected) ConcatColors.accent else ConcatColors.fg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+        Text(text, style = ConcatType.label, color = if (selected && !action) ConcatColors.accent else ConcatColors.fg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -193,7 +219,24 @@ fun ValueSlider(
                 activeTickColor = ConcatColors.onAccent,
                 inactiveTickColor = ConcatColors.fgDim,
             ),
-            modifier = Modifier.height(36.dp).semantics { contentDescription = label },
+            // The name and the formatted value are spoken by the slider itself:
+            // a reader hears "音量, 150%" on one focus, and can step it by action.
+            modifier = Modifier.height(36.dp).semantics {
+                contentDescription = label
+                stateDescription = describe(value.coerceIn(range))
+                val span = (range.endInclusive - range.start).coerceAtLeast(1e-3f)
+                val tick = if (steps > 0) span / (steps + 1) else span / 20f
+                customActions = listOf(
+                    CustomAccessibilityAction("增加") {
+                        onChange((value + tick).coerceAtMost(range.endInclusive))
+                        true
+                    },
+                    CustomAccessibilityAction("减小") {
+                        onChange((value - tick).coerceAtLeast(range.start))
+                        true
+                    },
+                )
+            },
         )
     }
 }
@@ -206,10 +249,14 @@ fun ValueSlider(
 val LocalPanelScope = compositionLocalOf<String?> { null }
 
 /**
- * A tool's options: a panel over the bottom of the timeline,
- * above the toolbar, so the preview stays in sight. A title row with a
- * close mark and (when it confirms) a check; the scope line under it
- * says what the panel changes; the body scrolls when tall.
+ * A tool's options. [page] false is the dock over the bottom of the timeline,
+ * above the toolbar, so the preview stays in sight. True is a full page for a
+ * tool that needs a list, the keyboard or a long job: its own header says
+ * 返回编辑器, and it covers the editor while it is open.
+ *
+ * [scope] says what the panel changes. A clip panel may leave it null and
+ * take the one the editor set around every panel; everything else must pass
+ * its own line, so no screen is ever silent about what it acts on.
  */
 @Composable
 fun ToolPanel(
@@ -220,29 +267,52 @@ fun ToolPanel(
     actions: @Composable () -> Unit = {},
     scroll: Boolean = true,
     padding: PaddingValues = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.xs),
+    page: Boolean = false,
+    scope: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val line = scope ?: LocalPanelScope.current
+    val head = remember { FocusRequester() }
+    // A panel is a pane: it names itself, takes the reader's focus when it
+    // opens, and nothing behind it is read while it is up.
+    LaunchedEffect(title, page) {
+        runCatching { head.requestFocus() }
+    }
     Column(
         modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = Radii.xl, topEnd = Radii.xl))
-            .background(ConcatColors.launchPanel)
+            .then(
+                if (page) Modifier.fillMaxSize().background(ConcatColors.launchPanel).imePadding()
+                else Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = Radii.xl, topEnd = Radii.xl)).background(ConcatColors.launchPanel),
+            )
             // Taps on the panel stay on the panel, never reaching the timeline below.
-            .clickable(remember { MutableInteractionSource() }, indication = null) {},
+            .pointerInput(Unit) { detectTapGestures { } }
+            .semantics { paneTitle = title },
     ) {
-        Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
-            Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(ConcatColors.lineStrong))
+        if (!page) {
+            Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(ConcatColors.lineStrong))
+            }
         }
         Row(
-            Modifier.fillMaxWidth().height(44.dp).padding(horizontal = Spacing.xs),
+            Modifier.fillMaxWidth().height(if (page) 56.dp else 44.dp).padding(horizontal = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconAction(ConcatIcons.Close, "关闭", onClose, size = 20.dp)
+            IconAction(
+                if (page) ConcatIcons.ChevronLeft else ConcatIcons.Close,
+                if (page) "返回编辑器" else "关闭",
+                onClose,
+                size = 20.dp,
+            )
             Text(
                 title,
                 style = ConcatType.heading,
                 color = ConcatColors.fg,
-                modifier = Modifier.weight(1f).padding(horizontal = Spacing.xs),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = Spacing.xs)
+                    .focusRequester(head)
+                    .focusable()
+                    .semantics { heading() },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -255,19 +325,23 @@ fun ToolPanel(
                 ) { ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 20.dp, label = "完成") }
             }
         }
-        LocalPanelScope.current?.takeIf { it.isNotBlank() }?.let { scope ->
+        line?.takeIf { it.isNotBlank() }?.let { scopeLine ->
             Text(
-                scope,
+                scopeLine,
                 style = ConcatType.caption,
                 color = ConcatColors.fgMuted,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth().padding(start = Spacing.lg, end = Spacing.lg).padding(bottom = Spacing.xs),
             )
         }
         // Weighted, so a body taller than the room left scrolls (or clips)
         // inside it rather than pushing the header out.
-        val body = Modifier.weight(1f, fill = false).fillMaxWidth().padding(padding)
+        val body = if (page) {
+            Modifier.weight(1f).fillMaxWidth().padding(padding)
+        } else {
+            Modifier.weight(1f, fill = false).fillMaxWidth().padding(padding)
+        }
         Column(
             if (scroll) body.verticalScroll(rememberScrollState()) else body,
             verticalArrangement = Arrangement.spacedBy(Spacing.md),
@@ -288,6 +362,7 @@ fun ToolButton(
     active: Boolean = false,
     enabled: Boolean = true,
     width: Dp? = 72.dp,
+    speak: String? = null,
 ) {
     Column(
         modifier
@@ -303,7 +378,7 @@ fun ToolButton(
             )
             .alpha(if (enabled) 1f else 0.35f)
             .semantics {
-                contentDescription = label
+                contentDescription = speak ?: label
                 if (active) selected = true
             }
             .padding(horizontal = 6.dp),
@@ -344,15 +419,22 @@ fun OptionChip(
     enabled: Boolean = true,
     progress: Float? = null,
     status: String? = null,
+    action: Boolean = false,
 ) {
     val shape = RoundedCornerShape(16.dp)
     Box(
         modifier
             .height(32.dp)
             .clip(shape)
-            .background(if (selected) ConcatColors.accentSoft else ConcatColors.raised)
-            .border(1.dp, if (selected) ConcatColors.accent else Color.Transparent, shape)
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .background(if (selected && !action) ConcatColors.accentSoft else ConcatColors.raised)
+            .border(1.dp, if (selected && !action) ConcatColors.accent else Color.Transparent, shape)
+            .then(
+                if (action) {
+                    Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+                },
+            )
             .semantics { contentDescription = if (status.isNullOrBlank()) text else "$text，$status" }
             .alpha(if (enabled) 1f else 0.4f),
         contentAlignment = Alignment.Center,
@@ -360,7 +442,7 @@ fun OptionChip(
         Text(
             text,
             style = ConcatType.label,
-            color = if (selected) ConcatColors.accent else ConcatColors.fg,
+            color = if (selected && !action) ConcatColors.accent else ConcatColors.fg,
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 14.dp).clearAndSetSemantics {},
         )
@@ -414,7 +496,7 @@ fun <T> OptionRow(
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth()) { OptionChip("收起", false, { expanded = false }) }
+                Row(Modifier.fillMaxWidth()) { OptionChip("收起", false, { expanded = false }, action = true) }
             }
         }
     }
@@ -440,7 +522,7 @@ private fun <T> MeasuredOptionRow(
             }.first()
         }
         // Reserve the widest form of 更多, choose the chips that fit, then say how many actually hide.
-        val reserve = subcompose("more-reserve") { OptionChip("更多 ${options.size}", false, onMore) }.first()
+        val reserve = subcompose("more-reserve") { OptionChip("更多 ${options.size}", false, onMore, action = true) }.first()
             .measure(Constraints(maxWidth = constraints.maxWidth))
         val limit = constraints.maxWidth - reserve.width - gap
         val placed = mutableListOf<Placeable>()
@@ -455,7 +537,7 @@ private fun <T> MeasuredOptionRow(
             xs += start
             cursor = start + p.width
         }
-        val more = subcompose("more") { OptionChip("更多 ${options.size - placed.size}", false, onMore) }.first()
+        val more = subcompose("more") { OptionChip("更多 ${options.size - placed.size}", false, onMore, action = true) }.first()
             .measure(Constraints(maxWidth = constraints.maxWidth))
         val moreX = if (placed.isEmpty()) 0 else cursor + gap
         val height = maxOf(reserve.height, placed.maxOfOrNull { it.height } ?: 0)

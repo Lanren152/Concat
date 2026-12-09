@@ -188,7 +188,14 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
         onDismiss()
     }
 
-    ToolPanel("配音", onClose = close, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+    ToolPanel(
+        "录音配音",
+        onClose = close,
+        scroll = false,
+        page = true,
+        padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+        scope = "作用于：当前项目（录音落在播放头处）",
+    ) {
         Column(
             Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),

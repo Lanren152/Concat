@@ -66,14 +66,13 @@ fun CropPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
     // Each side may take what its opposite leaves, less a tenth of the picture.
     fun room(opposite: Float) = 0f..(0.9f - opposite).coerceAtLeast(0f)
     ToolPanel(
-        "裁剪",
+        "画面裁剪",
         onClose = onClose,
-        onConfirm = onClose,
         actions = {
             ChoiceChip("重置", false, onClick = {
                 left = 0f; top = 0f; right = 0f; bottom = 0f
                 send()
-            })
+            }, action = true)
         },
     ) {
         ValueSlider("左", left, room(right), ::percent, onChange = { left = it }, onDone = ::send)
@@ -152,7 +151,7 @@ fun MaskPanel(
         onApply(JSONObject().put("masks", out))
     }
     fun percent(value: Float) = "${(value * 100).toInt()}%"
-    ToolPanel("蒙版", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("画面蒙版", onClose = onClose) {
         if (masks.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 for (i in masks.indices) ChoiceChip("第 ${i + 1} 层", i == index, onClick = { onLayer(i) })
@@ -162,7 +161,7 @@ fun MaskPanel(
                     out.put(JSONObject().put("source", JSONObject().put("kind", "shape").put("shape", "circle")))
                     onLayer(masks.size)
                     onApply(JSONObject().put("masks", out))
-                })
+                }, action = true)
             }
         }
         Chips(MASK_SHAPES, shape, ::shapeLabel) {
@@ -257,7 +256,7 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
     }
     // An entrance and an exit share the clip; each may take up to half of it.
     val most = if (phase == Phase.Loop) 4f else (clip.duration / 2).coerceIn(0.1, 3.0).toFloat()
-    ToolPanel("动画", onClose = onClose, onConfirm = onClose) {
+    ToolPanel("出入与循环动画", onClose = onClose) {
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             for (each in Phase.entries) {
                 ChoiceChip(each.title + if (kinds[each] != null) " •" else "", phase == each, onClick = {
