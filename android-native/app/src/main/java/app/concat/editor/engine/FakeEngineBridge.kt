@@ -116,11 +116,12 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                     session.media.objectsList().firstOrNull { it.optString("path") == path }
                         ?.let { ids.put(it.getString("id")) }
                 }
+                val label = if (request.isNull("name")) "" else request.optString("name")
                 applyCommand(
                     session,
                     JSONObject().put("op", "placeSound").put("mediaIds", ids)
                         .put("start", request.optDouble("start", 0.0))
-                        .put("name", request.optString("name")),
+                        .put("name", label),
                 )
             }
         }

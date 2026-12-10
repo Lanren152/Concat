@@ -451,11 +451,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         )
     }
 
-    /** Where the edit ends: every lane, sound included. The preview plays to here. */
+    /** Where the edit ends: every lane but the hidden treatments. The preview plays to here. */
     private fun editEnd(): Double {
         val view = _ui.value.view ?: return 0.0
         if (view !== mainEndView) {
-            mainEnd = view.duration
+            mainEnd = view.clips
+                .filter { it.kind != ClipKind.SoundLayer }
+                .maxOfOrNull { it.end } ?: 0.0
             mainEndView = view
         }
         return mainEnd
@@ -613,7 +615,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val caption = view.tracks.firstOrNull { it.id == clip.trackId }?.captions != null
         val sound = clip.kind == ClipKind.Audio
         when (target) {
-            LaneTarget.NewTop -> return true
+            LaneTarget.NewTop -> {
+                if (caption) {
+                    say("字幕不能拖出字幕轨。")
+                    return false
+                }
+                return true
+            }
             LaneTarget.NewBottom -> {
                 if (sound) {
                     say("音频只能放在画面之上的音频轨。")
@@ -626,6 +634,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 return true
             }
             is LaneTarget.Existing -> {
+                // Along its own lane a clip only moves in time: no type
+                // rule applies, and an old project's sound can still be
+                // nudged without being lifted out first.
+                if (target.trackId == clip.trackId) return true
                 val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
                 val mainIndex = view.tracks.indexOfFirst { it.id == mainId }
                 val index = view.tracks.indexOfFirst { it.id == target.trackId }
@@ -1414,13 +1426,27 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    /** The clip under the playhead on [trackId], selected: the Edit tool. */
+    /**
+     * The clip under the playhead on [trackId], selected: the Edit tool.
+     * With no track named, the pictures come first and the hidden
+     * treatments are never picked: they cannot show as selected.
+     */
     fun selectAtPlayhead(trackId: String?) {
         val view = _ui.value.view ?: return
+        val visible = view.withoutSoundLayers()
         val at = playhead.value
-        val clip = view.clips.firstOrNull { (trackId == null || it.trackId == trackId) && at >= it.start && at < it.end }
-            ?: view.clips.filter { trackId == null || it.trackId == trackId }.minByOrNull { kotlin.math.abs(it.start - at) }
-        select(clip?.id)
+        fun pick(clips: List<Clip>): Clip? =
+            clips.firstOrNull { at >= it.start && at < it.end }
+                ?: clips.minByOrNull { kotlin.math.abs(it.start - at) }
+        val lane = visible.clips.filter { trackId == null || it.trackId == trackId }
+        val mainId = visible.tracks.getOrNull(mainTrackIndex(visible))?.id
+        val chosen = pick(if (trackId == null) lane.filter { it.trackId == mainId } else lane)
+            ?: pick(lane)
+        if (chosen == null) {
+            say("时间轴上还没有片段。")
+            return
+        }
+        select(chosen.id)
     }
 
     /** A new title at the playhead, or the selected one restyled, from its whole [style]. */
@@ -1703,6 +1729,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         importJob?.cancel()
         importJob = viewModelScope.launch {
             _ui.update { it.copy(importing = Importing(0, uris.size, "")) }
+            // What the project actually took, told apart from how far the
+            // copying got: a cancel mid-copy has placed nothing yet.
+            var landed = 0
             var done = 0
             try {
                 edits.withLock {
@@ -1747,6 +1776,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                             if (id != null) {
                                 ids += id
                                 done = index + 1
+                                landed += 1
                             }
                         }
                         _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
@@ -1765,21 +1795,22 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     // one: the main lane is the picture, and its numbered
                     // clips are the pictures' numbers. One command for the
                     // whole run: one lane, one undo.
-                    val landed = if (audio) {
+                    val placed = if (audio) {
                         placeAudio(soundFiles, start, null)
                     } else {
                         apply(Commands.addClipsInSequence(ids, start, if (insertAt != null) mainId else null))
                     }
+                    landed = if (audio) soundFiles.size else ids.size
                     withContext(Dispatchers.IO) { preview?.refresh() }
                     scheduleAutoSave()
                     val note = if (compressed > 0) "（$compressed 个压缩到 $lastSmall，省 ${sizeLabel(savedBytes)}）" else ""
-                    _ui.update { it.copy(view = landed, importing = null) }
-                    say("已导入 ${if (audio) soundFiles.size else ids.size} 个素材$note")
+                    _ui.update { it.copy(view = placed, importing = null) }
+                    say("已导入 $landed 个素材$note")
                 }
             } catch (error: CancellationException) {
-                if (done > 0) scheduleAutoSave()
+                if (landed > 0) scheduleAutoSave()
                 _ui.update { it.copy(importing = null) }
-                say("已取消，已导入 $done 个")
+                say(if (landed > 0) "已取消，已导入 $landed 个" else "已取消，没有导入")
                 throw error
             } catch (error: Exception) {
                 Log.w(TAG, "import failed", error)

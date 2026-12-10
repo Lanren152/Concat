@@ -372,12 +372,22 @@ fun ClipTimingPanel(
     val laneKind = view.tracks.firstOrNull { it.id == clip.trackId }?.let { track ->
         laneKindOf(view, track, view.clips.filter { it.trackId == track.id })
     }
+    // Sound on an old project's main lane may step up onto a sound lane:
+    // that is its way out of the picture lane, and the swap refusal says
+    // to take it.
+    val sound = clip.kind == ClipKind.Audio
     val sameKind = view.tracks
-        .filter { laneKindOf(view, it, view.clips.filter { c -> c.trackId == it.id }) == laneKind }
+        .filter { track ->
+            val kind = laneKindOf(view, track, view.clips.filter { c -> c.trackId == track.id })
+            kind == laneKind || (sound && kind == LaneKind.Audio) || track.id == clip.trackId
+        }
         .sortedBy { view.tracks.indexOf(it) }
     val index = sameKind.indexOfFirst { it.id == clip.trackId }
     val above = sameKind.getOrNull(index + 1)
     val below = sameKind.getOrNull(index - 1)
+    // Sound an old project left on the picture lane: its way out is a
+    // sound lane above, or a new top lane when there is none yet.
+    val legacySound = sound && laneKind == LaneKind.Main && clip.trackId == mainId
     fun moveTo(track: Track?) = track?.let { onMove(clip.id, clip.start, LaneTarget.Existing(it.id)) }
     ToolPanel(title, onClose = onClose) {
         Row(
@@ -421,8 +431,12 @@ fun ClipTimingPanel(
                 onMove(clip.id, clip.start + step, LaneTarget.Existing(clip.trackId))
             }
             if (allowLaneMove) {
-                ActionButton("上轨", speak = "移到上一轨道", icon = ConcatIcons.ChevronUp, modifier = Modifier.weight(1f), enabled = above != null) { moveTo(above) }
-                ActionButton("下轨", speak = "移到下一轨道", icon = ConcatIcons.ChevronDown, modifier = Modifier.weight(1f), enabled = below != null) { moveTo(below) }
+                ActionButton("上轨", speak = "移到上一轨道", icon = ConcatIcons.ChevronUp, modifier = Modifier.weight(1f), enabled = above != null || legacySound) {
+                    val track = above
+                    if (track != null) onMove(clip.id, clip.start, LaneTarget.Existing(track.id))
+                    else onMove(clip.id, clip.start, LaneTarget.NewTop)
+                }
+                ActionButton("下轨", speak = "移到下一轨道", icon = ConcatIcons.ChevronDown, modifier = Modifier.weight(1f), enabled = below != null && !legacySound) { moveTo(below) }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
