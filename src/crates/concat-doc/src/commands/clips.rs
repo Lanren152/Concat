@@ -89,6 +89,39 @@ impl Ed<'_> {
         self.insert_item(item)
     }
 
+    /// `placeSound`: sound files end to end on a sound lane above the
+    /// pictures, named [name] when given. Never ripples: music that is
+    /// already there stays where it is.
+    pub(crate) fn place_sound(
+        &mut self,
+        media: &[MediaId],
+        start: Tick,
+        name: Option<&str>,
+    ) -> Result<(), CommandError> {
+        let sequence = self.showing()?;
+        let mut at = floor_zero(start);
+        let mut total = TickDur::ZERO;
+        for file in media {
+            total = total + length_of(&*self.media(*file)?).dur();
+        }
+        let Some(total) = total.to_len() else {
+            return Ok(());
+        };
+        let lane = self.sound_lane(sequence, at, total)?;
+        let mut made = Vec::new();
+        for file in media {
+            let mut item = self.cut(*file, lane, at)?;
+            if let Some(name) = name {
+                item.name = name.to_owned();
+            }
+            at += item.len;
+            made.push(self.insert_item(item)?);
+        }
+        self.out.created = made.first().map(|id| id.any());
+        self.out.selection = Some(made);
+        Ok(())
+    }
+
     /// `addClipsInSequence`.
     pub(crate) fn add_clips_in_sequence(
         &mut self,

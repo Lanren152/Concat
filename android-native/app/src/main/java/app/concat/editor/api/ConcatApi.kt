@@ -330,6 +330,11 @@ object Commands {
         op("addClipsInSequence").put("mediaIds", ids(mediaIds)).put("start", start)
             .put("trackId", trackId ?: JSONObject.NULL).put("ripple", ripple)
 
+    /** Sound onto a sound lane above the pictures; the engine picks or makes the lane. */
+    fun placeSound(mediaIds: List<String>, start: Double, name: String? = null) =
+        op("placeSound").put("mediaIds", ids(mediaIds)).put("start", start)
+            .put("name", name ?: JSONObject.NULL)
+
     fun addClip(mediaId: String, trackId: String, start: Double, ripple: Boolean) =
         op("addClip").put("mediaId", mediaId).put("trackId", trackId).put("start", start).put("ripple", ripple)
 

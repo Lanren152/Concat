@@ -1665,6 +1665,12 @@ pub enum Command {
         #[serde(default)]
         ripple: bool,
     },
+    PlaceSound {
+        media_ids: Vec<String>,
+        start: f64,
+        #[serde(default)]
+        name: Option<String>,
+    },
     AddTextClip {
         start: f64,
         #[serde(default)]
@@ -2465,6 +2471,15 @@ pub fn to_doc(model: &Model, command: &Command) -> Result<doc::Command, String> 
             start: floored(start, "start")?,
             lane: track_id.as_deref().map(id).transpose()?,
             ripple: *ripple,
+        },
+        W::PlaceSound {
+            media_ids,
+            start,
+            name,
+        } => D::PlaceSound {
+            media: ids(media_ids)?,
+            start: floored(start, "start")?,
+            name: name.clone(),
         },
         W::AddTextClip {
             start,

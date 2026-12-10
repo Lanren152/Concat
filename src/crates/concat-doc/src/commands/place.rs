@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::model::{Item, ItemId, Lane, LaneId, Model, OrderKey, SequenceId};
+use crate::model::{Content, Item, ItemId, Lane, LaneId, MediaKind, Model, OrderKey, SequenceId, Take};
 use crate::time::{Tick, TickDur, TickLen};
 
 use super::{CommandError, Ed};
@@ -25,6 +25,31 @@ pub(crate) enum Stack {
 /// A sequence's lanes, bottom first.
 pub(crate) fn lanes(m: &Model, sequence: SequenceId) -> Vec<LaneId> {
     m.lanes.index().of(sequence).map(|(id, _)| id).collect()
+}
+
+/// Whether an item is sound alone.
+fn is_sound(m: &Model, item: &Item) -> bool {
+    match &item.content {
+        Content::Media(cut) => {
+            cut.take == Take::Sound
+                || m.media
+                    .get(cut.media)
+                    .is_some_and(|media| media.kind == MediaKind::Audio)
+        }
+        Content::SoundLayer => true,
+        _ => false,
+    }
+}
+
+/// Whether an item puts a picture in the frame.
+fn is_picture(m: &Model, item: &Item) -> bool {
+    match &item.content {
+        Content::Media(cut) if cut.take != Take::Sound => m
+            .media
+            .get(cut.media)
+            .is_some_and(|media| matches!(media.kind, MediaKind::Video | MediaKind::Image)),
+        _ => false,
+    }
 }
 
 /// Whether nothing but `except` is on a lane over `[start, start + len)`.
@@ -155,6 +180,43 @@ impl Ed<'_> {
             .into_iter()
             .find(|lane| is_free(self.d, *lane, start, len, &[]));
         match free {
+            Some(lane) => Ok(lane),
+            None => self.new_lane(sequence, Stack::Top),
+        }
+    }
+
+    /// The lane sound belongs on: the lowest lane above the pictures that
+    /// holds sound only and is free over the span; else a new lane on top.
+    /// Below the pictures would stop the picture lane being the lowest,
+    /// and the main lane's ripple would stop carrying the other lanes.
+    pub(crate) fn sound_lane(
+        &mut self,
+        sequence: SequenceId,
+        start: Tick,
+        len: TickLen,
+    ) -> Result<LaneId, CommandError> {
+        let all = lanes(self.d, sequence);
+        let pictures = all
+            .iter()
+            .position(|lane| {
+                self.d
+                    .items
+                    .index()
+                    .on_lane(*lane)
+                    .any(|(id, _, _)| self.d.items.get(id).is_some_and(|item| is_picture(self.d, item)))
+            })
+            .unwrap_or(0);
+        let found = all[pictures..].iter().copied().find(|lane| {
+            let mut any = false;
+            for (id, _, _) in self.d.items.index().on_lane(*lane) {
+                any = true;
+                if !self.d.items.get(id).is_some_and(|item| is_sound(self.d, item)) {
+                    return false;
+                }
+            }
+            any && is_free(self.d, *lane, start, len, &[])
+        });
+        match found {
             Some(lane) => Ok(lane),
             None => self.new_lane(sequence, Stack::Top),
         }

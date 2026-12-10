@@ -635,6 +635,24 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                 items.forEachIndexed { i, item -> last = place(item, track, at, lengths[i]); at += lengths[i] }
                 last
             }
+            "placeSound" -> {
+                val ids = command.getJSONArray("mediaIds")
+                val items = (0 until ids.length()).map { media(ids.getString(it)) }
+                val lengths = items.map { it.optDouble("duration", 5.0).takeIf { d -> !d.isNaN() } ?: 5.0 }
+                var at = max(0.0, command.getDouble("start"))
+                val total = lengths.sum()
+                val name = command.optString("name").ifBlank { null }
+                // A lane of sound with room, else a new one on top.
+                fun soundOnly(track: String) = clipList()
+                    .filter { it.getString("trackId") == track }
+                    .let { lane -> lane.isNotEmpty() && lane.all { it.optString("kind") == "audio" || it.optString("kind") == "soundLayer" } }
+                val track = tracks.objectsList().map { it.getString("id") }
+                    .firstOrNull { soundOnly(it) && free(it, at, at + total) }
+                    ?: addTrack(session, top = true)
+                var last: String? = null
+                items.forEachIndexed { i, item -> last = place(item, track, at, lengths[i], name); at += lengths[i] }
+                last
+            }
             "addTextClip" -> {
                 val start = max(0.0, command.getDouble("start"))
                 val length = command.optDouble("duration", 3.0).takeIf { !it.isNaN() } ?: 3.0
@@ -901,10 +919,10 @@ class FakeEngineBridge(context: Context) : EngineBridge {
     private fun Session.media(id: String): JSONObject =
         media.objectsList().firstOrNull { it.getString("id") == id } ?: throw Refusal("refused", "that media is gone")
 
-    private fun Session.place(media: JSONObject, track: String, start: Double, length: Double): String {
+    private fun Session.place(media: JSONObject, track: String, start: Double, length: Double, name: String? = null): String {
         val id = mint("c")
         clips.put(JSONObject().put("id", id).put("trackId", track).put("mediaId", media.getString("id"))
-            .put("name", media.getString("name")).put("kind", media.getString("kind")).put("start", start)
+            .put("name", name ?: media.getString("name")).put("kind", media.getString("kind")).put("start", start)
             .put("duration", length).put("sourceStart", 0.0).put("volume", 1.0).put("speed", 1.0))
         return id
     }

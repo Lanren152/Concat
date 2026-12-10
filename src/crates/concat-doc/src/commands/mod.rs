@@ -394,6 +394,17 @@ pub enum Command {
         /// On a named lane, make room.
         ripple: bool,
     },
+    /// `placeSound`: sound files end to end on a sound lane above the
+    /// pictures — the lowest sound-only lane free for the run, or a new
+    /// one on top. The run never ripples what is already there.
+    PlaceSound {
+        /// The files, in order.
+        media: Vec<MediaId>,
+        /// Where the first starts.
+        start: Tick,
+        /// What to call each clip; the file's name when absent.
+        name: Option<String>,
+    },
     /// `addTextClip`: a title, named after its first line.
     AddTextClip {
         /// Where.
@@ -949,6 +960,7 @@ impl Command {
             },
             Command::AddClip { .. } | Command::AddClipAtFirstFree { .. } => "Add clip",
             Command::AddClipsInSequence { .. } => "Add clips",
+            Command::PlaceSound { .. } => "Add sound",
             Command::AddTextClip { .. } => "Add title",
             Command::AddShapeClip { .. } => "Add shape",
             Command::AddLayerClip { .. } => "Add layer",
@@ -1225,6 +1237,9 @@ impl Ed<'_> {
                 lane,
                 ripple,
             } => self.add_clips_in_sequence(media, *start, *lane, *ripple),
+            C::PlaceSound { media, start, name } => {
+                self.place_sound(media, *start, name.as_deref())
+            }
             C::AddTextClip {
                 start,
                 len,

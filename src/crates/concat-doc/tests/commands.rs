@@ -56,6 +56,16 @@ fn still(path: &str) -> Media {
     }
 }
 
+fn audio(path: &str, seconds: f64) -> Media {
+    Media {
+        path: path.to_owned(),
+        name: path.to_owned(),
+        kind: MediaKind::Audio,
+        length: Some(len(seconds)),
+        ..Media::default()
+    }
+}
+
 /// Runs a command, records it, and checks that undo gives back the
 /// document before it exactly and redo the one after.
 fn exec(h: &mut Hist, command: Command) -> Applied {
@@ -563,6 +573,43 @@ fn clips_in_sequence_are_end_to_end() {
     );
     let made = out.selection.unwrap();
     assert_eq!(item(&h, made[1]).start, secs(3.0));
+}
+
+#[test]
+fn sound_goes_on_a_lane_above_the_pictures() {
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 2.0));
+    let picture = clip_at(&mut h, a, 0.0);
+    let music = add_media(&mut h, audio("m", 10.0));
+    let out = exec(
+        &mut h,
+        Command::PlaceSound {
+            media: vec![music],
+            start: Tick::ZERO,
+            name: Some("音乐".into()),
+        },
+    );
+    let made = out.selection.unwrap();
+    let first = made[0];
+    assert_eq!(item(&h, first).name, "音乐", "the clip takes its label");
+    let order = lanes(&h);
+    let home = order.iter().position(|lane| *lane == item(&h, first).lane).unwrap();
+    let pictures = order.iter().position(|lane| *lane == item(&h, picture).lane).unwrap();
+    assert!(home > pictures, "sound sits above the picture lane");
+    // A second run over the same span does not land on the music: it gets
+    // a lane of its own rather than rippling what is there.
+    let voice = add_media(&mut h, audio("v", 1.0));
+    let out = exec(
+        &mut h,
+        Command::PlaceSound {
+            media: vec![voice],
+            start: Tick::ZERO,
+            name: None,
+        },
+    );
+    let second = out.selection.unwrap()[0];
+    assert_ne!(item(&h, second).lane, item(&h, first).lane);
+    assert_eq!(item(&h, first).start, Tick::ZERO, "the music did not move");
 }
 
 #[test]

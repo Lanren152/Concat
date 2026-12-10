@@ -1960,6 +1960,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::AddClip { .. }
         | Command::AddClipAtFirstFree { .. }
         | Command::AddClipsInSequence { .. } => "Add to timeline",
+        Command::PlaceSound { .. } => "Add sound",
         Command::AddTextClip { .. } => "Add text",
         Command::AddShapeClip { .. } => "Add shape",
         Command::AddLayerClip { sound: true, .. } => "Add audio effect layer",
@@ -2144,6 +2145,9 @@ fn command_words(command: &Command) -> String {
         | Command::AddTextClip { start, .. }
         | Command::AddShapeClip { start, .. } => format!("{kind} at {:.2} s", secs(start)),
         Command::AddClipsInSequence { media, start, .. } => {
+            format!("{kind} {} at {:.2} s", clips_of(media.len()), secs(start))
+        }
+        Command::PlaceSound { media, start, .. } => {
             format!("{kind} {} at {:.2} s", clips_of(media.len()), secs(start))
         }
         Command::AddLayerClip { start, package, .. }
