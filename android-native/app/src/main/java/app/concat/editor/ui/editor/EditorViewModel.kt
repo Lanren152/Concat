@@ -1507,6 +1507,17 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         change("删除字幕") { apply(Commands.removeClips(listOf(clipId), ripple = false)) }
     }
 
+    /**
+     * One caption and the picture under it: its span taken out of every
+     * lane, what follows pulled onto the cut.
+     */
+    fun cutCaptionSpan(clipId: String) {
+        val view = _ui.value.view ?: return
+        val clip = view.clip(clipId) ?: return
+        if (view.tracks.firstOrNull { it.id == clip.trackId }?.captions == null) return
+        change("剪掉这句") { apply(Commands.cutRange(clip.start, clip.end)) }
+    }
+
     /** A caption lane's look: its style and where it sits; every caption on it restyled, one undo step. */
     fun setCaptionLook(trackId: String, style: JSONObject, offsetY: Double? = null) {
         val lane = _ui.value.view?.tracks?.firstOrNull { it.id == trackId } ?: return
@@ -1613,6 +1624,78 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             return
         }
         change("按标点断句") { apply(Commands.batch(ops)) }
+    }
+
+    /**
+     * Whole captions that are only breath — 嗯、啊、那个 — taken out of
+     * every lane with the picture under them; one undo step.
+     */
+    fun cutFillerCaptions() {
+        val shown = _ui.value.view ?: return
+        val lanes = shown.tracks.filter { it.captions != null }.map { it.id }.toSet()
+        val fillers = shown.clips
+            .filter { it.kind == ClipKind.Text && it.trackId in lanes && fillerLine(it.text?.optString("content").orEmpty()) }
+            .sortedBy { it.start }
+        if (fillers.isEmpty()) {
+            say("没有整句都是水词的字幕。")
+            return
+        }
+        // Back to front, as each cut moves what follows it left.
+        val spans = merged(fillers.map { it.start to it.end }).sortedByDescending { it.first }
+        val saved = fillers.sumOf { it.end - it.start }
+        change("删水词") {
+            val view = apply(Commands.batch(spans.map { (from, to) -> Commands.cutRange(from, to) }))
+            say("删掉 ${fillers.size} 句水词，片子短了 ${"%.1f".format(saved)} 秒。")
+            view
+        }
+    }
+
+    /**
+     * The pauses between captions, and the ones before the first and after
+     * the last, taken out of every lane; one undo step.
+     */
+    fun cutCaptionGaps() {
+        val shown = _ui.value.view ?: return
+        val content = shown.withoutSoundLayers()
+        val lanes = shown.tracks.filter { it.captions != null }.map { it.id }.toSet()
+        val lines = shown.clips
+            .filter { it.kind == ClipKind.Text && it.trackId in lanes }
+            .sortedBy { it.start }
+        if (lines.isEmpty()) {
+            say("还没有字幕，先识别一句。")
+            return
+        }
+        val gaps = mutableListOf<Pair<Double, Double>>()
+        if (lines.first().start >= GAP) gaps += 0.0 to lines.first().start
+        for (i in 1 until lines.size) {
+            val from = lines[i - 1].end
+            if (lines[i].start - from >= GAP) gaps += from to lines[i].start
+        }
+        if (content.duration - lines.last().end >= GAP) gaps += lines.last().end to content.duration
+        if (gaps.isEmpty()) {
+            say("字幕之间没有够长的空档。")
+            return
+        }
+        val saved = gaps.sumOf { it.second - it.first }
+        // Back to front: each cut moves what follows it left, so a later
+        // span's times would otherwise no longer point at its own gap.
+        val runs = gaps.sortedByDescending { it.first }
+        change("剪掉空档") {
+            val view = apply(Commands.batch(runs.map { (from, to) -> Commands.cutRange(from, to) }))
+            say("剪掉 ${gaps.size} 处空档，片子短了 ${"%.1f".format(saved)} 秒。")
+            view
+        }
+    }
+
+    /** Spans in order with the ones that touch or overlap joined: one cut each. */
+    private fun merged(spans: List<Pair<Double, Double>>): List<Pair<Double, Double>> {
+        val out = mutableListOf<Pair<Double, Double>>()
+        for ((from, to) in spans.sortedBy { it.first }) {
+            val last = out.lastOrNull()
+            if (last != null && from <= last.second + 0.02) out[out.lastIndex] = last.first to maxOf(last.second, to)
+            else out += from to to
+        }
+        return out
     }
 
     /** Half-width letters and digits widened back, Chinese punctuation made full, stray spaces squeezed. */
@@ -2145,6 +2228,19 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         const val CARD = ".concat-card.json"
         /** The timeline's cover square, painted at this many pixels a side. */
         private const val COVER_SIDE = 160
+        /** The shortest pause between captions worth cutting out. */
+        private const val GAP = 0.4
+        /** A line of nothing but breath. */
+        private val BREATH = Regex("^[嗯呃额啊哎唉哦噢喔呀诶欸唔咦嘿哈]+$")
+        /** Placeholder words that say nothing when a line is only them. */
+        private val FILLERS = setOf("那个", "这个", "就是说", "然后呢", "那什么", "对不对")
+    }
+
+    /** A caption that says nothing: only breaths, or a placeholder word and nothing else. */
+    private fun fillerLine(text: String): Boolean {
+        val said = text.filterNot { it in "，。！？、,.!?…；;：:—-\"'“”‘’（）()" || it.isWhitespace() }
+        if (said.isEmpty() || said.length > 6) return false
+        return BREATH.matches(said) || said in FILLERS
     }
 }
 

@@ -812,6 +812,35 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                 setClips(kept)
                 null
             }
+            "cutRange" -> {
+                val from = max(0.0, command.getDouble("start"))
+                val to = max(0.0, command.getDouble("end"))
+                if (to > from) {
+                    val span = to - from
+                    // A treatment layer spans the cut; every other lane moves.
+                    fun movable(clip: JSONObject) = clip.optString("kind") != "soundLayer"
+                    for (at in listOf(from, to)) {
+                        for (clip in clipList().filter(::movable).toList()) {
+                            val start = clip.getDouble("start")
+                            if (start < at - 1e-6 && clip.end() > at + 1e-6) {
+                                val tail = JSONObject(clip.toString()).put("id", mint("c")).put("start", at)
+                                    .put("duration", clip.end() - at)
+                                    .put("sourceStart", clip.getDouble("sourceStart") + (at - start) * clip.getDouble("speed"))
+                                clip.put("duration", at - start)
+                                clips.put(tail)
+                            }
+                        }
+                    }
+                    val gone = clipList().filter { movable(it) && it.getDouble("start") >= from - 1e-6 && it.end() <= to + 1e-6 }
+                        .map { it.getString("id") }.toSet()
+                    setClips(clipList().filter { it.getString("id") !in gone }.onEach { clip ->
+                        if (movable(clip) && clip.getDouble("start") >= to - 1e-6) {
+                            clip.put("start", max(0.0, clip.getDouble("start") - span))
+                        }
+                    })
+                }
+                null
+            }
             "setClipSpeed" -> {
                 val clip = clip(command.getString("clipId")) ?: return null
                 val speed = command.getDouble("speed").coerceIn(0.0625, 16.0)

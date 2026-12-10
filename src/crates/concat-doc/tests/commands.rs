@@ -646,6 +646,62 @@ fn sound_does_not_borrow_the_denoise_lane() {
 }
 
 #[test]
+fn a_range_cut_pulls_every_lane_onto_it() {
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 10.0));
+    let picture = clip_at(&mut h, a, 0.0);
+    let title: ItemId = created(&exec(
+        &mut h,
+        Command::AddTextClip {
+            start: secs(4.0),
+            len: Some(len(2.0)),
+            lane: None,
+            above: true,
+            offset_y: None,
+            title: None,
+        },
+    ));
+    let main = item(&h, picture).lane;
+    let above = item(&h, title).lane;
+    exec(
+        &mut h,
+        Command::CutRange {
+            start: secs(3.0),
+            end: secs(5.0),
+        },
+    );
+
+    // The picture is cut at both edges: its head stays put, its tail
+    // lands on the cut.
+    let mut pictures: Vec<(Tick, Tick)> = m(&h)
+        .items
+        .index()
+        .on_lane(main)
+        .map(|(_, at, to)| (at, to))
+        .collect();
+    pictures.sort();
+    assert_eq!(
+        pictures,
+        vec![(Tick::ZERO, secs(3.0)), (secs(3.0), secs(8.0))],
+        "the picture is trimmed and its tail pulled left"
+    );
+    // The title crossed the far edge: its head went with the cut and its
+    // tail moved onto it.
+    let mut titles: Vec<(Tick, Tick)> = m(&h)
+        .items
+        .index()
+        .on_lane(above)
+        .map(|(_, at, to)| (at, to))
+        .collect();
+    titles.sort();
+    assert_eq!(
+        titles,
+        vec![(secs(3.0), secs(4.0))],
+        "a title inside every lane moves with the picture"
+    );
+}
+
+#[test]
 fn a_title_lands_above_the_picture() {
     let mut h = project();
     let a = add_media(&mut h, video("a", 2.0));

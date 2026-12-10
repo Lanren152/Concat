@@ -452,8 +452,12 @@ data class PackageInfo(
     }
 }
 
-/** One stretch of speech heard in a clip, seconds into the clip's sound. */
-data class CaptionSegment(val start: Double, val end: Double, val text: String) {
+/**
+ * One stretch of speech heard in a clip, seconds into the clip's sound.
+ * [breaks] are the moments inside it where a word begins, so a line can be
+ * cut where the speaker paused rather than in the middle of a word.
+ */
+data class CaptionSegment(val start: Double, val end: Double, val text: String, val breaks: List<Double> = emptyList()) {
     fun toJson(): JSONObject = JSONObject().put("start", start).put("end", end).put("text", text)
 
     companion object {

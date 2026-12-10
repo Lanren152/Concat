@@ -119,6 +119,64 @@ private fun stageName(stage: String): String = when (stage) {
     else -> stage
 }
 
+/**
+ * Where a line breaks in two: the word start nearest the middle, so the cut
+ * lands where the speaker paused rather than inside a word; then the
+ * punctuation nearest that point, then the end of a joining word (但是、
+ * 所以…), then the nearest space, else the point itself.
+ */
+private fun cutPoint(text: String, segment: CaptionSegment): Int {
+    if (text.length < 2) return -1
+    val span = (segment.end - segment.start).coerceAtLeast(0.001)
+    val middle = segment.start + span / 2
+    val nearest = segment.breaks.minByOrNull { kotlin.math.abs(it - middle) }
+    val middleIndex = nearest
+        ?.let { (((it - segment.start) / span) * text.length).roundToInt().coerceIn(1, text.length - 1) }
+        ?: (text.length / 2)
+    val reach = maxOf(2, text.length / 3)
+    var best = -1
+    var closeness = Int.MAX_VALUE
+    for (i in text.indices) {
+        if (text[i] !in "，,、。！？!?；;…") continue
+        val cut = i + 1
+        if (cut >= text.length) continue
+        val distance = kotlin.math.abs(cut - middleIndex)
+        if (distance <= reach && distance < closeness) {
+            best = cut
+            closeness = distance
+        }
+    }
+    if (best > 0) return best
+    for (word in SPLIT_AFTER) {
+        var at = text.indexOf(word)
+        while (at >= 0) {
+            val cut = at + word.length
+            val distance = kotlin.math.abs(cut - middleIndex)
+            if (cut in 1 until text.length && distance <= reach && distance < closeness) {
+                best = cut
+                closeness = distance
+            }
+            at = text.indexOf(word, at + 1)
+        }
+    }
+    if (best > 0) return best
+    val space = text.indices.filter { text[it] == ' ' }.minByOrNull { kotlin.math.abs(it - middleIndex) }
+    if (space != null && space > 0 && space < text.length - 1) return space
+    return middleIndex
+}
+
+/** Words a Chinese sentence naturally breaks after. */
+private val SPLIT_AFTER = listOf(
+    "但是", "而且", "然后", "所以", "因为", "如果", "就是", "不过", "可是", "于是", "接着", "同时", "另外", "比如",
+)
+
+/** A space between two English words, none between two Chinese ones. */
+private fun glue(left: String, right: String): String {
+    val a = left.lastOrNull() ?: return ""
+    val b = right.firstOrNull() ?: return ""
+    return if (a.code < 128 && b.code < 128 && a.isLetterOrDigit() && b.isLetterOrDigit()) " " else ""
+}
+
 data class CaptionsUi(
     val step: CaptionsStep = CaptionsStep.Setup,
     val clipId: String? = null,
@@ -263,6 +321,44 @@ class CaptionsViewModel(application: Application, private val path: String) : An
 
     fun editSegment(index: Int, text: String) = _ui.update { ui ->
         ui.copy(segments = ui.segments.mapIndexed { i, segment -> if (i == index) segment.copy(text = text) else segment })
+    }
+
+    /** Breaks one line in two where the speaker paused nearest the middle, else at the punctuation there. */
+    fun splitSegment(index: Int) = _ui.update { ui ->
+        val segment = ui.segments.getOrNull(index) ?: return@update ui
+        val text = segment.text.trim()
+        val cut = cutPoint(text, segment)
+        if (cut <= 0 || cut >= text.length) return@update ui
+        val left = text.substring(0, cut).trim()
+        val right = text.substring(cut).trim()
+        if (left.isEmpty() || right.isEmpty()) return@update ui
+        val share = left.length.toDouble() / (left.length + right.length)
+        val at = segment.start + (segment.end - segment.start) * share
+        ui.copy(segments = ui.segments.toMutableList().apply {
+            removeAt(index)
+            addAll(
+                index,
+                listOf(
+                    CaptionSegment(segment.start, at, left, segment.breaks.filter { it < at }),
+                    CaptionSegment(at, segment.end, right, segment.breaks.filter { it >= at }),
+                ),
+            )
+        })
+    }
+
+    /** Puts one line onto the end of the one before it, and the two become one. */
+    fun mergeSegment(index: Int) = _ui.update { ui ->
+        val previous = ui.segments.getOrNull(index - 1) ?: return@update ui
+        val segment = ui.segments.getOrNull(index) ?: return@update ui
+        val left = previous.text.trimEnd()
+        val right = segment.text.trimStart()
+        ui.copy(segments = ui.segments.toMutableList().apply {
+            set(
+                index - 1,
+                previous.copy(end = segment.end, text = left + glue(left, right) + right, breaks = previous.breaks + segment.breaks),
+            )
+            removeAt(index)
+        })
     }
 
     fun discard() = _ui.update { it.copy(step = CaptionsStep.Setup, segments = emptyList()) }
@@ -450,6 +546,8 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                             onReplacement = { replacement = it },
                             onResegment = { editor.resegmentCaptions() },
                             onTidy = { editor.tidyCaptions() },
+                            onRemoveFillers = { editor.cutFillerCaptions() },
+                            onCloseGaps = { editor.cutCaptionGaps() },
                             onReplace = { editor.replaceInCaptions(find, replacement) },
                         )
                     } else if (!showNew && lines.isNotEmpty()) {
@@ -489,6 +587,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                             onSplit = { clip -> editor.splitCaption(clip.id, at) },
                             onRuns = { clip -> runsFor = clip.id },
                             onMerge = { first, second -> editor.mergeCaptions(first.id, second.id) },
+                            onCutSpan = { clip -> editor.cutCaptionSpan(clip.id) },
                         )
                     } else {
                         Column(
@@ -547,23 +646,37 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                     OutlinedButton(onClick = captions::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
                 }
                 CaptionsStep.Review -> {
-                    SectionLabel("识别到 ${ui.segments.size} 行，放入前可修改。")
+                    SectionLabel("识别到 ${ui.segments.size} 行。每行可改字、对半断开或并到上一行，再放入。")
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         itemsIndexed(ui.segments) { index, segment ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    timecode(segment.start, view?.fps ?: 30.0),
-                                    color = Palette.muted,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(end = 8.dp),
-                                )
-                                OutlinedTextField(
-                                    value = segment.text,
-                                    onValueChange = { captions.editSegment(index, it) },
-                                    modifier = Modifier.weight(1f),
-                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                                    maxLines = 3,
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        timecode(segment.start, view?.fps ?: 30.0),
+                                        color = Palette.muted,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(end = 8.dp),
+                                    )
+                                    OutlinedTextField(
+                                        value = segment.text,
+                                        onValueChange = { captions.editSegment(index, it) },
+                                        modifier = Modifier.weight(1f),
+                                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                        maxLines = 3,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(
+                                        onClick = { captions.splitSegment(index) },
+                                        modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 行：对半断开" },
+                                    ) { Text("对半断开", fontSize = 12.sp) }
+                                    if (index > 0) {
+                                        TextButton(
+                                            onClick = { captions.mergeSegment(index) },
+                                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 行：并到上一行" },
+                                        ) { Text("并到上一行", fontSize = 12.sp) }
+                                    }
+                                }
                             }
                         }
                     }
@@ -622,6 +735,7 @@ private fun ColumnScope.CaptionList(
     onSplit: (Clip) -> Unit,
     onRuns: (Clip) -> Unit,
     onMerge: (Clip, Clip) -> Unit,
+    onCutSpan: (Clip) -> Unit,
 ) {
     SectionLabel("点一句从那里播放；共 ${lines.size} 句。")
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -652,6 +766,10 @@ private fun ColumnScope.CaptionList(
                             onClick = { onEdit(clip) },
                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：改字" },
                         ) { Text("改", fontSize = 12.sp) }
+                        TextButton(
+                            onClick = { onCutSpan(clip) },
+                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：连同视频剪掉" },
+                        ) { Text("剪视频", fontSize = 12.sp) }
                         TextButton(
                             onClick = { onDelete(clip) },
                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：删除" },
@@ -989,6 +1107,8 @@ private fun ColumnScope.CaptionTidy(
     onReplacement: (String) -> Unit,
     onResegment: () -> Unit,
     onTidy: () -> Unit,
+    onRemoveFillers: () -> Unit,
+    onCloseGaps: () -> Unit,
     onReplace: () -> Unit,
 ) {
     Column(
@@ -998,6 +1118,8 @@ private fun ColumnScope.CaptionTidy(
         SectionLabel("以下每一项都作用于整条字幕轨，不只是当前句。")
         TidyRow("按标点断句", "一句里含多个句号时拆成多条，时间按字数分摊。", onResegment)
         TidyRow("清理标点", "全角字母数字转半角，补齐中文标点，压缩多余空格。", onTidy)
+        TidyRow("删水词", "整句只有「嗯」「啊」「那个」这类语气词的，连画面一起剪掉。", onRemoveFillers)
+        TidyRow("剪掉空档", "几句字幕之间的停顿一起剪掉，所有轨一起前移。", onCloseGaps)
         if (replacing) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(

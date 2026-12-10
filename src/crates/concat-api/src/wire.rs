@@ -1871,6 +1871,12 @@ pub enum Command {
         #[serde(default)]
         ripple: bool,
     },
+    /// `cutRange`: the span taken out of every lane, what follows pulled
+    /// onto the cut.
+    CutRange {
+        start: f64,
+        end: f64,
+    },
     UpdateClip {
         clip_id: String,
         patch: ClipPatch,
@@ -2800,6 +2806,10 @@ pub fn to_doc(model: &Model, command: &Command) -> Result<doc::Command, String> 
         W::RemoveClips { clip_ids, ripple } => D::RemoveClips {
             items: ids(clip_ids)?,
             ripple: *ripple,
+        },
+        W::CutRange { start, end } => D::CutRange {
+            start: floored(start, "start")?,
+            end: floored(end, "end")?,
         },
         W::UpdateClip { clip_id, patch: p } => {
             let (item_id, it) = item(model, clip_id)?;

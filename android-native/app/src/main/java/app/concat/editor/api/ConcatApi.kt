@@ -387,6 +387,9 @@ object Commands {
     fun removeClips(clipIds: List<String>, ripple: Boolean = true) =
         op("removeClips").put("clipIds", ids(clipIds)).put("ripple", ripple)
 
+    /** The span [start]..[end] taken out of every lane; what follows is pulled onto the cut. */
+    fun cutRange(start: Double, end: Double) = op("cutRange").put("start", start).put("end", end)
+
     fun setClipSpeed(clipId: String, speed: Double) =
         op("setClipSpeed").put("clipId", clipId).put("speed", speed).put("ripple", true)
 

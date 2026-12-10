@@ -2001,6 +2001,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::ConsolidateClips { .. } => "Merge into one clip",
         Command::RemoveClips { ripple: true, .. } => "Ripple delete",
         Command::RemoveClips { .. } => "Delete",
+        Command::CutRange { .. } => "Cut range",
         Command::UpdateClip { .. } => "Change clip",
         Command::StyleTextRange { .. } => "Style text",
         Command::ClearTextStyles { .. } => "Clear text styles",

@@ -745,6 +745,16 @@ pub enum Command {
         /// Close up.
         ripple: bool,
     },
+    /// `cutRange`: the timeline from `start` to `end` taken out of every
+    /// lane, and what follows pulled left onto the cut. Clips cut by an
+    /// edge are trimmed, clips inside are removed, a treatment layer
+    /// (a sound layer) is left spanning.
+    CutRange {
+        /// Where the cut begins.
+        start: Tick,
+        /// Where it ends.
+        end: Tick,
+    },
     /// `updateClip`: some of a clip's settings.
     UpdateClip {
         /// The clip.
@@ -991,6 +1001,7 @@ impl Command {
             Command::MergeClips { .. } => "Merge clips",
             Command::ConsolidateClips { .. } => "Consolidate clips",
             Command::RemoveClips { .. } => "Delete",
+            Command::CutRange { .. } => "Cut range",
             Command::UpdateClip { .. } => "Edit clip",
             Command::StyleTextRange { .. } | Command::ClearTextStyles { .. } => "Style words",
             Command::SetClipSpeed { .. } => "Change speed",
@@ -1370,6 +1381,10 @@ impl Ed<'_> {
             C::MergeClips { items } => self.merge(items),
             C::ConsolidateClips { items, file } => self.consolidate(items, file),
             C::RemoveClips { items, ripple } => self.remove_clips(items, *ripple),
+            C::CutRange { start, end } => {
+                let sequence = self.showing()?;
+                self.cut_range(sequence, *start, *end)
+            }
             C::UpdateClip { item, patch } => self.update_clip(*item, patch),
             C::StyleTextRange {
                 item,

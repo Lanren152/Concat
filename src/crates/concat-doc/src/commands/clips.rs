@@ -9,11 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::id::TypedId;
 use crate::model::{
     Animated, Content, Effect, Enhanced, Entry, Item, ItemId, LaneId, Link, LinkKind, Media, MediaCut,
-    MediaId, MediaKind, Picture, ShapeStyle, Sound, Take, Title,
+    MediaId, MediaKind, Picture, SequenceId, ShapeStyle, Sound, Take, Title,
 };
 use crate::time::{Tick, TickDur, TickLen};
 
-use super::place::{Stack, is_free};
+use super::place::{Stack, is_free, lanes};
 use super::speed::{window_limits, with_in_point};
 use super::{
     ClipMove, CommandError, Ed, Edge, FREEZE_LEN, MIN_LEN, MIN_TRANSITION, STILL_LEN, TITLE_LEN,
@@ -546,6 +546,62 @@ impl Ed<'_> {
         for sequence in sequences {
             self.sweep_transitions(sequence)?;
         }
+        Ok(())
+    }
+
+    /// `cutRange`: the span taken out of every lane, and what follows
+    /// pulled left onto the cut. Items crossing an edge are split there
+    /// and the edge pieces removed, so pictures, captions, sound and
+    /// overlays all stay in step. A treatment layer (a sound layer) is
+    /// left spanning: it is a setting over the whole mix.
+    pub(crate) fn cut_range(
+        &mut self,
+        sequence: SequenceId,
+        start: Tick,
+        end: Tick,
+    ) -> Result<(), CommandError> {
+        let from = floor_zero(start);
+        let to = floor_zero(end);
+        if to <= from {
+            return Ok(());
+        }
+        let span = to - from;
+        // Cut what crosses each edge in two, so every item is then
+        // wholly inside the span or wholly outside it.
+        for at in [from, to] {
+            for lane in lanes(self.d, sequence) {
+                let on: Vec<(ItemId, Tick, Tick)> = self.d.items.index().on_lane(lane).collect();
+                for (id, a, b) in on {
+                    let Some(item) = self.d.items.get(id) else {
+                        continue;
+                    };
+                    if matches!(item.content, Content::SoundLayer) {
+                        continue;
+                    }
+                    if a < at && b > at {
+                        self.split_one(id, at, MIN_LEN.dur())?;
+                    }
+                }
+            }
+        }
+        // Take out what is inside, and pull what follows left.
+        for lane in lanes(self.d, sequence) {
+            let on: Vec<(ItemId, Tick, Tick)> = self.d.items.index().on_lane(lane).collect();
+            for (id, a, b) in on {
+                let Some(item) = self.d.items.get(id) else {
+                    continue;
+                };
+                if matches!(item.content, Content::SoundLayer) {
+                    continue;
+                }
+                if a >= from && b <= to {
+                    self.take_out(id)?;
+                } else if a >= to {
+                    self.update(id, |item| item.start = item.start - span)?;
+                }
+            }
+        }
+        self.sweep_transitions(sequence)?;
         Ok(())
     }
 
