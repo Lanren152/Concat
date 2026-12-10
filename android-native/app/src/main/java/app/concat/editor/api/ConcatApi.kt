@@ -326,9 +326,9 @@ object Commands {
     private fun op(name: String) = JSONObject().put("op", name)
     private fun ids(ids: List<String>) = JSONArray().apply { ids.forEach { put(it) } }
 
-    fun addClipsInSequence(mediaIds: List<String>, start: Double, trackId: String? = null) =
+    fun addClipsInSequence(mediaIds: List<String>, start: Double, trackId: String? = null, ripple: Boolean = trackId != null) =
         op("addClipsInSequence").put("mediaIds", ids(mediaIds)).put("start", start)
-            .put("trackId", trackId ?: JSONObject.NULL).put("ripple", trackId != null)
+            .put("trackId", trackId ?: JSONObject.NULL).put("ripple", ripple)
 
     fun addClip(mediaId: String, trackId: String, start: Double, ripple: Boolean) =
         op("addClip").put("mediaId", mediaId).put("trackId", trackId).put("start", start).put("ripple", ripple)

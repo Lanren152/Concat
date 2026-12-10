@@ -128,10 +128,12 @@ fun mainTrackIndex(view: ProjectView): Int {
     return view.tracks.indexOfFirst { it.id in pictures }.takeIf { it >= 0 } ?: 0
 }
 
-/** The main lane in playing order: the cuts the picture runs through. */
+/** The main lane's pictures in playing order: what "素材一, 素材二" counts. */
 fun mainLane(view: ProjectView): List<Clip> {
     val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return emptyList()
-    return view.clips.filter { it.trackId == mainId }.sortedBy { it.start }
+    return view.clips
+        .filter { it.trackId == mainId && (it.kind == ClipKind.Video || it.kind == ClipKind.Image) }
+        .sortedBy { it.start }
 }
 
 /**

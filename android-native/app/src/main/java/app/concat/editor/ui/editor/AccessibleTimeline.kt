@@ -576,10 +576,12 @@ private fun laneKindOf(view: ProjectView, track: Track, clips: List<Clip>): Lane
     val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
     return when {
         track.captions != null -> LaneKind.Caption
+        // The picture lane keeps its name even when older projects hold
+        // their sound on it as well.
+        track.id == mainId -> LaneKind.Main
         clips.any { it.kind == ClipKind.Text } -> LaneKind.Text
         clips.any { it.kind == ClipKind.Audio || it.kind == ClipKind.SoundLayer } -> LaneKind.Audio
         clips.any { it.kind == ClipKind.Transition } -> LaneKind.Transition
-        track.id == mainId -> LaneKind.Main
         else -> LaneKind.Overlay
     }
 }
