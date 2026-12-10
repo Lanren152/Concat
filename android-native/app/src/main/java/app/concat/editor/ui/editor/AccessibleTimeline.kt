@@ -309,14 +309,14 @@ private fun ClipChip(view: ProjectView, clip: Clip, isSelected: Boolean, pxPerSe
             .border(1.dp, if (isSelected) ConcatColors.accent else Color.Transparent, shape)
             .clickable(onClick = onClick, role = Role.Button)
             .semantics {
-                contentDescription = describe(clip)
+                contentDescription = describe(view, clip)
                 if (isSelected) selected = true
             }
             .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            chipName(clip),
+            chipName(view, clip),
             style = ConcatType.caption.copy(fontSize = 10.sp),
             color = ConcatColors.fg,
             maxLines = 1,
@@ -326,9 +326,9 @@ private fun ClipChip(view: ProjectView, clip: Clip, isSelected: Boolean, pxPerSe
     }
 }
 
-private fun chipName(clip: Clip): String = when (clip.kind) {
+private fun chipName(view: ProjectView, clip: Clip): String = when (clip.kind) {
     ClipKind.Text -> clip.text?.optString("content")?.lineSequence()?.firstOrNull()?.take(6) ?: clip.name.take(6)
-    else -> clip.name.take(8).ifBlank { "片段" }
+    else -> clipLabel(view, clip).take(8).ifBlank { "片段" }
 }
 
 @Composable
@@ -437,7 +437,14 @@ fun ClipTimingPanel(
             ActionButton("重命名", speak = "重命名这个素材", icon = ConcatIcons.TextMark, modifier = Modifier.weight(1f)) { renameOpen = true }
         }
         if (renameOpen) {
-            var text by remember { mutableStateOf(clip.name) }
+            // Only a name the user chose goes here: the file's own name
+            // is the app's default, and typing it back would read as a
+            // rename. Empty means "call it by its place".
+            val onLane = mainLane(view).indexOfFirst { it.id == clip.id }
+            val place = if (onLane >= 0) "素材${positionWord(onLane + 1)}" else "片段"
+            var text by remember(clip.id) {
+                mutableStateOf(if (clip.name.isNotBlank() && clip.name != view.mediaOf(clip)?.name) clip.name else "")
+            }
             AlertDialog(
                 onDismissRequest = { renameOpen = false },
                 containerColor = ConcatColors.launchRaised,
@@ -447,7 +454,7 @@ fun ClipTimingPanel(
                         value = text,
                         onValueChange = { text = it },
                         singleLine = true,
-                        label = { Text("名称") },
+                        label = { Text("名称，留空就叫$place") },
                     )
                 },
                 confirmButton = {
@@ -584,7 +591,7 @@ private fun trackState(label: String, track: Track, clips: List<Clip>): String {
     return parts.joinToString("，")
 }
 
-private fun describe(clip: Clip): String {
+private fun describe(view: ProjectView, clip: Clip): String {
     val kind = when (clip.kind) {
         ClipKind.Video -> "视频片段"
         ClipKind.Audio -> "音频片段"
@@ -596,9 +603,10 @@ private fun describe(clip: Clip): String {
         ClipKind.SoundLayer -> "声音图层"
         else -> "片段"
     }
+    val label = clipLabel(view, clip)
     return buildString {
         append(kind)
-        if (clip.name.isNotBlank()) append("，${clip.name}")
+        if (label.isNotBlank() && label != kind) append("，$label")
         append("，从 ${spokenSeconds(clip.start)}到 ${spokenSeconds(clip.end)}")
         append("，时长 ${spokenSeconds(clip.duration)}")
         if (clip.muted) append("，已静音")

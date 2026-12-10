@@ -823,7 +823,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 at += c.duration
                 Triple(c.id, start, mainId)
             }
-            apply(Commands.moveClips(moves))
+            val view = apply(Commands.moveClips(moves))
+            // The clips are named by where they sit; say where this one
+            // landed instead of leaving the reader to recount the lane.
+            say("已换到第 ${target + 1} 段。")
+            view
         }
     }
 
@@ -947,8 +951,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /** A clip's name, the one the list and the reader say. */
     fun renameClip(clipId: String, name: String) {
         val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
-        change("重命名") { apply(Commands.updateClip(clipId, JSONObject().put("name", trimmed))) }
+        change("重命名") {
+            val view = apply(Commands.updateClip(clipId, JSONObject().put("name", trimmed)))
+            // Empty gives the clip back its place-name; the app is the one
+            // that says "素材三", so there is nothing to store.
+            say(if (trimmed.isEmpty()) "已恢复按位置命名。" else "已重命名为 $trimmed。")
+            view
+        }
     }
 
     fun undo() = change("撤销") { api.undo(path).also { say("已撤销") } }

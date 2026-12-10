@@ -128,6 +128,41 @@ fun mainTrackIndex(view: ProjectView): Int {
     return view.tracks.indexOfFirst { it.id in pictures }.takeIf { it >= 0 } ?: 0
 }
 
+/** The main lane in playing order: the cuts the picture runs through. */
+fun mainLane(view: ProjectView): List<Clip> {
+    val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return emptyList()
+    return view.clips.filter { it.trackId == mainId }.sortedBy { it.start }
+}
+
+/**
+ * What the app calls a clip: the name the user gave it, else its place on
+ * the main lane ("素材三"). The place is read from the lane as it is now,
+ * so reordering renumbers and inserted clips push the rest along.
+ */
+fun clipLabel(view: ProjectView, clip: Clip): String {
+    val own = clip.name
+    // The view fills an unnamed clip with its file's name; a name that
+    // merely repeats the file is still "unnamed".
+    if (own.isNotBlank() && own != view.mediaOf(clip)?.name) return own
+    val at = mainLane(view).indexOfFirst { it.id == clip.id }
+    return if (at >= 0) "素材${positionWord(at + 1)}" else own
+}
+
+/** 1 → 一, 12 → 十二, 20 → 二十; past 99 the digits read fine. */
+fun positionWord(n: Int): String {
+    if (n <= 0 || n > 99) return n.toString()
+    val digits = "零一二三四五六七八九"
+    val tens = n / 10
+    val ones = n % 10
+    return when {
+        tens == 0 -> digits[ones].toString()
+        tens == 1 && ones == 0 -> "十"
+        tens == 1 -> "十${digits[ones]}"
+        ones == 0 -> "${digits[tens]}十"
+        else -> "${digits[tens]}十${digits[ones]}"
+    }
+}
+
 /** The glyphs the timeline paints, as painters it can draw in a DrawScope. */
 private class TimelineGlyphs(
     val text: VectorPainter,

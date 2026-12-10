@@ -343,7 +343,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
         if (captionIndex >= 0) {
             "作用于：第 ${captionIndex + 1} 句字幕（只改这一句，不动整轨样式）"
         } else {
-            "作用于：当前${selectedKind}片段「${clip.name.take(16)}」 · ${timecode(clip.start, fps)}–${timecode(clip.end, fps)}"
+            "作用于：当前${selectedKind}片段「${(view?.let { clipLabel(it, clip) } ?: clip.name).take(16)}」 · ${timecode(clip.start, fps)}–${timecode(clip.end, fps)}"
         }
     }
     val barContext = if (selected == null) {
