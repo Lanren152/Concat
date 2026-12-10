@@ -1,0 +1,20 @@
+[effect]
+id = "concat.denoise-noisy"
+name = "Noise Reduction (Noisy)"
+kind = "audio"
+category = "Clean"
+order = 43
+intensity = "strength"
+description = "Pushes hard on street, crowd and traffic noise."
+
+[[param]]
+key = "strength"
+label = "Strength"
+min = 0
+max = 100
+default = 50
+step = 1
+unit = "%"
+
+[ffmpeg]
+chain = "dfn3=limit={fixed(strength, 0)}"

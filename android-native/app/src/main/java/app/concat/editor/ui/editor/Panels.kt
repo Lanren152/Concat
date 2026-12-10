@@ -62,6 +62,8 @@ import app.concat.editor.api.ClipKind
 import app.concat.editor.api.PackageInfo
 import app.concat.editor.api.ProjectView
 import app.concat.editor.ui.components.ChoiceChip
+import app.concat.editor.ui.components.ApplyScope
+import app.concat.editor.ui.components.ScopePicker
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.PanelLabel
@@ -245,30 +247,36 @@ fun KeyframePanel(
 @Composable
 fun ClipAudioPanel(
     clip: Clip,
-    onVolume: (Double) -> Unit,
-    onMute: () -> Unit,
-    onFades: (Double, Double) -> Unit,
+    onVolume: (ApplyScope, Double) -> Unit,
+    onMute: (ApplyScope) -> Unit,
+    onFades: (ApplyScope, Double, Double) -> Unit,
     onClose: () -> Unit,
 ) {
+    var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
     var value by remember(clip.id) { mutableFloatStateOf(clip.volume.toFloat()) }
     val most = (clip.duration / 2).coerceIn(0.1, 5.0).toFloat()
     var fadeIn by remember(clip.id) { mutableFloatStateOf(clip.fadeIn.toFloat().coerceAtMost(most)) }
     var fadeOut by remember(clip.id) { mutableFloatStateOf(clip.fadeOut.toFloat().coerceAtMost(most)) }
-    ToolPanel("片段声音", onClose = onClose) {
-        ValueSlider("音量", value, 0f..4f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onVolume(value.toDouble()) })
+    ToolPanel(
+        "片段声音",
+        onClose = onClose,
+        scope = if (scope == ApplyScope.Clip) null else "作用于：${scope.spoken}的声音",
+    ) {
+        ScopePicker(scope) { scope = it }
+        ValueSlider("音量", value, 0f..4f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onVolume(scope, value.toDouble()) })
         OptionRow(
             options = listOf(0.0, 0.5, 1.0, 2.0, 3.0, 4.0),
             selected = listOf(0.0, 0.5, 1.0, 2.0, 3.0, 4.0).firstOrNull { abs(clip.volume - it) < 1e-3 },
             label = { "${(it * 100).toInt()}%" },
             onSelect = { preset ->
                 value = preset.toFloat()
-                onVolume(preset)
+                onVolume(scope, preset)
             },
         )
-        ToggleChip("静音此片段", checked = clip.muted, onToggle = onMute)
-        ValueSlider("淡入", fadeIn, 0f..most, { "%.1fs".format(it) }, onChange = { fadeIn = it }, onDone = { onFades(fadeIn.toDouble(), fadeOut.toDouble()) })
-        ValueSlider("淡出", fadeOut, 0f..most, { "%.1fs".format(it) }, onChange = { fadeOut = it }, onDone = { onFades(fadeIn.toDouble(), fadeOut.toDouble()) })
-        PanelLabel("静音只作用于这一段；淡入淡出让这一段的声音从无到有、从有到无。")
+        ToggleChip("静音此片段", checked = clip.muted, onToggle = { onMute(scope) })
+        ValueSlider("淡入", fadeIn, 0f..most, { "%.1fs".format(it) }, onChange = { fadeIn = it }, onDone = { onFades(scope, fadeIn.toDouble(), fadeOut.toDouble()) })
+        ValueSlider("淡出", fadeOut, 0f..most, { "%.1fs".format(it) }, onChange = { fadeOut = it }, onDone = { onFades(scope, fadeIn.toDouble(), fadeOut.toDouble()) })
+        PanelLabel("范围选「本轨」或「全片」，一次改完同一条轨或整片的所有声音，一步撤销。")
     }
 }
 
@@ -309,8 +317,6 @@ fun TransformPanel(
 fun DenoisePanel(
     enabled: Boolean,
     strength: Int,
-    scene: String,
-    onScene: (String) -> Unit,
     onApply: (Int) -> Unit,
     onToggle: () -> Unit,
     onClose: () -> Unit,
@@ -319,15 +325,9 @@ fun DenoisePanel(
     ToolPanel("全片降噪", onClose = onClose, scope = "作用于：全片所有声音（跨所有轨道）") {
         ToggleChip("全片降噪", checked = enabled, onToggle = onToggle)
         if (enabled) {
-            SectionLabel("场景")
-            OptionRow(
-                options = DENOISE_SCENES.map { it.first },
-                selected = scene,
-                label = { id -> DENOISE_SCENES.firstOrNull { it.first == id }?.second ?: id },
-                onSelect = onScene,
-            )
-            Text("强度越高越干净，越低越保留原声。", style = ConcatType.body, color = ConcatColors.fgMuted)
+            Text("DeepFilterNet3 在混好的整条声音上跑，预览和导出同一个结果。", style = ConcatType.body, color = ConcatColors.fgMuted)
             ValueSlider("降噪强度", value, 0f..100f, { "${it.toInt()}%" }, onChange = { value = it }, steps = 19, onDone = { onApply(value.toInt()) })
+            Text("强度越高噪声压得越干净，很低时会留下一点底噪。", style = ConcatType.body, color = ConcatColors.fgMuted)
         } else {
             PanelLabel("开启后，全片的底噪一起处理，导出也跟着变。")
         }
@@ -525,6 +525,8 @@ fun PackagePanel(
     title: String = shelf.title,
     /** The panel shows the clip's applied links, each with its knobs and a remove. */
     showApplied: Boolean = false,
+    /** How far a tap on a tile reaches; null keeps it to the one clip. */
+    scope: ApplyScope? = null,
     leading: @Composable ColumnScope.() -> Unit = {},
 ) {
     val state by catalogue.ui.collectAsStateWithLifecycle()
@@ -585,7 +587,7 @@ fun PackagePanel(
                     tint = tileColour(pkg),
                     selected = pkg.id in applied,
                     enabled = clip != null || shelf == Shelf.Transitions,
-                ) { editor.applyPackage(pkg.kind, pkg.id, zhPackageName(pkg.id, pkg.name)) }
+                ) { editor.applyPackage(pkg.kind, pkg.id, zhPackageName(pkg.id, pkg.name), scope ?: ApplyScope.Clip) }
             }
         }
         // The newest link's strength, live as the finger moves.
@@ -611,6 +613,7 @@ fun EffectsPanel(
     onClose: () -> Unit,
 ) {
     var tab by remember { mutableStateOf(EffectsTab.Effects) }
+    var scope by remember { mutableStateOf(ApplyScope.Clip) }
     val editorUi by editor.ui.collectAsStateWithLifecycle()
     val clip = editorUi.view?.clip(editorUi.selected)
     // Sound has no picture to filter: no cost in showing an empty tab.
@@ -630,6 +633,7 @@ fun EffectsPanel(
         onClose = onClose,
         title = "效果与滤镜",
         showApplied = tab == EffectsTab.Applied,
+        scope = if (tab == EffectsTab.Applied) null else scope,
         leading = {
             OptionRow(
                 options = tabs,
@@ -643,6 +647,11 @@ fun EffectsPanel(
                 },
                 onSelect = { tab = it },
             )
+            if (tab != EffectsTab.Applied && clip != null) {
+                Box(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)) {
+                    ScopePicker(scope) { scope = it }
+                }
+            }
         },
     )
 }

@@ -1,0 +1,20 @@
+[effect]
+id = "concat.denoise-general"
+name = "Noise Reduction (General)"
+kind = "audio"
+category = "Clean"
+order = 42
+intensity = "strength"
+description = "Takes noise out from under any sound, voice or not."
+
+[[param]]
+key = "strength"
+label = "Strength"
+min = 0
+max = 100
+default = 50
+step = 1
+unit = "%"
+
+[ffmpeg]
+chain = "dfn3=limit={fixed(strength, 0)}"

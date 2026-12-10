@@ -463,8 +463,6 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             Panel.Denoise -> DenoisePanel(
                 enabled = model.denoiseLayer() != null,
                 strength = model.denoiseStrength(),
-                scene = model.denoiseScene(),
-                onScene = model::setDenoiseScene,
                 onApply = model::setDenoiseStrength,
                 onToggle = model::toggleDenoise,
                 onClose = closePanel,
@@ -1365,6 +1363,11 @@ private fun toolsFor(
             }
             add(Tool(ConcatIcons.MaskCircle, "画面蒙版", active = panel == Panel.Mask, onClick = open(Panel.Mask), group = GROUP_PICTURE, hint = "只让画面的一部分露出来。"))
             add(Tool(ConcatIcons.Cutout, "智能抠像", active = panel == Panel.Cutout, onClick = open(Panel.Cutout), group = GROUP_PICTURE, hint = "去掉背景，留下人或物。"))
+            if (selected.trackId == mainTrackId) {
+                add(Tool(ConcatIcons.Rows, "移到画中画", onClick = { m.toOverlay(selected.id) }, group = GROUP_PICTURE, hint = "挪到上层轨，和主轨叠着放，可在预览里拖动调位置。"))
+            } else {
+                add(Tool(ConcatIcons.Rows, "放回主轨", onClick = { m.toMainTrack(selected.id) }, group = GROUP_PICTURE, hint = "把这段挪回主轨，时间不变。"))
+            }
         }
         if (placeable) {
             add(Tool(ConcatIcons.Wand, "出入与循环动画", active = panel == Panel.Animation, onClick = open(Panel.Animation), group = GROUP_LOOK, hint = "进入、退出和一直循环的动效。"))

@@ -1,0 +1,11 @@
+[package]
+name = "concat-dfn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Noise taken out of a mix with DeepFilterNet3, frame by frame, at 48 kHz."
+
+[dependencies]
+deep-filter-rt = "0.2"
+ndarray = "0.17"

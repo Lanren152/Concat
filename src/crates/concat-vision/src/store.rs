@@ -248,8 +248,19 @@ impl MaskStore {
             }
             _ => (*auto).clone(),
         };
+        // Softening alone keeps the source picture's background in the
+        // ring the mask fades over - on a light wall, a white edge. Pull
+        // the ring in first, soften what is left, then drop the faint
+        // tail. The pull-in is capped so a wide feather cannot eat the
+        // subject.
         let radius = cutout.feather as f32 * painted.width() as f32;
-        let mask = Arc::new(painted.blurred(radius));
+        let inset = radius.min(4.0).max(1.0);
+        let mask = Arc::new(
+            painted
+                .eroded(inset)
+                .blurred(radius * 0.7)
+                .steepened(0.1),
+        );
         if let Ok(mut cache) = resolved_cache().lock() {
             cache.put(key, Arc::clone(&mask));
         }

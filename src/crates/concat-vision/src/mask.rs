@@ -119,6 +119,47 @@ impl Mask {
         (top * (1.0 - fy) + bottom * fy) / 255.0
     }
 
+    /// The mask pulled in by `radius` pixels: each pixel takes the lowest
+    /// value within reach, so everything the subject does not fully own
+    /// goes. Softening after this keeps the source picture's background
+    /// out of the outline: the half-transparent ring a mask shows when it
+    /// is only blurred is the background colour mixed back in, and on a
+    /// lighter wall that ring is the white edge. Zero is the mask itself.
+    pub fn eroded(&self, radius: f32) -> Mask {
+        let radius = radius.round().max(0.0) as usize;
+        if radius == 0 {
+            return self.clone();
+        }
+        let mut rows = vec![0u8; self.data.len()];
+        erode_rows(&self.data, &mut rows, self.width as usize, radius);
+        let mut out = self.clone();
+        erode_columns(
+            &rows,
+            &mut out.data,
+            self.width as usize,
+            self.height as usize,
+            radius,
+        );
+        out
+    }
+
+    /// The mask steepened about `floor`: values below the floor go to
+    /// nothing and the rest climb back to full, so the faint tail a model
+    /// leaves around a subject stops carrying the background's colour.
+    pub fn steepened(&self, floor: f32) -> Mask {
+        let floor = (floor * 255.0).clamp(0.0, 254.0);
+        if floor < 1.0 {
+            return self.clone();
+        }
+        let span = 255.0 - floor;
+        let mut out = self.clone();
+        for value in &mut out.data {
+            let above = (f32::from(*value) - floor).max(0.0);
+            *value = ((above / span) * 255.0 + 0.5).min(255.0) as u8;
+        }
+        out
+    }
+
     /// The mask softened: three box blurs of `radius` pixels, which is a
     /// gaussian to the eye at a fraction of the cost. Zero is the mask
     /// itself.
@@ -174,6 +215,33 @@ impl Mask {
             .map(|pixel| pixel[0])
             .collect();
         Mask::from_bytes(info.width, info.height, data)
+    }
+}
+
+/// One horizontal erosion, every row.
+fn erode_rows(source: &[u8], out: &mut [u8], width: usize, radius: usize) {
+    for (row_in, row_out) in source.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
+        for x in 0..width {
+            let from = x.saturating_sub(radius);
+            let to = (x + radius).min(width - 1);
+            row_out[x] = row_in[from..=to].iter().copied().min().unwrap_or(0);
+        }
+    }
+}
+
+/// One vertical erosion, every column.
+fn erode_columns(source: &[u8], out: &mut [u8], width: usize, height: usize, radius: usize) {
+    for y in 0..height {
+        let from = y.saturating_sub(radius);
+        let to = (y + radius).min(height - 1);
+        let row_out = &mut out[y * width..(y + 1) * width];
+        for x in 0..width {
+            let mut low = 255u8;
+            for row in from..=to {
+                low = low.min(source[row * width + x]);
+            }
+            row_out[x] = low;
+        }
     }
 }
 
@@ -245,6 +313,25 @@ mod tests {
         assert!(soft.at(0, 0) == 0 && soft.at(15, 0) == 255);
         let sum: u32 = soft.bytes().iter().map(|&v| u32::from(v)).sum();
         assert!((sum as i64 - 8 * 255).abs() < 16 * 3);
+    }
+
+    #[test]
+    fn an_erosion_pulls_the_edge_in_and_a_steepening_cuts_the_tail() {
+        let mut mask = Mask::filled(16, 1, 0);
+        for x in 8..16 {
+            mask.bytes_mut()[x] = 255;
+        }
+        let tight = mask.eroded(1.0);
+        assert_eq!(tight.at(7, 0), 0);
+        assert_eq!(tight.at(8, 0), 0);
+        assert_eq!(tight.at(9, 0), 255);
+        // The soft ring a blur leaves reads as the background again.
+        let soft = mask.blurred(2.0);
+        assert!(soft.at(7, 0) > 0);
+        let steep = soft.steepened(0.15);
+        assert_eq!(steep.at(6, 0), 0);
+        assert!(steep.at(8, 0) > soft.at(8, 0));
+        assert_eq!(steep.at(15, 0), 255);
     }
 
     #[test]

@@ -200,6 +200,118 @@ fun ChoiceChip(
 }
 
 /**
+ * How far a panel's change reaches: the one clip picked, every clip on its
+ * lane, or every clip in the film. A reader hears the picked one in the
+ * chips' own state; the engine gets a batch, so it is still one undo.
+ */
+enum class ApplyScope(val label: String, val spoken: String) {
+    Clip("当前", "当前片段"),
+    Track("本轨", "本轨全部片段"),
+    Film("全片", "全片所有片段"),
+}
+
+/** The scope chips a panel opens with. */
+@Composable
+fun ScopePicker(
+    scope: ApplyScope,
+    modifier: Modifier = Modifier,
+    onChange: (ApplyScope) -> Unit,
+) {
+    Row(
+        modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+    ) {
+        Text("作用范围", style = ConcatType.caption, color = ConcatColors.fgMuted)
+        ApplyScope.entries.forEach { option ->
+            ScopeChip(option, picked = option == scope) { onChange(option) }
+        }
+    }
+}
+
+/** One scope chip: the short word on screen, the sentence a reader hears. */
+@Composable
+private fun ScopeChip(scope: ApplyScope, picked: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        Modifier
+            .height(32.dp)
+            .clip(shape)
+            .background(if (picked) ConcatColors.accentSoft else ConcatColors.raised)
+            .border(1.dp, if (picked) ConcatColors.accent else Color.Transparent, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = scope.spoken
+                if (picked) stateDescription = "已选"
+            }
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            scope.label,
+            style = ConcatType.label,
+            color = if (picked) ConcatColors.accent else ConcatColors.fg,
+            maxLines = 1,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+    }
+}
+
+/** One action in an [ActionRow]. */
+data class PanelAction(
+    val label: String,
+    val onClick: () -> Unit,
+    val primary: Boolean = false,
+    val enabled: Boolean = true,
+    val speak: String = label,
+)
+
+/**
+ * Two or three actions on one line instead of three full-width rows: each
+ * takes an equal share and stands 34dp tall for the eye, while the row
+ * keeps a 44dp target for a finger.
+ */
+@Composable
+fun ActionRow(actions: List<PanelAction>, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        actions.forEach { action -> ActionCell(action, Modifier.weight(1f)) }
+    }
+}
+
+@Composable
+private fun ActionCell(action: PanelAction, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .height(44.dp)
+            .clickable(enabled = action.enabled, role = Role.Button, onClick = action.onClick)
+            .semantics { contentDescription = action.speak }
+            .alpha(if (action.enabled) 1f else 0.4f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(RoundedCornerShape(17.dp))
+                .background(if (action.primary) ConcatColors.accent else ConcatColors.raised),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                action.label,
+                style = ConcatType.label.copy(fontSize = 13.sp),
+                color = if (action.primary) ConcatColors.onAccent else ConcatColors.fg,
+                maxLines = 1,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+    }
+}
+
+/**
  * A labelled slider with its value on the right and a step button at each end:
  * the track for fingers, 减 / 加 for a reader. A step writes on release (a
  * press repeats after 400ms), so one change is one undo, and the access

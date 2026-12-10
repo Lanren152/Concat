@@ -17,4 +17,4 @@ step = 1
 unit = "%"
 
 [ffmpeg]
-chain = "highpass=f=80,arnndn=m='{home}/rnnoise/bd.rnnn':mix={fixed(strength / 100, 3)}"
+chain = "dfn3=limit={fixed(strength, 0)}"

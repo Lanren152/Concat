@@ -94,6 +94,9 @@ pub const ALLOWED: &[&str] = &[
     "deblock",
     "deesser",
     "deflicker",
+    // Not FFmpeg's: the engine's own marker for DeepFilterNet3 over the
+    // mix, taken out of the graph and run in Rust (concat_media::audio).
+    "dfn3",
     "dilation",
     "drawbox",
     "drawgrid",

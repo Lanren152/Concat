@@ -20,7 +20,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -37,6 +39,10 @@ import app.concat.editor.api.ClipKind
 import app.concat.editor.api.errorMessage
 import app.concat.editor.api.wasCancelled
 import app.concat.editor.concat
+import app.concat.editor.ui.components.ActionRow
+import app.concat.editor.ui.components.ApplyScope
+import app.concat.editor.ui.components.PanelAction
+import app.concat.editor.ui.components.ScopePicker
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.theme.ConcatColors
@@ -242,6 +248,9 @@ fun CutoutSheet(
 ) {
     val ui by cutout.ui.collectAsStateWithLifecycle()
     val running = ui.job != null || ui.starting
+    var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
+    // Cuts waiting behind the running one: a scope run's rest.
+    var queue by remember(clip.id) { mutableStateOf(listOf<Clip>()) }
     // One analysis at a time: a job started here may belong to a clip the
     // person has since clicked away from.
     val elsewhere = running && ui.jobClip != null && ui.jobClip != clip.id
@@ -254,14 +263,41 @@ fun CutoutSheet(
         info.totalMem >= 7_000_000L * 1024
     }
     LaunchedEffect(clip.id) { cutout.adopt(clip) }
-    LaunchedEffect(ui.finished) {
-        if (ui.finished) editor.refreshPreview()
+    val view by editor.ui.collectAsStateWithLifecycle()
+    val targets = remember(scope, clip.id, view.view) {
+        val pictures = view.view?.clips?.filter { it.kind == ClipKind.Video || it.kind == ClipKind.Image }.orEmpty()
+        when (scope) {
+            ApplyScope.Clip -> listOf(clip)
+            ApplyScope.Track -> pictures.filter { it.trackId == clip.trackId }
+            ApplyScope.Film -> pictures
+        }
     }
-    ToolPanel("智能抠像", onClose = onDismiss, padding = PaddingValues(0.dp)) {
+    LaunchedEffect(ui.finished) {
+        if (ui.finished) {
+            editor.refreshPreview()
+            // A scope run is one analysis after another: the gate allows
+            // one job, so the queue waits for the last one to finish.
+            val next = queue.firstOrNull()
+            if (next != null) {
+                queue = queue.drop(1)
+                cutout.apply(editor, next, force = next.cutout != null)
+            }
+        }
+    }
+    LaunchedEffect(ui.error) {
+        if (ui.error != null) queue = emptyList()
+    }
+    ToolPanel(
+        "智能抠像",
+        onClose = onDismiss,
+        padding = PaddingValues(0.dp),
+        scope = if (scope == ApplyScope.Clip) null else "作用于：${scope.spoken}的抠像，逐个分析",
+    ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             ui.error?.let {
                 Text(it, color = ConcatColors.warn, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
+            ScopePicker(scope) { queue = emptyList(); scope = it }
             SectionLabel("主体")
             ChoiceChips(listOf("auto", "person", "object"), ui.subject, {
                 when (it) {
@@ -281,44 +317,51 @@ fun CutoutSheet(
                 onChange = { cutout.chooseFeather(it.toDouble()) },
                 onDone = {
                     // Softness is drawn, not heard: the masks stay as they are.
-                    val value = cutout.ui.value.feather
-                    clip.cutout?.let { current ->
-                        editor.updateCutout(clip.id, JSONObject(current.toString()).put("feather", value))
-                    }
+                    editor.setCutoutFeather(targets.map { it.id }, cutout.ui.value.feather)
                 },
             )
-            if (clip.cutout != null) {
-                OutlinedButton(onClick = onBrush, modifier = Modifier.fillMaxWidth()) {
-                    Text(brushLabel(clip.cutout))
-                }
-            }
             if (running) {
                 if (elsewhere) SectionLabel("另一个片段的抠像还在分析。")
                 JobProgress(ui.stage, ui.fraction)
                 SectionLabel("关闭面板后仍会继续。")
-                OutlinedButton(
-                    onClick = cutout::cancel,
-                    enabled = !ui.cancelling,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        when {
-                            ui.cancelling -> "正在取消…"
-                            elsewhere -> "取消那个任务"
-                            else -> "取消"
-                        },
-                    )
-                }
+                ActionRow(
+                    listOf(
+                        PanelAction(
+                            label = when {
+                                ui.cancelling -> "正在取消…"
+                                elsewhere -> "取消那个任务"
+                                else -> "取消"
+                            },
+                            enabled = !ui.cancelling,
+                            onClick = { queue = emptyList(); cutout.cancel() },
+                        ),
+                    ),
+                )
             } else {
-                Button(
-                    onClick = { cutout.apply(editor, clip, force = clip.cutout != null) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (clip.cutout == null) "开始抠像" else "重新分析") }
-                if (clip.cutout != null) {
-                    OutlinedButton(
-                        onClick = { cutout.remove(editor, clip.id) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("移除抠像") }
+                ActionRow(
+                    buildList {
+                        if (clip.cutout != null) add(PanelAction(brushLabel(clip.cutout), onClick = onBrush))
+                        val start = if (clip.cutout == null) "开始抠像" else "重新分析"
+                        add(
+                            PanelAction(
+                                label = start,
+                                primary = true,
+                                speak = if (targets.size > 1) "对${scope.spoken}里 ${targets.size} 段开始抠像" else start,
+                                enabled = targets.isNotEmpty(),
+                                onClick = {
+                                    val first = targets.firstOrNull() ?: return@PanelAction
+                                    queue = targets.drop(1)
+                                    cutout.apply(editor, first, force = first.cutout != null)
+                                },
+                            ),
+                        )
+                        if (clip.cutout != null) {
+                            add(PanelAction("移除抠像", onClick = { cutout.remove(editor, clip.id) }))
+                        }
+                    },
+                )
+                if (scope != ApplyScope.Clip && targets.size > 1) {
+                    SectionLabel("会逐个分析 ${targets.size} 个片段，排在后台，费时也费电。")
                 }
             }
             SectionLabel(

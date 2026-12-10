@@ -1,0 +1,13 @@
+[[case]]
+name = "default"
+chain = "dfn3=limit=50"
+
+[[case]]
+name = "minimum"
+at = "min"
+chain = "dfn3=limit=0"
+
+[[case]]
+name = "maximum"
+at = "max"
+chain = "dfn3=limit=100"

@@ -19,8 +19,9 @@ use concat_core::time::Rational;
 use ffmpeg_the_third as ffmpeg;
 use ffmpeg_the_third::codec::encoder;
 use ffmpeg_the_third::filter;
-use ffmpeg_the_third::util::channel_layout::ChannelLayout;
+use ffmpeg_the_third::util::channel_layout::{ChannelLayout, ChannelLayoutMask};
 use ffmpeg_the_third::util::format::Sample;
+use ffmpeg_the_third::util::format::sample::Type;
 use ffmpeg_the_third::util::frame::audio::Audio;
 
 use crate::error::{Error, Result};
@@ -458,6 +459,125 @@ fn bus_stage(index: usize, bus: &AudioBus, origin: f64) -> String {
          [{here}t]{gate},{chain},{ramp},volume={strength:.6}[{here}w];\
          [{here}d][{here}n][{here}w]amix=inputs=3:normalize=0,aresample={MIX_RATE},asetpts=N/SR/TB[{next}]"
     )
+}
+
+/// The buses split from the noise model's marker, `dfn3:limit=NN`: each
+/// chain comes back without it, the layers that had nothing else behind it
+/// keeping an `anull` so the layer still runs, and the deepest cap asked
+/// for, when one was there.
+fn denoise_split(buses: &[AudioBus]) -> (Vec<AudioBus>, Option<f32>) {
+    let mut limit: Option<f32> = None;
+    let mut out = Vec::with_capacity(buses.len());
+    for bus in buses {
+        let mut kept: Vec<&str> = Vec::new();
+        let mut marked = false;
+        for step in bus.filter_chain.split(',') {
+            let step = step.trim();
+            if let Some(rest) = step.strip_prefix("dfn3") {
+                marked = true;
+                let parts: Vec<&str> = rest.split([':', '=']).map(str::trim).collect();
+                let db = parts
+                    .iter()
+                    .position(|part| *part == "limit")
+                    .and_then(|at| parts.get(at + 1))
+                    .and_then(|value| value.parse::<f32>().ok())
+                    .unwrap_or(100.0);
+                limit = Some(limit.map_or(db, |held| held.max(db)));
+            } else if !step.is_empty() {
+                kept.push(step);
+            }
+        }
+        let mut copy = bus.clone();
+        copy.filter_chain = if kept.is_empty() && marked {
+            "anull".to_owned()
+        } else {
+            kept.join(",")
+        };
+        out.push(copy);
+    }
+    (out, limit)
+}
+
+/// A mixed frame as interleaved stereo floats, whatever the encoder takes.
+fn interleaved(frame: &Audio) -> Result<Vec<f32>> {
+    const CHANNELS: usize = 2;
+    let samples = frame.samples();
+    let mut out = Vec::with_capacity(samples * CHANNELS);
+    match frame.format() {
+        Sample::I16(Type::Packed) => {
+            let plane = frame.data(0);
+            for i in 0..samples {
+                for c in 0..CHANNELS {
+                    let at = (i * CHANNELS + c) * 2;
+                    let value = i16::from_ne_bytes([plane[at], plane[at + 1]]);
+                    out.push(f32::from(value) / 32_768.0);
+                }
+            }
+        }
+        Sample::F32(Type::Packed) => {
+            let plane = frame.data(0);
+            for i in 0..samples {
+                for c in 0..CHANNELS {
+                    let at = (i * CHANNELS + c) * 4;
+                    out.push(f32::from_ne_bytes(
+                        plane[at..at + 4].try_into().expect("four bytes a sample"),
+                    ));
+                }
+            }
+        }
+        Sample::F32(Type::Planar) => {
+            for c in 0..CHANNELS.min(frame.planes()) {
+                let plane = frame.data(c);
+                for i in 0..samples {
+                    let at = i * 4;
+                    out.push(f32::from_ne_bytes(
+                        plane[at..at + 4].try_into().expect("four bytes a sample"),
+                    ));
+                }
+            }
+        }
+        other => {
+            return Err(Error::Missing {
+                what: "sample format",
+                name: other.name().to_owned(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Interleaved stereo samples as a frame in `format`, stamped `pts`.
+fn interleaved_frame(format: Sample, samples: &[f32], pts: i64) -> Option<Audio> {
+    const CHANNELS: usize = 2;
+    let count = samples.len() / CHANNELS;
+    let mut frame = Audio::new(format, count, ChannelLayoutMask::STEREO);
+    frame.set_ch_layout(ChannelLayout::STEREO);
+    frame.set_rate(MIX_RATE);
+    frame.set_pts(Some(pts));
+    match format {
+        Sample::I16(Type::Packed) => {
+            let bytes = frame.data_mut(0);
+            for (slot, sample) in bytes.chunks_exact_mut(2).zip(samples) {
+                slot.copy_from_slice(&((sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_ne_bytes());
+            }
+        }
+        Sample::F32(Type::Packed) => {
+            let plane = frame.data_mut(0);
+            for (slot, sample) in plane.chunks_exact_mut(4).zip(samples) {
+                slot.copy_from_slice(&sample.to_ne_bytes());
+            }
+        }
+        Sample::F32(Type::Planar) => {
+            for c in 0..CHANNELS.min(frame.planes()) {
+                let plane = frame.plane_mut::<f32>(c);
+                for i in 0..count {
+                    plane[i] = samples[i * CHANNELS + c];
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(frame)
 }
 
 /// The graph for `clips`, each heard as `heard` says, on a clock that
@@ -1117,6 +1237,23 @@ fn run_mix(
         what: "filter",
         name: name.to_owned(),
     };
+    // The noise model is not an FFmpeg filter: its marker comes out of the
+    // graph and the model runs over the finished mix instead, so it sees
+    // the sum rather than one layer's copy of it.
+    let (buses, denoise) = denoise_split(buses);
+    let buses = buses.as_slice();
+    // The frames the sink hands back are in the format the caller asked for.
+    let out_format = match format {
+        "s16" => Sample::I16(Type::Packed),
+        "f32" => Sample::F32(Type::Packed),
+        "fltp" => Sample::F32(Type::Planar),
+        other => {
+            return Err(Error::Missing {
+                what: "sample format",
+                name: other.to_owned(),
+            });
+        }
+    };
 
     // The clips with something inside the window, and how much of each.
     let mut members: Vec<AudioClip> = Vec::new();
@@ -1301,6 +1438,19 @@ fn run_mix(
     // whole of the decision, and the last frame is shortened to land on it.
     let total_samples = ((to - from).max(0.0) * f64::from(MIX_RATE)).round() as i64;
     let mut written_samples: i64 = 0;
+    // What the graph has given, which is what the model is fed; it answers
+    // behind its lookahead, so the mixer runs until it has been fed the
+    // whole window and the tail is taken after the flush.
+    let mut fed_samples: i64 = 0;
+    let mut denoiser = denoise.filter(|limit| *limit > 0.0).and_then(|limit| {
+        match concat_dfn::Denoiser::new(2, limit) {
+            Ok(stage) => Some(stage),
+            Err(error) => {
+                log::warn!("the noise model would not start ({error}); the mix plays as it is");
+                None
+            }
+        }
+    });
 
     // Feed the sources round-robin and drain the sink after every push, so
     // no input runs ahead of the others by more than a frame: what a filter
@@ -1322,17 +1472,44 @@ fn run_mix(
             };
             match pulled {
                 Ok(()) => {
-                    let remaining = total_samples - written_samples;
+                    let remaining = total_samples - fed_samples;
                     if remaining <= 0 {
                         break 'mix;
                     }
                     if mixed.samples() as i64 > remaining {
                         mixed.set_samples(remaining as usize);
                     }
-                    mixed.set_pts(Some(written_samples));
-                    written_samples += mixed.samples() as i64;
-                    take(&mut mixed)?;
-                    if written_samples >= total_samples {
+                    fed_samples += mixed.samples() as i64;
+                    match denoiser.as_mut() {
+                        Some(stage) => {
+                            let input = interleaved(&mixed)?;
+                            stage
+                                .push(&input)
+                                .map_err(|detail| Error::Ffi {
+                                    operation: "noise model",
+                                    path: destination.to_path_buf(),
+                                    detail,
+                                })?;
+                            let mut ready = Vec::new();
+                            stage.take(&mut ready, usize::MAX);
+                            if !ready.is_empty() {
+                                let mut frame =
+                                    interleaved_frame(mixed.format(), &ready, written_samples)
+                                        .ok_or_else(|| Error::Missing {
+                                            what: "sample format",
+                                            name: mixed.format().name().to_owned(),
+                                        })?;
+                                written_samples += (ready.len() / 2) as i64;
+                                take(&mut frame)?;
+                            }
+                        }
+                        None => {
+                            mixed.set_pts(Some(written_samples));
+                            written_samples += mixed.samples() as i64;
+                            take(&mut mixed)?;
+                        }
+                    }
+                    if fed_samples >= total_samples {
                         break 'mix;
                     }
                 }
@@ -1391,6 +1568,30 @@ fn run_mix(
                     input.done = true;
                 }
             }
+        }
+    }
+    // The model's answer to the last frames of the window comes out after
+    // the lookahead's worth of silence is run through: taken here, cut to
+    // the window's length, and the mix is whole again.
+    if let Some(stage) = denoiser.as_mut() {
+        stage.flush().map_err(|detail| Error::Ffi {
+            operation: "noise model",
+            path: destination.to_path_buf(),
+            detail,
+        })?;
+        let mut ready = Vec::new();
+        stage.take(&mut ready, usize::MAX);
+        let remaining = (total_samples - written_samples).max(0) as usize;
+        ready.truncate(remaining * 2);
+        if !ready.is_empty() {
+            let mut frame = interleaved_frame(out_format, &ready, written_samples).ok_or_else(
+                || Error::Missing {
+                    what: "sample format",
+                    name: format.to_owned(),
+                },
+            )?;
+            written_samples += (ready.len() / 2) as i64;
+            take(&mut frame)?;
         }
     }
     Ok(())
