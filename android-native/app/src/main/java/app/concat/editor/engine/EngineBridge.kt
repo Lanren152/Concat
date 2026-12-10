@@ -59,6 +59,13 @@ interface PreviewBridge {
     /** The last sound failure, in English, for the log beside the count. */
     fun audioTroubleText(): String = ""
 
+    /**
+     * Whether sound under a sound layer (denoise) is still being mixed: the
+     * untreated sound plays until the mix lands, so the panel says it is
+     * working rather than looking like nothing happened.
+     */
+    fun soundMixing(): Boolean = false
+
     /** Lets the preview's device and audio stream go. */
     fun release()
 

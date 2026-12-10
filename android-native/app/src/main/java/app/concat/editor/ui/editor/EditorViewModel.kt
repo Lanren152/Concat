@@ -70,6 +70,8 @@ data class EditorUi(
     val playing: Boolean = false,
     /** The preview draws the slower way: the phone's graphics failed under it. */
     val previewSlower: Boolean = false,
+    /** Sound under a sound layer (denoise) is still being mixed: it plays untreated until the mix lands. */
+    val soundMixing: Boolean = false,
     val busy: Boolean = false,
     val message: String? = null,
     /** When the message was said: the same words twice still count twice. */
@@ -88,6 +90,9 @@ data class EditorUi(
 
 /** The denoise package an older project may carry; DeepFilterNet3 answers for all of them. */
 private val DENOISE_IDS = setOf("concat.denoise", "concat.denoise-general", "concat.denoise-noisy")
+
+/** What the preview answers at a tick: where it is, whether it plays, how it draws, whether a mix is still coming. */
+private data class Tick(val at: Double, val playing: Boolean, val slower: Boolean, val mixing: Boolean)
 
 /**
  * The timeline as the editor shows it: global sound layers (denoise) are
@@ -293,8 +298,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     }
                 }
                 if (shown != null && SystemClock.uptimeMillis() - scrubbedAt > 300) {
-                    val (at, playing, slower) = withContext(Dispatchers.IO) {
-                        Triple(shown.position(), shown.isPlaying(), shown.slower())
+                    val (at, playing, slower, mixing) = withContext(Dispatchers.IO) {
+                        Tick(shown.position(), shown.isPlaying(), shown.slower(), shown.soundMixing())
                     }
                     playhead.value = at
                     val now = SystemClock.uptimeMillis()
@@ -306,7 +311,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         playhead.value = loopAt
                         uiPositionAt = now
                         wantedPlay = null
-                        _ui.update { it.copy(position = loopAt, playing = false, previewSlower = slower) }
+                        _ui.update {
+                            it.copy(position = loopAt, playing = false, previewSlower = slower, soundMixing = mixing)
+                        }
                         say("已到结尾，${spokenSeconds(loopAt)}")
                     } else {
                         // A tap in flight outranks the engine's older answer,
@@ -318,9 +325,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         // reads [playhead] itself and only redraws.
                         if (now - uiPositionAt >= 200) {
                             uiPositionAt = now
-                            _ui.update { it.copy(position = at, playing = shownPlaying, previewSlower = slower) }
-                        } else if (shownPlaying != _ui.value.playing) {
-                            _ui.update { it.copy(playing = shownPlaying) }
+                            _ui.update {
+                                it.copy(position = at, playing = shownPlaying, previewSlower = slower, soundMixing = mixing)
+                            }
+                        } else if (shownPlaying != _ui.value.playing || mixing != _ui.value.soundMixing) {
+                            _ui.update { it.copy(playing = shownPlaying, soundMixing = mixing) }
                         }
                     }
                     publishPlayback()
@@ -1125,25 +1134,56 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    /** The sound layer carrying the denoise treatment, when it is on. */
-    fun denoiseLayer() = _ui.value.view?.clips?.firstOrNull { clip ->
+    /** The sound layers carrying the denoise treatment: one per stretch. */
+    fun denoiseLayers() = _ui.value.view?.clips?.filter { clip ->
         clip.kind == ClipKind.SoundLayer && clip.filters.any { it.id in DENOISE_IDS }
-    }
+    }.orEmpty()
 
-    /** Denoise the project's sound, or take it off: one sound layer over the whole edit. */
-    fun toggleDenoise() {
-        val layer = denoiseLayer()
-        if (layer != null) {
+    /** The first of them, for the panel's state. */
+    fun denoiseLayer() = denoiseLayers().firstOrNull()
+
+    /**
+     * Denoise a stretch of the sound, or take every stretch back off. The
+     * treatment is a sound layer over a span, so a clip's own span, its
+     * lane's or the whole film's are the same thing at three widths.
+     */
+    fun toggleDenoise(scope: ApplyScope = ApplyScope.Film) {
+        val layers = denoiseLayers()
+        if (layers.isNotEmpty()) {
             change("关闭降噪") {
-                apply(Commands.removeClips(listOf(layer.id), ripple = false)).also { say("降噪已关闭") }
+                apply(Commands.removeClips(layers.map { it.id }, ripple = false)).also { say("降噪已关闭") }
             }
             return
         }
-        val duration = _ui.value.view?.duration ?: return
-        if (duration <= 0.0) return say("还没有可降噪的声音。")
+        val view = _ui.value.view ?: return
+        val clip = selectedClip()
+        val (start, span) = when (scope) {
+            ApplyScope.Clip -> {
+                val picked = clip ?: return say("先选中一个片段。")
+                picked.start to picked.duration
+            }
+            ApplyScope.Track -> {
+                val lane = clip?.let { picked ->
+                    view.clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Audio) && it.trackId == picked.trackId }
+                }.orEmpty()
+                if (lane.isEmpty()) return say("这一轨没有声音可降噪。")
+                val from = lane.minOf { it.start }
+                from to (lane.maxOf { it.end } - from)
+            }
+            ApplyScope.Film -> 0.0 to view.duration
+        }
+        if (span <= 0.0) return say("还没有可降噪的声音。")
         change("开启降噪") {
-            apply(Commands.addLayerClip("concat.denoise", "降噪", 0.0, duration, sound = true))
-                .also { say("降噪已开启。") }
+            apply(Commands.addLayerClip("concat.denoise", "降噪", start, span, sound = true))
+                .also {
+                    say(
+                        when (scope) {
+                            ApplyScope.Clip -> "已给这一段降噪，声音在后台重算，几秒后生效。"
+                            ApplyScope.Track -> "已给本轨的声音降噪，声音在后台重算，几秒后生效。"
+                            ApplyScope.Film -> "降噪已开启，声音在后台重算，几秒后生效。"
+                        },
+                    )
+                }
         }
     }
 
@@ -1153,14 +1193,18 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     /** Sets how hard the denoise works: more is quieter, and can dull the voice. */
     fun setDenoiseStrength(value: Int) {
-        val layer = denoiseLayer() ?: return
+        val layers = denoiseLayers()
+        if (layers.isEmpty()) return
         val strength = value.coerceIn(0, 100)
         if (strength == denoiseStrength()) return
-        val chain = layer.filters.map { effect ->
-            if (effect.id in DENOISE_IDS) effect.withParam("strength", strength.toDouble()) else effect.raw
+        val commands = layers.map { layer ->
+            val chain = layer.filters.map { effect ->
+                if (effect.id in DENOISE_IDS) effect.withParam("strength", strength.toDouble()) else effect.raw
+            }
+            Commands.setChain(layer.id, "filters", chain)
         }
-        change("降噪强度") { apply(Commands.setChain(layer.id, "filters", chain)) }
-        say("降噪强度 $strength%，已应用。")
+        change("降噪强度") { apply(if (commands.size == 1) commands[0] else Commands.batch(commands)) }
+        say("降噪强度 $strength%，正在重算声音。")
     }
 
     /**

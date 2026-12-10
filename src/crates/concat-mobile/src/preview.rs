@@ -144,6 +144,13 @@ impl Preview {
         self.clock.trouble_text()
     }
 
+    /// Whether sound under a sound layer (denoise) is still being mixed:
+    /// until it lands the untreated sound plays, so the shell can show the
+    /// treatment as on and still working.
+    pub fn sound_mixing(&self) -> bool {
+        self.playback.mixing()
+    }
+
     /// Starts playback from the playhead (from the start, at the end).
     pub fn play(&self) {
         // Sound that failed to decode after the last edit gets another try

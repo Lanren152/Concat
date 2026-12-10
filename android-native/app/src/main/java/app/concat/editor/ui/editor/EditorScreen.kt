@@ -462,6 +462,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             Panel.Voiceover -> VoiceoverSheet(voiceover, model, onDismiss = closePanel)
             Panel.Denoise -> DenoisePanel(
                 enabled = model.denoiseLayer() != null,
+                working = ui.soundMixing,
                 strength = model.denoiseStrength(),
                 onApply = model::setDenoiseStrength,
                 onToggle = model::toggleDenoise,
@@ -1288,7 +1289,7 @@ private fun toolsFor(
             Tool(ConcatIcons.Import, "添加素材", onClick = a.openAddSheet),
             Tool(ConcatIcons.Rows, "整轨字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
             Tool(ConcatIcons.Mic, "文字朗读", active = panel == Panel.Speech, onClick = { a.openSpeech(null) }),
-            Tool(ConcatIcons.Waveform, "全片降噪", active = panel == Panel.Denoise, onClick = open(Panel.Denoise)),
+            Tool(ConcatIcons.Waveform, "降噪", active = panel == Panel.Denoise, onClick = open(Panel.Denoise)),
             Tool(ConcatIcons.Slot, "画布与项目", onClick = a.openCanvasSheet),
         )
     }

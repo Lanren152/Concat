@@ -1590,7 +1590,6 @@ fn run_mix(
                     name: format.to_owned(),
                 },
             )?;
-            written_samples += (ready.len() / 2) as i64;
             take(&mut frame)?;
         }
     }

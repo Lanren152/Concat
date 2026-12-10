@@ -1017,6 +1017,20 @@ impl Playback {
         )
     }
 
+    /// Whether a stretch under sound layers is still being mixed. Until it
+    /// lands the untreated clips are what is heard, so a shell that shows a
+    /// treatment as on should say that it is still working.
+    pub fn mixing(&self) -> bool {
+        let specs = locked(&self.specs);
+        let cache = locked(&self.cache);
+        let decoding = locked(&self.decoding);
+        specs.iter().any(|spec| {
+            spec.bus.is_some()
+                && !cache.contains_key(&decode_key(spec))
+                && decoding.contains(&decode_key(spec))
+        })
+    }
+
     /// Silences the output, or lets it speak again. The clock is not
     /// touched: the picture plays on in time either way.
     pub fn set_muted(&self, muted: bool) {

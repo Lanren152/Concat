@@ -100,6 +100,7 @@ private class NativePreview(private val preview: Preview) : PreviewBridge {
     override fun isPlaying(): Boolean = preview.isPlaying()
     override fun audioTrouble(): Long = preview.audioTrouble().toLong()
     override fun audioTroubleText(): String = preview.audioTroubleText()
+    override fun soundMixing(): Boolean = preview.soundMixing()
     override fun slower(): Boolean = preview.stats().fallbacks > 0uL
     override fun release() {
         preview.detachSurface()

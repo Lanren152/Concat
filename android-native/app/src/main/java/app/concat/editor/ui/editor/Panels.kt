@@ -312,24 +312,36 @@ fun TransformPanel(
     }
 }
 
-/** Noise reduction across every sound in the project: an explicit switch, then scene and strength. */
+/** Noise reduction across every sound in the project: an explicit switch, then scope and strength. */
 @Composable
 fun DenoisePanel(
     enabled: Boolean,
+    working: Boolean,
     strength: Int,
     onApply: (Int) -> Unit,
-    onToggle: () -> Unit,
+    onToggle: (ApplyScope) -> Unit,
     onClose: () -> Unit,
 ) {
     var value by remember(enabled) { mutableFloatStateOf(strength.toFloat()) }
-    ToolPanel("全片降噪", onClose = onClose, scope = "作用于：全片所有声音（跨所有轨道）") {
-        ToggleChip("全片降噪", checked = enabled, onToggle = onToggle)
+    var scope by remember { mutableStateOf(ApplyScope.Film) }
+    ToolPanel(
+        "降噪",
+        onClose = onClose,
+        scope = if (enabled) "作用于：已开启的降噪段（关掉可整段取消）" else "作用于：按下面选的范围开启",
+    ) {
+        if (!enabled) {
+            ScopePicker(scope) { scope = it }
+        }
+        ToggleChip("降噪", checked = enabled, onToggle = { onToggle(scope) })
         if (enabled) {
-            Text("DeepFilterNet3 在混好的整条声音上跑，预览和导出同一个结果。", style = ConcatType.body, color = ConcatColors.fgMuted)
+            if (working) {
+                Text("正在处理声音…处理完自动换上，这期间的预览还是原声。", style = ConcatType.body, color = ConcatColors.fg)
+            }
+            Text("DeepFilterNet3 在混好的声音上跑，预览和导出同一个结果；改强度会重新处理一遍声音。", style = ConcatType.body, color = ConcatColors.fgMuted)
             ValueSlider("降噪强度", value, 0f..100f, { "${it.toInt()}%" }, onChange = { value = it }, steps = 19, onDone = { onApply(value.toInt()) })
             Text("强度越高噪声压得越干净，很低时会留下一点底噪。", style = ConcatType.body, color = ConcatColors.fgMuted)
         } else {
-            PanelLabel("开启后，全片的底噪一起处理，导出也跟着变。")
+            PanelLabel("选「当前片段」只处理这一段，「本轨」处理这条轨上所有声音，「全片」处理整条时间轴。")
         }
     }
 }
