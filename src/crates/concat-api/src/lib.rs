@@ -69,8 +69,13 @@ pub use message::{
 /// The export sheet's middle quality, and what an export gets when the
 /// caller says nothing.
 const DEFAULT_CRF: u8 = 20;
+
 /// The x264 preset every export uses unless told otherwise.
 const DEFAULT_PRESET: &str = "medium";
+
+/// The gesture one sound run is placed under: the files into the bin and
+/// the clips onto a lane join into a single history step.
+const SOUND_PLACE: &str = "sound.place";
 
 /// What every build of the API serves, before what is decided by the
 /// build or the embedder is added; see [`VersionInfo::capabilities`].
@@ -526,6 +531,12 @@ impl Api {
                 Ok(Reply::Media(media::probe(&path).map_err(ApiError::failed)?))
             }
             Request::MediaImport { path, file } => view(self.import(&path, &file)?),
+            Request::SoundPlaceFiles {
+                path,
+                files,
+                start,
+                name,
+            } => view(self.place_sound_files(&path, &files, start, name.as_deref())?),
             Request::CatalogueList { kind } => Ok(Reply::Packages(catalogue(kind.as_deref())?)),
             Request::TemplateList => Ok(Reply::Templates(templates::list(&self.dirs.config))),
             Request::ShapesList => Ok(Reply::Shapes(shape_cards())),
@@ -848,6 +859,51 @@ impl Api {
     pub fn import(&mut self, path: &str, file: &str) -> Result<EditorView, ApiError> {
         let media = media::probe(file).map_err(ApiError::failed)?.to_new_media();
         self.apply_doc(path, DocCommand::AddMedia { media })
+    }
+
+    /// [`Request::SoundPlaceFiles`]: every file probed first, then the bin
+    /// and the run placed as one history step, so one undo takes the files
+    /// and their clips away together.
+    pub fn place_sound_files(
+        &mut self,
+        path: &str,
+        files: &[String],
+        start: f64,
+        name: Option<&str>,
+    ) -> Result<EditorView, ApiError> {
+        let mut probed = Vec::with_capacity(files.len());
+        for file in files {
+            probed.push(media::probe(file).map_err(ApiError::failed)?.to_new_media());
+        }
+        let session = self.session_mut(path)?;
+        if probed.is_empty() {
+            return Ok(view_of(session, None));
+        }
+        // A fresh generation, so nothing placed before joins this run.
+        session.end_gesture();
+        let mut media = Vec::with_capacity(probed.len());
+        for item in probed {
+            let change = session
+                .apply_within(Some(SOUND_PLACE), &DocCommand::AddMedia { media: item })
+                .map_err(refused)?;
+            let Some(created) = change.applied.created else {
+                return Err(ApiError::failed("the bin named no file"));
+            };
+            media.push(created.to_string());
+        }
+        let command = Command::PlaceSound {
+            media_ids: media,
+            start,
+            name: name.map(str::to_owned),
+        };
+        let command = {
+            let document = session.document();
+            wire::to_doc(&document, &command).map_err(ApiError::invalid)?
+        };
+        let change = session
+            .apply_within(Some(SOUND_PLACE), &command)
+            .map_err(refused)?;
+        Ok(view_of(session, change.applied.created))
     }
 
     /// [`Request::TemplateInstantiate`].

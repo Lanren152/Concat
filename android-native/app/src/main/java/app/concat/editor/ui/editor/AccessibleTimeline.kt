@@ -351,8 +351,13 @@ fun ClipTimingPanel(
     var moveOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
-    val onMain = clip.trackId == mainId
-    val laneClips = view.clips.filter { it.trackId == clip.trackId }.sortedBy { it.start }
+    // Only pictures are numbered on the main lane; an older project's sound
+    // there has no place to swap into.
+    val picture = clip.kind == ClipKind.Video || clip.kind == ClipKind.Image
+    val onMain = picture && clip.trackId == mainId
+    val laneClips = view.clips
+        .filter { it.trackId == clip.trackId && (!onMain || it.kind == ClipKind.Video || it.kind == ClipKind.Image) }
+        .sortedBy { it.start }
     val laneIndex = laneClips.indexOfFirst { it.id == clip.id }
     val hasPrev = laneIndex > 0
     val hasNext = laneIndex >= 0 && laneIndex < laneClips.size - 1

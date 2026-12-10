@@ -194,7 +194,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private fun abandonAudioFocus() {
         runCatching { focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) } }
     }
-    /** The main track's end, for the view it was counted on: the loop check runs every tick. */
+    /** The edit's end, for the view it was counted on: the loop check runs every tick. */
     private var mainEndView: ProjectView? = null
     private var mainEnd = 0.0
     private var closed = false
@@ -303,7 +303,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     }
                     playhead.value = at
                     val now = SystemClock.uptimeMillis()
-                    val loopAt = mainTrackEnd()
+                    val loopAt = editEnd()
                     if (playing && loopAt > 0.05 && at >= loopAt - 0.03) {
                         // The edit ends here: stop and hold the last frame.
                         // Play from the end starts over (setPlaying seeks 0).
@@ -384,7 +384,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 val shown = preview ?: return@withLock
                 if (target) {
                     // Play at the end of the edit starts from the top.
-                    val end = mainTrackEnd()
+                    val end = editEnd()
                     val at = maxOf(playhead.value, _ui.value.position)
                     if (end > 0.05 && at >= end - 0.05) {
                         runCatching { shown.seek(0.0) }
@@ -451,13 +451,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         )
     }
 
-    /** Where the main track's picture ends: the preview loops there. */
-    private fun mainTrackEnd(): Double {
+    /** Where the edit ends: every lane, sound included. The preview plays to here. */
+    private fun editEnd(): Double {
         val view = _ui.value.view ?: return 0.0
         if (view !== mainEndView) {
-            mainEnd = view.tracks.getOrNull(mainTrackIndex(view))?.id
-                ?.let { main -> view.clips.filter { it.trackId == main }.maxOfOrNull { it.end } }
-                ?: 0.0
+            mainEnd = view.duration
             mainEndView = view
         }
         return mainEnd
@@ -594,11 +592,68 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      */
     fun move(clipId: String, start: Double, target: LaneTarget) {
         val at = start.coerceAtLeast(0.0)
+        val view = _ui.value.view
+        val clip = view?.clip(clipId) ?: return
+        if (view != null && !laneAllows(view, clip, target)) return
         change("移动") {
             when (target) {
                 is LaneTarget.Existing -> apply(Commands.moveClips(listOf(Triple(clipId, at, target.trackId))))
                 LaneTarget.NewTop, LaneTarget.NewBottom ->
                     apply(Commands.moveClipsToNewTrack(listOf(clipId to at), bottom = target == LaneTarget.NewBottom))
+            }
+        }
+    }
+
+    /**
+     * Whether a clip may land where it is dragged: sound stays on sound
+     * lanes above the pictures, a picture away from sound-only lanes, and
+     * a caption on its own lane. Says why when it may not.
+     */
+    private fun laneAllows(view: ProjectView, clip: Clip, target: LaneTarget): Boolean {
+        val caption = view.tracks.firstOrNull { it.id == clip.trackId }?.captions != null
+        val sound = clip.kind == ClipKind.Audio
+        when (target) {
+            LaneTarget.NewTop -> return true
+            LaneTarget.NewBottom -> {
+                if (sound) {
+                    say("音频只能放在画面之上的音频轨。")
+                    return false
+                }
+                if (caption) {
+                    say("字幕不能拖出字幕轨。")
+                    return false
+                }
+                return true
+            }
+            is LaneTarget.Existing -> {
+                val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
+                val mainIndex = view.tracks.indexOfFirst { it.id == mainId }
+                val index = view.tracks.indexOfFirst { it.id == target.trackId }
+                val lane = view.clips.filter { it.trackId == target.trackId }
+                val laneCaptions = view.tracks.firstOrNull { it.id == target.trackId }?.captions != null
+                val laneSound = lane.any { it.kind == ClipKind.Audio }
+                val lanePicture = lane.any { it.kind == ClipKind.Video || it.kind == ClipKind.Image }
+                if (caption && !laneCaptions) {
+                    say("字幕不能拖出字幕轨。")
+                    return false
+                }
+                if (!caption && laneCaptions) {
+                    say("这条轨只放字幕。")
+                    return false
+                }
+                if (sound && (index < 0 || (mainIndex >= 0 && index <= mainIndex))) {
+                    say("音频只能放在画面之上的音频轨。")
+                    return false
+                }
+                if (sound && lanePicture) {
+                    say("音频不能放到画面轨上。")
+                    return false
+                }
+                if (!sound && laneSound && !lanePicture) {
+                    say("画面不能放到纯音频轨上。")
+                    return false
+                }
+                return true
             }
         }
     }
@@ -609,26 +664,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
-     * Puts imported sound on a sound lane under [label], and answers its
-     * id with the view. One command: the engine picks (or makes) the lane,
-     * never ripples, and names the clip, so one undo takes the whole
-     * placement back.
+     * Puts a run of sound files into the bin and onto a sound lane under
+     * [label] in one engine request: the engine picks (or makes) the lane,
+     * never ripples and names the clips, and one undo takes the whole
+     * placement and its files back.
      */
-    private suspend fun placeAudio(media: MediaItem, at: Double, label: String): Pair<String, ProjectView>? {
-        val landed = apply(Commands.placeSound(listOf(media.id), at, label))
-        val id = landed.createdId ?: return null
-        return id to landed
-    }
+    private suspend fun placeAudio(files: List<String>, at: Double, label: String?): ProjectView =
+        api.placeSoundFiles(path, files, at, label)
 
     /** A sound file (read aloud, recorded) into the bin and onto the timeline at [at]. */
     fun placeSound(file: String, at: Double, label: String) {
         change(label) {
-            val after = api.import(path, file)
-            val media = after.media.firstOrNull { it.path == file || File(it.path).name == File(file).name }
-                ?: return@change after
-            val (id, view) = placeAudio(media, at, label) ?: return@change after
-            _ui.update { it.copy(selected = id) }
-            view
+            val landed = placeAudio(listOf(file), at, label)
+            landed.createdId?.let { id -> _ui.update { it.copy(selected = id) } }
+            landed
         }
     }
 
@@ -675,12 +724,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         } else {
             val start = textClip?.start ?: playhead.value
             change("朗读") {
-                val after = api.import(path, file.absolutePath)
-                val media = after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }
-                    ?: return@change after
-                val (audioId, view) = placeAudio(media, start, "朗读") ?: return@change after
-                SpeechLinks.put(app, path, textId, SpeechLinks.Link(audioId, source, voice, words))
-                view
+                val landed = placeAudio(listOf(file.absolutePath), start, "朗读")
+                landed.createdId?.let { audioId ->
+                    SpeechLinks.put(app, path, textId, SpeechLinks.Link(audioId, source, voice, words))
+                }
+                landed
             }
         }
         return seconds
@@ -819,6 +867,12 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val clip = view.clip(clipId) ?: return
         val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return
         if (clip.trackId != mainId) return
+        // Repacking the lane would land a picture on an older project's
+        // sound; the engine would then quietly lift it to a lane above.
+        if (view.clips.any { it.trackId == mainId && it.kind == ClipKind.Audio }) {
+            say("主轨上还有旧音频，换位会撞上。先把音频移到音频轨。")
+            return
+        }
         // Only pictures are swapped and repacked; an older project's
         // sound on the same lane stays where it was recorded.
         val lane = view.clips
@@ -992,7 +1046,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         // slide the pictures after it.
         val pictureOnMain = mainId != null && clip.trackId == mainId &&
             (clip.kind == ClipKind.Video || clip.kind == ClipKind.Image)
-        val seekTo = if (pictureOnMain) {
+        // Ripple moves every clip after the cut on that lane; an older
+        // project's sound there must not be dragged along.
+        val soundOnMain = mainId != null && view?.clips?.any {
+            it.trackId == mainId && it.kind == ClipKind.Audio
+        } == true
+        val ripple = pictureOnMain && !soundOnMain
+        val seekTo = if (ripple) {
             when {
                 at >= clip.end - 1e-3 -> (at - clip.duration).coerceAtLeast(0.0)
                 at > clip.start + 1e-3 -> clip.start
@@ -1005,7 +1065,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         // Only the main lane closes its gap; a cut on another lane leaves the
         // rest where it is, so already-synced overlays and captions stay put.
         change("删除", seekTo = seekTo) {
-            apply(Commands.removeClips(listOf(clip.id), ripple = pictureOnMain))
+            apply(Commands.removeClips(listOf(clip.id), ripple = ripple))
         }
     }
 
@@ -1648,6 +1708,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 edits.withLock {
                     var view: ProjectView? = null
                     val ids = mutableListOf<String>()
+                    val soundFiles = mutableListOf<String>()
                     var compressed = 0
                     var savedBytes = 0L
                     var lastSmall: String? = null
@@ -1674,16 +1735,23 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                             ensureActive()
                         }
                         _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
-                        val after = api.import(path, file.absolutePath)
-                        view = after
-                        val id = after.createdId ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
-                        if (id != null) {
-                            ids += id
+                        if (audio) {
+                            // Sound goes into the bin with its lane in one
+                            // request: one undo, and the file keeps its name.
+                            soundFiles += file.absolutePath
                             done = index + 1
+                        } else {
+                            val after = api.import(path, file.absolutePath)
+                            view = after
+                            val id = after.createdId ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
+                            if (id != null) {
+                                ids += id
+                                done = index + 1
+                            }
                         }
                         _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
                     }
-                    if (ids.isEmpty()) {
+                    if (ids.isEmpty() && soundFiles.isEmpty()) {
                         _ui.update { it.copy(importing = null) }
                         return@withLock
                     }
@@ -1696,20 +1764,22 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     // Imported sound goes to a sound lane, never the main
                     // one: the main lane is the picture, and its numbered
                     // clips are the pictures' numbers. One command for the
-                    // whole run: one lane, one name, one undo.
+                    // whole run: one lane, one undo.
                     val landed = if (audio) {
-                        apply(Commands.placeSound(ids, start, "音频"))
+                        placeAudio(soundFiles, start, null)
                     } else {
                         apply(Commands.addClipsInSequence(ids, start, if (insertAt != null) mainId else null))
                     }
                     withContext(Dispatchers.IO) { preview?.refresh() }
                     scheduleAutoSave()
                     val note = if (compressed > 0) "（$compressed 个压缩到 $lastSmall，省 ${sizeLabel(savedBytes)}）" else ""
-                    _ui.update { it.copy(view = landed, importing = null, message = "已导入 ${ids.size} 个素材$note") }
+                    _ui.update { it.copy(view = landed, importing = null) }
+                    say("已导入 ${if (audio) soundFiles.size else ids.size} 个素材$note")
                 }
             } catch (error: CancellationException) {
                 if (done > 0) scheduleAutoSave()
-                _ui.update { it.copy(importing = null, message = "已取消，已导入 $done 个") }
+                _ui.update { it.copy(importing = null) }
+                say("已取消，已导入 $done 个")
                 throw error
             } catch (error: Exception) {
                 Log.w(TAG, "import failed", error)

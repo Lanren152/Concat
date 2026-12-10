@@ -160,6 +160,26 @@ pub struct MediaSummary {
     pub audio_tracks: Vec<AudioStreamInfo>,
 }
 
+/// The name a file goes by in the bin: its basename, less the millisecond
+/// stamp the phone puts in front of files it copies in
+/// (`1796882000000-music.mp3`), so the reader is never told a clock.
+fn display_name(path: &str) -> String {
+    let base = Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_owned());
+    match base.split_once('-') {
+        Some((stamp, rest))
+            if !rest.is_empty()
+                && stamp.len() == 13
+                && stamp.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            rest.to_owned()
+        }
+        _ => base,
+    }
+}
+
 impl MediaSummary {
     /// The bin entry this file becomes, named after its basename.
     /// A still has no length; footage and sound the container's, when it
@@ -180,10 +200,7 @@ impl MediaSummary {
         }
         concat_doc::model::Media {
             path: self.path.clone(),
-            name: Path::new(&self.path)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| self.path.clone()),
+            name: display_name(&self.path),
             kind: self.kind.doc(),
             length: match self.kind {
                 FileKind::Image => None,

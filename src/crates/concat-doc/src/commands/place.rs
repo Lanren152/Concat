@@ -27,7 +27,11 @@ pub(crate) fn lanes(m: &Model, sequence: SequenceId) -> Vec<LaneId> {
     m.lanes.index().of(sequence).map(|(id, _)| id).collect()
 }
 
-/// Whether an item is sound alone.
+/// Whether an item is a sound clip of the bin.
+///
+/// A [`Content::SoundLayer`] is not one: it is a treatment over the whole
+/// mix (denoise), its lane is hidden from the timeline, and putting a clip
+/// beside it would make the client show that lane as an ordinary track.
 fn is_sound(m: &Model, item: &Item) -> bool {
     match &item.content {
         Content::Media(cut) => {
@@ -36,7 +40,6 @@ fn is_sound(m: &Model, item: &Item) -> bool {
                     .get(cut.media)
                     .is_some_and(|media| media.kind == MediaKind::Audio)
         }
-        Content::SoundLayer => true,
         _ => false,
     }
 }
@@ -185,10 +188,11 @@ impl Ed<'_> {
         }
     }
 
-    /// The lane sound belongs on: the lowest lane above the pictures that
-    /// holds sound only and is free over the span; else a new lane on top.
-    /// Below the pictures would stop the picture lane being the lowest,
-    /// and the main lane's ripple would stop carrying the other lanes.
+    /// The lane sound belongs on: the lowest lane strictly above the
+    /// pictures that holds sound clips only and is free over the span;
+    /// else a new lane on top. Below the pictures would stop the picture
+    /// lane being the lowest, and the main lane's ripple would stop
+    /// carrying the other lanes.
     pub(crate) fn sound_lane(
         &mut self,
         sequence: SequenceId,
@@ -206,7 +210,8 @@ impl Ed<'_> {
                     .any(|(id, _, _)| self.d.items.get(id).is_some_and(|item| is_picture(self.d, item)))
             })
             .unwrap_or(0);
-        let found = all[pictures..].iter().copied().find(|lane| {
+        let from = (pictures + 1).min(all.len());
+        let found = all[from..].iter().copied().find(|lane| {
             let mut any = false;
             for (id, _, _) in self.d.items.index().on_lane(*lane) {
                 any = true;

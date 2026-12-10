@@ -633,17 +633,20 @@ private fun buttonAt(
     val main = layout.main ?: return null
     val reach = 10.dp.toPx()
     val clips = view.clips.filter { it.trackId == main.trackId }.sortedBy { it.start }
+    // Cuts and the add tile belong to the pictures; an older project's
+    // sound on this lane is not part of the picture run.
+    val pictures = clips.filter { it.kind == ClipKind.Video || it.kind == ClipKind.Image }
     // The transition buttons sit on the cuts, half over each clip.
     if (abs(at.y - main.centre) < CUT_BUTTON.toPx() / 2 + reach) {
-        for (i in 0 until clips.size - 1) {
-            val a = clips[i]
-            val b = clips[i + 1]
+        for (i in 0 until pictures.size - 1) {
+            val a = pictures[i]
+            val b = pictures[i + 1]
             if (abs(a.end - b.start) > 1e-3) continue
             if (abs(at.x - x(b.start)) < CUT_BUTTON.toPx() / 2 + reach / 2) return TimelineButton.Cut(b.id)
         }
     }
     if (at.y < main.top - reach || at.y > main.bottom + reach) return null
-    val end = clips.maxOfOrNull { it.end } ?: 0.0
+    val end = pictures.maxOfOrNull { it.end } ?: 0.0
     val plusLeft = x(end) + 12.dp.toPx()
     if (at.x in (plusLeft - reach)..(plusLeft + PLUS.toPx() + reach)) return TimelineButton.Add
     val coverRight = x(0.0) - 12.dp.toPx()
@@ -945,6 +948,8 @@ private fun DrawScope.drawMainExtras(
     x: (Double) -> Float,
 ) {
     val clips = view.clips.filter { it.trackId == main.trackId }.sortedBy { it.start }
+    // Only the pictures take cuts and the add tile; older sound does not.
+    val pictures = clips.filter { it.kind == ClipKind.Video || it.kind == ClipKind.Image }
 
     // The cover: the one the project names, or a square of the first frame; labelled.
     val coverRight = x(0.0) - 12.dp.toPx()
@@ -990,9 +995,9 @@ private fun DrawScope.drawMainExtras(
 
     // A transition button on every cut between two clips that touch.
     val transitions = view.clips.filter { it.kind == ClipKind.Transition }
-    for (i in 0 until clips.size - 1) {
-        val a = clips[i]
-        val b = clips[i + 1]
+    for (i in 0 until pictures.size - 1) {
+        val a = pictures[i]
+        val b = pictures[i + 1]
         if (abs(a.end - b.start) > 1e-3) continue
         if (a.id == selected || b.id == selected) continue
         val cx = x(b.start)
@@ -1010,8 +1015,8 @@ private fun DrawScope.drawMainExtras(
         glyph(glyphs.transition, Offset(cx - g / 2, main.centre - g / 2), g, ConcatColors.onAccent)
     }
 
-    // "+" after the last clip: more media.
-    val end = clips.maxOfOrNull { it.end } ?: 0.0
+    // "+" after the last picture: more media.
+    val end = pictures.maxOfOrNull { it.end } ?: 0.0
     val plusLeft = x(end) + 12.dp.toPx()
     if (plusLeft < size.width) {
         val s = PLUS.toPx()

@@ -369,7 +369,13 @@ private fun PickerTab(
             .clickable(role = role, onClick = onClick)
             .semantics {
                 contentDescription = label
-                if (active) stateDescription = "已选"
+                // A switch has to say its state both ways; a chip only says
+                // when it is picked.
+                if (role == androidx.compose.ui.semantics.Role.Switch) {
+                    stateDescription = if (active) "已开启" else "已关闭"
+                } else if (active) {
+                    stateDescription = "已选"
+                }
             }
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,

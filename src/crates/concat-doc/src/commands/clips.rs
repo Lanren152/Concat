@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::time::{Tick, TickDur, TickLen};
 
-use super::place::{Stack, is_free, lanes};
+use super::place::{Stack, is_free};
 use super::speed::{window_limits, with_in_point};
 use super::{
     ClipMove, CommandError, Ed, Edge, FREEZE_LEN, MIN_LEN, MIN_TRANSITION, STILL_LEN, TITLE_LEN,
@@ -788,13 +788,10 @@ impl Ed<'_> {
             return Ok(());
         }
         let sequence = self.sequence_of(item.lane)?;
-        let lane = lanes(self.d, sequence)
-            .into_iter()
-            .find(|lane| is_free(self.d, *lane, item.start, item.len, &[]));
-        let lane = match lane {
-            Some(lane) => lane,
-            None => self.new_lane(sequence, Stack::Top)?,
-        };
+        // The lifted sound goes where any other sound goes: a sound lane
+        // above the pictures, never the main lane and never a lane that
+        // holds a picture or a treatment layer.
+        let lane = self.sound_lane(sequence, item.start, item.len)?;
         let mut sound_cut = cut.clone();
         sound_cut.take = Take::Sound;
         sound_cut.enhanced = None;

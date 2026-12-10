@@ -613,6 +613,39 @@ fn sound_goes_on_a_lane_above_the_pictures() {
 }
 
 #[test]
+fn sound_does_not_borrow_the_denoise_lane() {
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 2.0));
+    clip_at(&mut h, a, 0.0);
+    let denoise: ItemId = created(&exec(
+        &mut h,
+        Command::AddLayerClip {
+            start: Tick::ZERO,
+            len: Some(len(2.0)),
+            package: "concat.denoise".into(),
+            name: "降噪".into(),
+            sound: true,
+            lane: None,
+        },
+    ));
+    let music = add_media(&mut h, audio("m", 3.0));
+    // Past the treatment's end its lane is free, but a lane that holds a
+    // treatment is not a sound lane: the client hides it, and a clip
+    // beside it would bring it back as an ordinary track.
+    let out = exec(
+        &mut h,
+        Command::PlaceSound {
+            media: vec![music],
+            start: secs(2.0),
+            name: None,
+        },
+    );
+    let made = out.selection.unwrap()[0];
+    assert_ne!(item(&h, made).lane, item(&h, denoise).lane);
+    assert!(lanes(&h).len() >= 3, "the run got a lane of its own");
+}
+
+#[test]
 fn a_title_lands_above_the_picture() {
     let mut h = project();
     let a = add_media(&mut h, video("a", 2.0));

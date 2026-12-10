@@ -164,6 +164,21 @@ pub enum Request {
         file: String,
     },
 
+    /// Probes sound files, puts them in the bin and places them end to end
+    /// on a sound lane above the pictures: one request, one undo step.
+    #[serde(rename = "sound.placeFiles")]
+    SoundPlaceFiles {
+        /// The project folder.
+        path: String,
+        /// The files to import and place, in playing order.
+        files: Vec<String>,
+        /// Where the first one starts, seconds.
+        start: f64,
+        /// A name for each placed clip; none keeps the file's name.
+        #[serde(default)]
+        name: Option<String>,
+    },
+
     /// Every effect package the build knows, with its parameters, so a
     /// caller can build a valid chain without reading a manifest.
     #[serde(rename = "catalogue.list")]

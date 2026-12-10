@@ -139,6 +139,21 @@ class ConcatApi(val engine: EngineBridge) {
     suspend fun redo(path: String) = view(method("edit.redo").put("path", path))
     suspend fun import(path: String, file: String) = view(method("media.import").put("path", path).put("file", file))
 
+    /**
+     * Files into the bin and onto a sound lane in one request: one undo
+     * takes the clips and their files away together.
+     */
+    suspend fun placeSoundFiles(
+        path: String,
+        files: List<String>,
+        start: Double,
+        name: String? = null,
+    ) = view(
+        method("sound.placeFiles").put("path", path)
+            .put("files", org.json.JSONArray(files)).put("start", start)
+            .put("name", name ?: JSONObject.NULL),
+    )
+
     suspend fun apply(path: String, command: JSONObject) =
         view(method("edit.apply").put("path", path).put("command", command))
 

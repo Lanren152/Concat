@@ -106,6 +106,24 @@ class FakeEngineBridge(context: Context) : EngineBridge {
         "edit.undo" -> session(request).let { step(it, it.undo, it.redo) }
         "edit.redo" -> session(request).let { step(it, it.redo, it.undo) }
         "media.import" -> session(request).let { session -> edit(session) { import(session, request.getString("file")) } }
+        "sound.placeFiles" -> session(request).let { session ->
+            edit(session) {
+                val files = request.getJSONArray("files")
+                for (i in 0 until files.length()) import(session, files.getString(i))
+                val ids = JSONArray()
+                for (i in 0 until files.length()) {
+                    val path = files.getString(i)
+                    session.media.objectsList().firstOrNull { it.optString("path") == path }
+                        ?.let { ids.put(it.getString("id")) }
+                }
+                applyCommand(
+                    session,
+                    JSONObject().put("op", "placeSound").put("mediaIds", ids)
+                        .put("start", request.optDouble("start", 0.0))
+                        .put("name", request.optString("name")),
+                )
+            }
+        }
         "export.run" -> export(request)
         "export.cancel" -> JSONObject().also { cancelled += request.getString("job") }
         "catalogue.list" -> FakeCatalogue.list(request.optString("kind").ifEmpty { null })
@@ -642,16 +660,28 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                 var at = max(0.0, command.getDouble("start"))
                 val total = lengths.sum()
                 val name = command.optString("name").ifBlank { null }
-                // A lane of sound with room, else a new one on top.
+                // The lowest lane above the pictures holding sound clips
+                // only and free over the run, else a new one on top.
+                val all = tracks.objectsList().map { it.getString("id") }
+                val pictures = all.indexOfFirst { track ->
+                    clipList().any {
+                        it.getString("trackId") == track &&
+                            (it.optString("kind") == "video" || it.optString("kind") == "image")
+                    }
+                }.let { if (it >= 0) it else 0 }
                 fun soundOnly(track: String) = clipList()
                     .filter { it.getString("trackId") == track }
-                    .let { lane -> lane.isNotEmpty() && lane.all { it.optString("kind") == "audio" || it.optString("kind") == "soundLayer" } }
-                val track = tracks.objectsList().map { it.getString("id") }
+                    .let { lane -> lane.isNotEmpty() && lane.all { it.optString("kind") == "audio" } }
+                val track = all.drop(pictures + 1)
                     .firstOrNull { soundOnly(it) && free(it, at, at + total) }
                     ?: addTrack(session, top = true)
-                var last: String? = null
-                items.forEachIndexed { i, item -> last = place(item, track, at, lengths[i], name); at += lengths[i] }
-                last
+                var first: String? = null
+                items.forEachIndexed { i, item ->
+                    val made = place(item, track, at, lengths[i], name)
+                    if (first == null) first = made
+                    at += lengths[i]
+                }
+                first
             }
             "addTextClip" -> {
                 val start = max(0.0, command.getDouble("start"))

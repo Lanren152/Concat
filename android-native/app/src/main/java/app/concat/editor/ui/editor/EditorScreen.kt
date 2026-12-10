@@ -255,7 +255,8 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
         insertAt = ui.view?.let { v ->
             val mainId = v.tracks.getOrNull(mainTrackIndex(v))?.id
             val clip = ui.selected?.let(v::clip)
-            if (clip != null && clip.trackId == mainId) clip.end else v.pictureEnd
+            val picture = clip != null && (clip.kind == ClipKind.Video || clip.kind == ClipKind.Image)
+            if (picture && clip.trackId == mainId) clip.end else v.pictureEnd
         }
         pickingOverlay = false
         pickingMedia = true
@@ -351,7 +352,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     } else if (captionIndex >= 0) {
         "当前层级：字幕片段「第 ${captionIndex + 1} 句」"
     } else {
-        "当前层级：${selectedKind}片段「${selected.name.take(16)}」"
+        "当前层级：${selectedKind}片段「${(view?.let { clipLabel(it, selected) } ?: selected.name).take(16)}」"
     }
 
     // A clip's panels go when the clip does.
@@ -623,7 +624,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                 onAddToMain = addToMain,
                                 onTrackVisible = model::setTrackVisible,
                                 onTrackMuted = model::setTrackMuted,
-                                onSelectAtPlayhead = { model.selectAtPlayhead(mainTrackId) },
+                                onSelectAtPlayhead = { model.selectAtPlayhead(null) },
                                 modifier = Modifier.fillMaxSize().semantics { traversalIndex = 0f }
                                     .then(if (panel != null) Modifier.clearAndSetSemantics {} else Modifier),
                             )
@@ -703,7 +704,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                 else pickReplacement.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                             },
                             reversing = ui.reversing,
-                            selectMain = { model.selectAtPlayhead(mainTrackId) },
+                            selectMain = { model.selectAtPlayhead(null) },
                             split = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 model.split()
@@ -1375,6 +1376,7 @@ private fun toolsFor(
             // seam to put a transition on.
             val adjacent = view?.clips?.any { other ->
                 other.trackId == mainTrackId && other.id != selected.id &&
+                    (other.kind == ClipKind.Video || other.kind == ClipKind.Image) &&
                     kotlin.math.abs(other.end - selected.start) < 0.05
             } == true
             if (adjacent) {
