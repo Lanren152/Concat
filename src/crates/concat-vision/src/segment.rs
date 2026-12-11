@@ -380,8 +380,8 @@ mod tests {
             model: Mutex::new(Model::from_bytes(SELFIE).expect("loads")),
             state: Mutex::new(None),
         };
-        assert_eq!(segmenter.input_size(1920, 1080), (512, 288));
-        assert_eq!(segmenter.input_size(1080, 1920), (288, 512));
-        assert_eq!(segmenter.input_size(1000, 1000), (512, 512));
+        assert_eq!(segmenter.input_size(1920, 1080), (768, 432));
+        assert_eq!(segmenter.input_size(1080, 1920), (432, 768));
+        assert_eq!(segmenter.input_size(1000, 1000), (768, 768));
     }
 }
