@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use concat_core::Halt;
 use concat_core::frame::Frame;
 use concat_core::time::{FrameRate, Rational};
-use concat_doc::model::{CutoutMode, Model, Stroke, Subject};
+use concat_doc::model::{BrushTool, CutoutMode, Model, Stroke, Subject};
 use concat_export::{ClipKind, ExportClip};
 use concat_media::{DecodeOptions, Decoder, FrameSource};
 use concat_vision::{
@@ -302,7 +302,11 @@ impl Brushes {
                 return Err(Halt::Cancelled);
             }
             let embedding = self.embed(&brush, &request.media_path, seed_ms, &frame)?;
-            let region = brush.region(&embedding, &request.stroke.points)?;
+            let region = brush.region(
+                &embedding,
+                &request.stroke.points,
+                request.stroke.tool == BrushTool::SmartBrush,
+            )?;
             store.put(seed_ms, &region)?;
         }
         if request.still || seed_only {

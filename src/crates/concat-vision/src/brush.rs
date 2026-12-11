@@ -136,8 +136,11 @@ impl Brush {
     }
 
     /// The thing under `points`, which are source fractions along the
-    /// stroke, as a mask over the source picture. The cheap half.
-    pub fn region(&self, embedding: &Embedding, points: &[[f64; 2]]) -> Result<Mask, String> {
+    /// stroke, as a mask over the source picture. `whole` asks for the
+    /// whole thing - a selection names the person, not the cheek - and
+    /// its opposite for the part under the stroke, as an erasure wants.
+    /// The cheap half.
+    pub fn region(&self, embedding: &Embedding, points: &[[f64; 2]], whole: bool) -> Result<Mask, String> {
         // A stroke has as many points as the pointer reported; the model
         // wants a handful. Sixteen spread along the path say where the
         // stroke went without drowning the prompt.
@@ -149,12 +152,43 @@ impl Brush {
                 .map(|i| points[i * (points.len() - 1) / (PROMPTS - 1)])
                 .collect()
         };
-        // Three candidates, scored; the model's own best guess wins.
+        // The model answers with the thing, a part of it, or the scene
+        // around it. The stroke names the thing under it: an answer that
+        // leaves a prompt point out is not that thing, however sure the
+        // model is of it. Among the answers that cover every point, a
+        // near tie in score goes to the bigger for a selection - the
+        // whole thing rather than a part - and to the smaller for an
+        // erasure, which names just the part under the stroke.
         let candidates = self.candidates(embedding, &picked)?;
-        candidates
-            .into_iter()
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, mask)| mask)
+        const NEAR: f32 = 0.05;
+        let mut pool: Vec<(f32, &Mask)> = candidates.iter().map(|(score, mask)| (*score, mask)).collect();
+        let covering: Vec<(f32, &Mask)> = pool
+            .iter()
+            .filter(|(_, mask)| {
+                picked
+                    .iter()
+                    .all(|&[u, v]| mask.sample(u as f32, v as f32) >= 0.5)
+            })
+            .copied()
+            .collect();
+        if !covering.is_empty() {
+            pool = covering;
+        }
+        let best = pool
+            .iter()
+            .map(|(score, _)| *score)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let area = |mask: &Mask| mask.bytes().iter().filter(|&&byte| byte >= 128).count();
+        let near: Vec<&(f32, &Mask)> = pool
+            .iter()
+            .filter(|(score, _)| *score >= best - NEAR)
+            .collect();
+        let pick = if whole {
+            near.iter().max_by_key(|(_, mask)| area(mask))
+        } else {
+            near.iter().min_by_key(|(_, mask)| area(mask))
+        };
+        pick.map(|(_, mask)| (**mask).clone())
             .ok_or_else(|| "brush: the model answered nothing".to_owned())
     }
 

@@ -122,8 +122,8 @@ fun CutoutBrushDialog(
     var live by remember { mutableStateOf<List<Offset>?>(null) }
     // The mask as the preview cuts it, refetched when a stroke lands.
     var maskRaw by remember { mutableStateOf<Bitmap?>(null) }
-    // How the mask is shown: the picture alone, the kept part tinted, or
-    // everything cut painted black.
+    // How the mask is shown: the kept part tinted red, or everything cut
+    // painted black.
     var maskView by remember { mutableStateOf("tint") }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
@@ -362,16 +362,6 @@ fun CutoutBrushDialog(
                                         dstSize = IntSize(rect.width.roundToInt(), rect.height.roundToInt()),
                                     )
                                 }
-                                strokes.forEach { stroke ->
-                                    val points = strokePoints(stroke)
-                                    val width = stroke.optDouble("size", 0.06).toFloat() * rect.width
-                                    drawStroke(
-                                        points,
-                                        width,
-                                        if (stroke.optString("tool").endsWith("Eraser", ignoreCase = true)) Color(0x88FF453A) else Color(0x8830D158),
-                                        rect,
-                                    )
-                                }
                                 live?.let { points ->
                                     drawStroke(
                                         points,
@@ -379,7 +369,7 @@ fun CutoutBrushDialog(
                                         // whatever the zoom: what you see is
                                         // what you paint.
                                         brush * rect.width / zoom,
-                                        if (tool.endsWith("Eraser")) Color(0x88FF453A) else Color(0x8830D158),
+                                        if (tool.endsWith("Eraser")) Color(0x884A9EFF) else Color(0x88FF3B30),
                                         rect,
                                     )
                                 }
@@ -389,15 +379,9 @@ fun CutoutBrushDialog(
                 }
                 Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ChoiceChips(
-                        listOf("off", "tint", "black"),
+                        listOf("tint", "black"),
                         maskView,
-                        {
-                            when (it) {
-                                "off" -> "原图"
-                                "tint" -> "着色"
-                                else -> "黑底"
-                            }
-                        },
+                        { if (it == "tint") "着色" else "黑底" },
                     ) { maskView = it }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (note.isNotEmpty()) {
@@ -432,9 +416,9 @@ fun CutoutBrushDialog(
                     Text(
                         when (tool) {
                             "smartBrush", "smartEraser" ->
-                                "涂抹或点一下画面上的东西，松手后模型自动框出它整块，视频里会跟着它走；涂一笔看一笔。首次使用要下载模型（约 40MB）。绿色是保留，红色是去掉。"
+                                "涂抹或点一下画面上的东西，松手后模型自动框出它整块，视频里会跟着它走；涂一笔看一笔。首次使用要下载模型（约 40MB）。红色是选中的，用擦除把红色去掉。"
                             else ->
-                                "拖动涂画：绿色留下，红色去掉。放大画面后笔在屏幕上不会变粗。"
+                                "拖动涂画：红色是选中的，用精确擦除把红色去掉。放大画面后笔在屏幕上不会变粗。"
                         },
                         color = ConcatColors.fgMuted,
                         fontSize = 12.sp,
@@ -461,13 +445,6 @@ private fun fitRect(area: Size, width: Int, height: Int): Rect {
 }
 
 private fun Offset.clampShare() = Offset(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
-
-private fun strokePoints(stroke: JSONObject): List<Offset> {
-    val arr = stroke.optJSONArray("points") ?: return emptyList()
-    return (0 until arr.length()).mapNotNull { i ->
-        arr.optJSONArray(i)?.let { Offset(it.optDouble(0).toFloat(), it.optDouble(1).toFloat()) }
-    }
-}
 
 /** One stroke over the picture: a disc when it is a tap, a line otherwise. */
 private fun DrawScope.drawStroke(points: List<Offset>, width: Float, color: Color, rect: Rect) {
@@ -567,7 +544,6 @@ private fun loadNearestMask(projectPath: String, mediaPath: String, subject: Str
 
 /** The mask over the picture: the kept part tinted, or everything cut black. */
 private fun maskOverlay(mask: Bitmap, view: String): Bitmap? {
-    if (view == "off") return null
     val width = mask.width
     val height = mask.height
     val pixels = IntArray(width * height)
@@ -576,15 +552,15 @@ private fun maskOverlay(mask: Bitmap, view: String): Bitmap? {
     for (i in pixels.indices) {
         val keep = (pixels[i] shr 16) and 0xff
         pixels[i] = when {
-            keep >= 128 -> if (tint) KEPT_TINT else 0
+            keep >= 128 -> if (tint) KEPT_RED else 0
             else -> if (tint) 0 else CUT_BLACK
         }
     }
     return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
 }
 
-/** What the kept part wears in the tinted view: green, see-through. */
-private const val KEPT_TINT = 0x6630D158
+/** What the kept part wears in the tinted view: red, see-through. */
+private const val KEPT_RED = 0x80FF3B30.toInt()
 /** What the cut-away part wears in the black view. */
 private const val CUT_BLACK = 0xFF000000.toInt()
 
