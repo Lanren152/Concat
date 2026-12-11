@@ -3,6 +3,7 @@
 
 package app.concat.editor.ui.editor
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FloatExponentialDecaySpec
 import androidx.compose.animation.core.animateDecay
@@ -73,6 +74,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Where a dragged clip lands: a lane that exists, or a new one above or below them all. */
@@ -221,6 +223,41 @@ fun Timeline(
     val currentView by rememberUpdatedState(view)
     val currentSelected by rememberUpdatedState(selected)
     val scrub by rememberUpdatedState(onScrub)
+    /** While a drag or its fling moves the playhead: draw the lanes plain,
+     *  and paint the strips and labels again once it rests. */
+    var quick by remember { mutableStateOf(false) }
+    var quickJob by remember { mutableStateOf<Job?>(null) }
+    var dragAt by remember { mutableStateOf(0.0) }
+    var lastScrubAt = 0L
+    // A phone drawing the video preview beside the editor has no room for
+    // a 60Hz redraw of both: while a drag runs the playhead follows at
+    // 30Hz, steadier than frames that each miss their deadline. The last
+    // position still lands, and the detail comes back when it rests.
+    fun dragScrub(to: Double) {
+        quick = true
+        dragAt = to
+        val now = SystemClock.uptimeMillis()
+        if (now - lastScrubAt >= 33) {
+            lastScrubAt = now
+            scrub(to)
+        }
+        quickJob?.cancel()
+        quickJob = scope.launch {
+            var last = dragAt
+            while (true) {
+                delay(33)
+                if (dragAt == last) {
+                    delay(250)
+                    if (dragAt == last) break
+                    continue
+                }
+                last = dragAt
+                lastScrubAt = SystemClock.uptimeMillis()
+                scrub(last)
+            }
+            quick = false
+        }
+    }
     val choose by rememberUpdatedState(onSelect)
     val move by rememberUpdatedState(onMove)
     val trim by rememberUpdatedState(onTrim)
@@ -457,7 +494,7 @@ fun Timeline(
                             val pan = event.calculatePan()
                             if (pan.x != 0f) {
                                 at = (at - pan.x / scaleNow()).coerceIn(0.0, currentView.duration)
-                                scrub(at)
+                                dragScrub(at)
                             }
                             event.changes.firstOrNull { it.id == down.id }?.let { tracker.addPosition(it.uptimeMillis, it.position) }
                             event.changes.forEach { it.consume() }
@@ -470,7 +507,7 @@ fun Timeline(
                                 val end = currentView.duration
                                 fling = scope.launch {
                                     animateDecay(0f, -velocity, FloatExponentialDecaySpec()) { value, _ ->
-                                        scrub((from + value / flingScale).coerceIn(0.0, end))
+                                        dragScrub((from + value / flingScale).coerceIn(0.0, end))
                                     }
                                 }
                             }
@@ -486,6 +523,7 @@ fun Timeline(
         // Read here, in the draw: a playhead tick redraws the timeline
         // without recomposing it.
         val position = playhead.value
+        val quickNow = quick
         val layout = layoutLanes(view, size.height, scrollY, this)
         fun x(seconds: Double) = centre + ((seconds - position) * scale).toFloat()
         // Read so a strip or an outline landing draws the timeline again.
@@ -512,6 +550,7 @@ fun Timeline(
                     drawClip(
                         measurer, glyphs, media, projectPath, view, clip, x(clip.start), x(clip.end), row,
                         alpha = if (beingMoved) 0.3f else 1f,
+                        quick = quickNow,
                     )
                 }
             }
@@ -521,7 +560,7 @@ fun Timeline(
             val chosen = view.clip(selected)
             if (chosen != null && moving?.clipId != chosen.id) {
                 layout.rows.getOrNull(layout.rowOfTrack(chosen.trackId))?.let { row ->
-                    drawSelection(measurer, chosen, x(chosen.start), x(chosen.end), row, selection.value)
+                    drawSelection(measurer, chosen, x(chosen.start), x(chosen.end), row, selection.value, quickNow)
                 }
             }
 
@@ -544,8 +583,8 @@ fun Timeline(
                     }
                     val left = x(moving.start)
                     val right = x(moving.start + moving.duration)
-                    drawClip(measurer, glyphs, media, projectPath, view, clip, left, right, row, alpha = 0.92f)
-                    drawSelection(measurer, clip.copy(start = moving.start, duration = moving.duration), left, right, row, 1f)
+                    drawClip(measurer, glyphs, media, projectPath, view, clip, left, right, row, alpha = 0.92f, quick = quickNow)
+                    drawSelection(measurer, clip.copy(start = moving.start, duration = moving.duration), left, right, row, 1f, quickNow)
                 }
                 moving.snappedAt?.let { at ->
                     drawLine(ConcatColors.accent, Offset(x(at), RULER.toPx()), Offset(x(at), size.height), strokeWidth = 1.dp.toPx())
@@ -553,7 +592,7 @@ fun Timeline(
             }
         }
 
-        drawRuler(measurer, position, scale, centre)
+        drawRuler(measurer, position, scale, centre, quickNow)
 
         // The playhead: a 2dp lime line with a knob that springs under a finger.
         val head = ConcatColors.accent
@@ -690,7 +729,7 @@ private fun trimRange(view: ProjectView, clip: Clip, edge: String): Pair<Double,
 private fun ruleStyle() = TextStyle(color = ConcatColors.fgDim, fontSize = 9.sp, fontFamily = Inter, fontFeatureSettings = "tnum")
 
 /** Time along the top: a labelled tick every so often and dots between. */
-private fun DrawScope.drawRuler(measurer: TextMeasurer, position: Double, scale: Float, centre: Float) {
+private fun DrawScope.drawRuler(measurer: TextMeasurer, position: Double, scale: Float, centre: Float, quick: Boolean = false) {
     drawRect(ConcatColors.page, Offset.Zero, Size(size.width, RULER.toPx()))
     val step = when {
         scale > 90.dp.toPx() -> 1.0
@@ -706,12 +745,16 @@ private fun DrawScope.drawRuler(measurer: TextMeasurer, position: Double, scale:
     while (tick <= last) {
         val at = centre + ((tick - position) * scale).toFloat()
         val seconds = tick.toLong()
-        // Measured first and drawn only where it fits: drawText given a place
-        // past the right edge asks for a negative width and throws.
-        val text = measurer.measure("%02d:%02d".format(seconds / 60, seconds % 60), label)
-        val x = at - text.size.width / 2f
-        if (x >= 0f && x + text.size.width <= size.width && abs(at - centre) > text.size.width / 2f + 2.dp.toPx()) {
-            drawText(text, topLeft = Offset(x, mid - text.size.height / 2f))
+        if (!quick) {
+            // Measured first and drawn only where it fits: drawText given a place
+            // past the right edge asks for a negative width and throws.
+            val text = measurer.measure("%02d:%02d".format(seconds / 60, seconds % 60), label)
+            val x = at - text.size.width / 2f
+            if (x >= 0f && x + text.size.width <= size.width && abs(at - centre) > text.size.width / 2f + 2.dp.toPx()) {
+                drawText(text, topLeft = Offset(x, mid - text.size.height / 2f))
+            }
+        } else if (at in 0f..size.width) {
+            drawLine(ConcatColors.fgDim, Offset(at, mid - 4.dp.toPx()), Offset(at, mid + 4.dp.toPx()), strokeWidth = 1.dp.toPx())
         }
         val half = centre + ((tick + step / 2 - position) * scale).toFloat()
         if (half in 0f..size.width) drawCircle(ConcatColors.fgDim, 1.2.dp.toPx(), Offset(half, mid))
@@ -748,6 +791,7 @@ private fun DrawScope.drawClip(
     right: Float,
     row: LaneRow,
     alpha: Float,
+    quick: Boolean = false,
 ) {
     if (right < 0 || left > size.width) return
     val kind = KindColors.of(clip.kind)
@@ -756,6 +800,17 @@ private fun DrawScope.drawClip(
     val corner = CornerRadius((if (row.main) 6 else 5).dp.toPx())
     val shape = Path().apply { addRoundRect(RoundRect(box, corner)) }
     val file = view.mediaOf(clip)?.path
+    if (quick) {
+        // A drag in flight: the lane shows plain blocks, no strips to scale
+        // and no text to lay out; the detail paints again when it rests.
+        val fill = if ((clip.kind == ClipKind.Video || clip.kind == ClipKind.Image || clip.kind == ClipKind.Audio) && file != null) {
+            kind.well
+        } else {
+            kind.color.copy(alpha = 0.92f)
+        }
+        drawRect(fill.copy(alpha = alpha), box.topLeft, box.size)
+        return
+    }
     clipPath(shape) {
         when {
             (clip.kind == ClipKind.Video || clip.kind == ClipKind.Image) && file != null -> {
@@ -890,7 +945,7 @@ private fun DrawScope.drawWaveform(media: MediaCache, projectPath: String, file:
 }
 
 /** The selected clip's frame: 3dp lime, white handles outside each end, and its length. */
-private fun DrawScope.drawSelection(measurer: TextMeasurer, clip: Clip, left: Float, right: Float, row: LaneRow, alpha: Float) {
+private fun DrawScope.drawSelection(measurer: TextMeasurer, clip: Clip, left: Float, right: Float, row: LaneRow, alpha: Float, quick: Boolean = false) {
     if (right < -HANDLE.toPx() || left > size.width + HANDLE.toPx()) return
     val stroke = 3.dp.toPx()
     val top = row.top - stroke / 2f
@@ -924,7 +979,7 @@ private fun DrawScope.drawSelection(measurer: TextMeasurer, clip: Clip, left: Fl
     drawLine(grip, Offset(right + handle / 2f, mid - gripHalf), Offset(right + handle / 2f, mid + gripHalf), 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
 
     // The duration badge, at the bottom left inside the clip (on screen).
-    if (right - left > 34.dp.toPx()) {
+    if (!quick && right - left > 34.dp.toPx()) {
         val laid = measurer.measure(secondsLabel(clip.duration), TextStyle(color = Color.White, fontSize = 9.sp, fontFamily = Inter, fontFeatureSettings = "tnum"))
         val pad = 4.dp.toPx()
         val bx = max(left + 4.dp.toPx(), 4.dp.toPx()).coerceAtMost(right - laid.size.width - pad * 2 - 4.dp.toPx())

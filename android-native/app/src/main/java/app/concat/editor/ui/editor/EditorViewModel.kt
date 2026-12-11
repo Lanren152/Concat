@@ -142,6 +142,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private var wantedAt = 0L
     private var uiPositionAt = 0L
     private val seeks = Channel<Double>(Channel.CONFLATED)
+    /** When a seek last went out, and the one that waits for the drag to rest. */
+    private var lastSeekAt = 0L
+    private var seekTrail: Job? = null
     @Volatile private var scrubbedAt = 0L
     @Volatile private var transportAt = 0L
     /** Sound failures already spoken about; the engine's count only grows. */
@@ -475,8 +478,26 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         if (_ui.value.playing) pause()
         playhead.value = at
         uiPositionAt = SystemClock.uptimeMillis()
-        _ui.update { it.copy(position = at) }
-        seeks.trySend(at)
+        // The timeline draws from [playhead] at full rate; the screen-wide
+        // copy only needs the tenth of a second the timecode shows, so a
+        // fast drag does not recompose the editor once per frame.
+        if ((at * 10).toInt() != (_ui.value.position * 10).toInt()) {
+            _ui.update { it.copy(position = at) }
+        }
+        // A dragging finger asks far more often than a picture can decode:
+        // at most one ask in 150ms, and the last position goes out once the
+        // finger rests, so the preview ends on the frame under the playhead.
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSeekAt >= 150) {
+            lastSeekAt = now
+            seeks.trySend(at)
+        }
+        seekTrail?.cancel()
+        seekTrail = viewModelScope.launch {
+            delay(110)
+            lastSeekAt = SystemClock.uptimeMillis()
+            seeks.trySend(playhead.value)
+        }
     }
 
     /**
@@ -511,7 +532,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     val view = body()
                     if (view != null) {
                         val at = (seekTo ?: playhead.value).coerceIn(0.0, view.duration)
-                        withContext(Dispatchers.IO) { preview?.refresh() }
+                        // The reply carries the new document: show it at once,
+                        // and let the preview catch up behind it. Reading the
+                        // edit through the API already happened, so nothing
+                        // on screen waits for the refresh to finish.
                         _ui.update { ui ->
                             ui.copy(
                                 view = view,
@@ -519,6 +543,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                                 position = at,
                             )
                         }
+                        withContext(Dispatchers.IO) { preview?.refresh() }
                         scheduleAutoSave()
                         if (seekTo != null) {
                             scrubbedAt = SystemClock.uptimeMillis()
