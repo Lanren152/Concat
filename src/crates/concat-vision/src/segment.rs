@@ -35,8 +35,10 @@ use crate::{MODEL_ID, MODEL_SIZE, Mask};
 const SELFIE: &[u8] = include_bytes!("../models/selfie-segmentation.onnx");
 
 /// The person model's long edge: its stage one works at up to 512, and a
-/// larger frame would only be shrunk inside it.
-const PERSON_EDGE: u32 = 512;
+/// larger frame would only be shrunk inside it. Running it at 768 is the
+/// model beyond that design point on purpose - the edge softness of the
+/// masks narrows with the scale it reads at, at 2.25 times the cost.
+const PERSON_EDGE: u32 = 768;
 /// The object model's fixed input.
 const OBJECT_SIZE: u32 = 1024;
 /// The object model's answer is stored at half its size: a quarter of the

@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package app.concat.editor.ui.editor
 
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,11 +16,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
@@ -32,6 +30,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,7 +42,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -50,6 +52,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.concat.editor.api.Clip
@@ -61,6 +64,7 @@ import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.icons.ConcatIcons
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import app.concat.editor.ui.shortTimecode
 import app.concat.editor.ui.spokenSeconds
@@ -99,14 +103,20 @@ fun AccessibleTimeline(
         }
     }
     var renamingTrack by remember { mutableStateOf<String?>(null) }
-    var zoom by remember { mutableStateOf(1) }
-    val pxPerSecond = 8f * zoom
-    val stripScroll = rememberScrollState()
+    // dp of lane per second: what a clip's width is cut from.
+    val pxPerSecond = 8f
+    val density = LocalDensity.current
+    // Where every lane's strip of the timeline is scrolled to, in
+    // pixels from the start of time, so the lanes stay aligned in time.
+    val master = remember { MasterStrip() }
+    val viewportPx = with(density) {
+        (LocalConfiguration.current.screenWidthDp - 48).coerceAtLeast(200).dp.toPx()
+    }
     LaunchedEffect(position, pxPerSecond) {
-        val px = position.toFloat() * pxPerSecond
-        val viewport = stripScroll.viewportSize
-        if (viewport > 0 && (px < stripScroll.value || px > stripScroll.value + viewport * 0.8f)) {
-            stripScroll.scrollTo((px - viewport * 0.3f).toInt().coerceAtLeast(0))
+        val at = with(density) { (position * pxPerSecond).toFloat().dp.toPx() }
+        if (at < master.px || at > master.px + viewportPx * 0.8f) {
+            master.writer = null
+            master.px = (at - viewportPx * 0.3f).coerceAtLeast(0f)
         }
     }
     Column(modifier.fillMaxSize().background(ConcatColors.page).padding(horizontal = Spacing.md)) {
@@ -117,11 +127,6 @@ fun AccessibleTimeline(
         ) {
             TrackToggle("添加素材", onAddMedia)
             TrackToggle("选中播放头片段", onSelectAtPlayhead)
-            Spacer(Modifier.weight(1f))
-            Text("时间轴缩放", style = ConcatType.caption, color = ConcatColors.fgMuted)
-            for (level in listOf(1, 2, 4, 8)) {
-                StepChip("${level}×", zoom == level) { zoom = level }
-            }
         }
         Row(
             Modifier.fillMaxWidth().padding(vertical = Spacing.xs),
@@ -170,16 +175,51 @@ fun AccessibleTimeline(
                         onMuted = { onTrackMuted(track.id, !track.muted) },
                     )
                 }
+                // One row a clip, laid across the lane in time in a lazy
+                // row: the clips past the screen are what a reader walks
+                // to next, and the row scrolls them into view itself.
                 item(key = "strip-${track.id}") {
-                    ClipStrip(
-                        view = view,
-                        clips = clips,
-                        selected = selected,
-                        pxPerSecond = pxPerSecond,
-                        scroll = stripScroll,
-                        onSelect = onSelect,
-                        addAtEnd = if (track.id == mainId) onAddToMain else null,
-                    )
+                    val lane = remember(track.id, clips, pxPerSecond, density) {
+                        stripLayout(clips, pxPerSecond, density, track.id == mainId)
+                    }
+                    val state = rememberLazyListState()
+                    // Every lane shows the same stretch of time.
+                    LaunchedEffect(master.px, lane) {
+                        if (master.writer == track.id) return@LaunchedEffect
+                        val current = lane.starts.getOrElse(state.firstVisibleItemIndex) { 0f } +
+                            state.firstVisibleItemScrollOffset
+                        if (abs(current - master.px) > 1f) {
+                            val index = lane.indexFor(master.px)
+                            state.scrollToItem(index, (master.px - lane.starts[index]).roundToInt().coerceAtLeast(0))
+                        }
+                    }
+                    LaunchedEffect(state, lane, track.id) {
+                        snapshotFlow {
+                            Triple(state.isScrollInProgress, state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
+                        }.collect { (moving, index, offset) ->
+                            if (!moving) return@collect
+                            val px = lane.starts.getOrElse(index) { 0f } + offset
+                            if (abs(px - master.px) > 1f) {
+                                master.writer = track.id
+                                master.px = px
+                            }
+                        }
+                    }
+                    LazyRow(
+                        state = state,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = Spacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        items(lane.items.size) { index ->
+                            when (val item = lane.items[index]) {
+                                is LaneItem.Gap -> Spacer(Modifier.width(with(density) { item.px.toDp() }))
+                                is LaneItem.Chip -> ClipChip(view, item.clip, item.clip.id == selected, pxPerSecond) {
+                                    onSelect(item.clip.id)
+                                }
+                                LaneItem.Add -> AddMainTile(onAddToMain)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -247,37 +287,102 @@ private fun TrackHeader(
     }
 }
 
-/** One lane's clips laid across it in time, at [pxPerSecond]; scrolls sideways. */
-@Composable
-private fun ClipStrip(
-    view: ProjectView,
-    clips: List<Clip>,
-    selected: String?,
-    pxPerSecond: Float,
-    scroll: ScrollState,
-    onSelect: (String?) -> Unit,
-    addAtEnd: (() -> Unit)? = null,
-) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(scroll).padding(bottom = Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (clips.isEmpty()) {
-            if (addAtEnd == null) {
-                Text("空", style = ConcatType.caption, color = ConcatColors.fgDim, modifier = Modifier.padding(horizontal = Spacing.md))
-                return@Row
-            }
-        } else {
-            var cursor = 0.0
-            for (clip in clips) {
-                val gap = (clip.start - cursor).coerceAtLeast(0.0)
-                if (gap > 0.01) Spacer(Modifier.width((gap * pxPerSecond).toFloat().dp.coerceAtLeast(2.dp)))
-                ClipChip(view, clip, clip.id == selected, pxPerSecond) { onSelect(clip.id) }
-                cursor = clip.end
+/** Where the strips of all lanes sit, in pixels from the start of time; [writer] names the lane that last moved them. */
+private class MasterStrip {
+    var px by mutableFloatStateOf(0f)
+    var writer: String? = null
+}
+
+/** One piece of a lane's strip: a stretch of empty time, a clip, or the main lane's add tile. */
+private sealed interface LaneItem {
+    class Gap(val px: Float) : LaneItem
+
+    class Chip(val clip: Clip) : LaneItem
+
+    object Add : LaneItem
+}
+
+/** A lane's strip laid out in order, with the pixel at which each piece starts. */
+private class StripLayout(val items: List<LaneItem>, val starts: FloatArray) {
+    /** The piece covering pixel [px], or the last one when it is past the end. */
+    fun indexFor(px: Float): Int {
+        var lo = 0
+        var hi = starts.size - 1
+        var found = 0
+        while (lo <= hi) {
+            val mid = (lo + hi) / 2
+            if (starts[mid] <= px) {
+                found = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
             }
         }
-        addAtEnd?.let { AddMainTile(it) }
+        return found
     }
+}
+
+private fun stripLayout(
+    clips: List<Clip>,
+    pxPerSecond: Float,
+    density: Density,
+    withAdd: Boolean,
+): StripLayout {
+    val items = mutableListOf<LaneItem>()
+    val starts = mutableListOf<Float>()
+    var cursor = 0.0
+    var total = 0f
+    for (clip in clips) {
+        val gap = (clip.start - cursor).coerceAtLeast(0.0)
+        if (gap > 0.01) {
+            val px = with(density) { (gap * pxPerSecond).toFloat().dp.coerceAtLeast(2.dp).toPx() }
+            starts += total
+            items += LaneItem.Gap(px)
+            total += px
+        }
+        val px = with(density) { (clip.duration * pxPerSecond).toFloat().dp.coerceAtLeast(32.dp).toPx() }
+        starts += total
+        items += LaneItem.Chip(clip)
+        total += px
+        cursor = clip.end
+    }
+    if (withAdd) {
+        starts += total
+        items += LaneItem.Add
+    }
+    return StripLayout(items, starts.toFloatArray())
+}
+
+@Composable
+private fun ClipChip(view: ProjectView, clip: Clip, isSelected: Boolean, pxPerSecond: Float, onClick: () -> Unit) {
+    val width = (clip.duration * pxPerSecond).toFloat().dp.coerceAtLeast(32.dp)
+    val shape = RoundedCornerShape(Radii.sm)
+    Box(
+        Modifier.width(width).height(36.dp).clip(shape)
+            .background(if (isSelected) ConcatColors.accentSoft else ConcatColors.raised)
+            .border(1.dp, if (isSelected) ConcatColors.accent else Color.Transparent, shape)
+            .clickable(onClick = onClick, role = Role.Button)
+            .semantics {
+                contentDescription = describe(view, clip)
+                if (isSelected) selected = true
+            }
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            chipName(view, clip),
+            style = ConcatType.caption.copy(fontSize = 10.sp),
+            color = ConcatColors.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+    }
+}
+
+private fun chipName(view: ProjectView, clip: Clip): String = when (clip.kind) {
+    ClipKind.Text -> clip.text?.optString("content")?.lineSequence()?.firstOrNull()?.take(6) ?: clip.name.take(6)
+    else -> clipLabel(view, clip).take(8).ifBlank { "片段" }
 }
 
 /** The main track's own add, at its right end: a video or picture, after the selected clip. */
@@ -297,38 +402,6 @@ private fun AddMainTile(onClick: () -> Unit) {
         ConcatIcon(ConcatIcons.Plus, tint = ConcatColors.accent, size = 14.dp)
         Text("追加", style = ConcatType.caption, color = ConcatColors.accent, modifier = Modifier.clearAndSetSemantics {})
     }
-}
-
-@Composable
-private fun ClipChip(view: ProjectView, clip: Clip, isSelected: Boolean, pxPerSecond: Float, onClick: () -> Unit) {
-    val width = (clip.duration * pxPerSecond).toFloat().dp.coerceAtLeast(32.dp)
-    val shape = RoundedCornerShape(Radii.sm)
-    Box(
-        Modifier.width(width).height(36.dp).clip(shape)
-            .background(if (isSelected) ConcatColors.accentSoft else ConcatColors.raised)
-            .border(1.dp, if (isSelected) ConcatColors.accent else Color.Transparent, shape)
-            .clickable(onClick = onClick, role = Role.Button)
-            .semantics {
-                contentDescription = describe(view, clip)
-                if (isSelected) selected = true
-            }
-            .padding(horizontal = 4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            chipName(view, clip),
-            style = ConcatType.caption.copy(fontSize = 10.sp),
-            color = ConcatColors.fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-    }
-}
-
-private fun chipName(view: ProjectView, clip: Clip): String = when (clip.kind) {
-    ClipKind.Text -> clip.text?.optString("content")?.lineSequence()?.firstOrNull()?.take(6) ?: clip.name.take(6)
-    else -> clipLabel(view, clip).take(8).ifBlank { "片段" }
 }
 
 @Composable
