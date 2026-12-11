@@ -251,10 +251,11 @@ impl MaskStore {
         // Softening alone keeps the source picture's background in the
         // ring the mask fades over - on a light wall, a white edge. Pull
         // the ring in first, soften what is left, then drop the faint
-        // tail. The pull-in is capped so a wide feather cannot eat the
-        // subject.
+        // tail. The pull-in is capped small so the cut keeps the
+        // subject's own outline: at four mask pixels a 512-wide mask
+        // lost some fifteen pixels of the person on every side.
         let radius = cutout.feather as f32 * painted.width() as f32;
-        let inset = radius.min(4.0).max(1.0);
+        let inset = radius.min(2.0).max(1.0);
         let mask = Arc::new(
             painted
                 .eroded(inset)

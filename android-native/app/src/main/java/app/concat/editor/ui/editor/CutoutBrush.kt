@@ -552,15 +552,17 @@ private fun maskOverlay(mask: Bitmap, view: String): Bitmap? {
     for (i in pixels.indices) {
         val keep = (pixels[i] shr 16) and 0xff
         pixels[i] = when {
-            keep >= 128 -> if (tint) KEPT_RED else 0
-            else -> if (tint) 0 else CUT_BLACK
+            // The red fades with the mask, so the soft edge the export
+            // really cuts with shows as a lighter red instead of a hard
+            // rim that looks unselected.
+            tint -> ((keep shr 1) shl 24) or 0x00FF3B30
+            keep >= 128 -> 0
+            else -> CUT_BLACK
         }
     }
     return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
 }
 
-/** What the kept part wears in the tinted view: red, see-through. */
-private const val KEPT_RED = 0x80FF3B30.toInt()
 /** What the cut-away part wears in the black view. */
 private const val CUT_BLACK = 0xFF000000.toInt()
 
