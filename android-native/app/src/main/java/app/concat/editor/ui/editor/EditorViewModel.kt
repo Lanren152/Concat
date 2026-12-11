@@ -606,15 +606,59 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /**
      * Writes a cutout, then reads the regions under its smart strokes in
      * the same turn: the job must see the strokes, so it cannot race the
-     * write.
+     * write. `seedOnly` reads just each stroke's own frame, which is what
+     * the brush dialog wants after every stroke; the whole run is left to
+     * the asking that follows "完成".
      */
-    fun applyCutoutAndRead(cutout: JSONObject, clipId: String, media: String?, onJob: (String) -> Unit) {
+    fun applyCutoutAndRead(
+        cutout: JSONObject,
+        clipId: String,
+        media: String?,
+        seedOnly: Boolean = false,
+        onJob: (String) -> Unit,
+    ) {
         edit("画笔修正") {
             val view = apply(Commands.setClipCutout(clipId, cutout))
-            onJob(api.cutoutBrush(path, media))
+            onJob(api.cutoutBrush(path, media, seedOnly))
             view
         }
     }
+
+    /** `cutout.mask`: the cutout's mask at [at] seconds of the source, as PNG bytes. */
+    suspend fun cutoutMaskPng(clipId: String, at: Double): ByteArray = api.cutoutMask(path, clipId, at)
+
+    /**
+     * Reads the regions under the document's smart strokes without
+     * writing anything: the seed-only ask after a stroke has just been
+     * written, and the whole run when the brush dialog is done. `after`
+     * names a job to let finish first: the engine runs one brush reading
+     * at a time.
+     */
+    fun readCutoutRegions(
+        media: String?,
+        seedOnly: Boolean = false,
+        after: String? = null,
+        onJob: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            if (after != null) {
+                var waited = 0
+                while (waited < 300) {
+                    val state = runCatching { api.jobState(after) }.getOrDefault("done")
+                    if (state != "running") break
+                    delay(400)
+                    waited++
+                }
+            }
+            edit("画笔修正") {
+                onJob(api.cutoutBrush(path, media, seedOnly))
+                null
+            }
+        }
+    }
+
+    /** How a job stands: "running", "done", "cancelled" or "failed". */
+    suspend fun jobState(job: String): String = api.jobState(job)
 
     /** One brush stroke correcting [clipId]'s cutout; points and size are shares of the source picture. */
     fun addCutoutStroke(

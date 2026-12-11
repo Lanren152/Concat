@@ -198,11 +198,36 @@ class ConcatApi(val engine: EngineBridge) {
     }
 
     /** `cutout.brush`: reads the regions under the timeline's smart brush strokes; the job's name. */
-    suspend fun cutoutBrush(path: String, media: String? = null): String {
+    suspend fun cutoutBrush(path: String, media: String? = null, seedOnly: Boolean = false): String {
         val call = method("cutout.brush").put("path", path)
         if (media != null) call.put("media", media)
+        if (seedOnly) call.put("seedOnly", true)
         val started = request(call) as JSONObject
         return started.getString("job")
+    }
+
+    /**
+     * `cutout.mask`: the mask the preview cuts [clip] with at [at] seconds
+     * of its source, as PNG bytes - the model's mask, the brush strokes
+     * and the feather, the same mask the preview draws. Fails while the
+     * instant is not analysed yet.
+     */
+    suspend fun cutoutMask(path: String, clip: String, at: Double): ByteArray {
+        val reply = request(
+            method("cutout.mask").put("path", path).put("clip", clip).put("at", at),
+        ) as JSONObject
+        return decodePicture(reply)
+    }
+
+    /**
+     * `export.status`: how any job stands, a brush reading as well as an
+     * export: `running`, `done`, `cancelled` or `failed`. Jobs that ended
+     * long ago are gone, and that reads as done.
+     */
+    suspend fun jobState(job: String): String = try {
+        (request(method("export.status").put("job", job)) as JSONObject).optString("state", "done")
+    } catch (error: ApiException) {
+        if (error.code == "notFound") "done" else throw error
     }
 
     /** Stops the analysis job; its events end cancelled. */

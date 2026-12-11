@@ -29,7 +29,7 @@ use concat_core::Halt;
 use concat_core::frame::Frame;
 use concat_core::time::{FrameRate, Rational};
 use concat_doc::model::{CutoutMode, Model, Stroke, Subject};
-use concat_export::ClipKind;
+use concat_export::{ClipKind, ExportClip};
 use concat_media::{DecodeOptions, Decoder, FrameSource};
 use concat_vision::{
     Brush, Embedding, MASK_RATE, Mask, MaskStore, ModelId, mask_dir, models, region_dir,
@@ -250,11 +250,15 @@ impl Brushes {
     }
 
     /// Reads the regions under `request`'s stroke, along the clip, and
-    /// writes them. Blocks for the whole run, so run it on its own
-    /// thread; `progress` is called as it goes.
+    /// writes them. `seed_only` reads just the frame the stroke was
+    /// painted on and leaves the walk along the clip to a later ask -
+    /// what the brush dialog wants after each stroke. Blocks for the
+    /// whole run, so run it on its own thread; `progress` is called as
+    /// it goes.
     pub fn read(
         &self,
         request: &RegionRequest,
+        seed_only: bool,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<(), Halt> {
         let job = self.gate.begin("brush reading")?;
@@ -301,7 +305,7 @@ impl Brushes {
             let region = brush.region(&embedding, &request.stroke.points)?;
             store.put(seed_ms, &region)?;
         }
-        if request.still {
+        if request.still || seed_only {
             progress(Progress::Analysing(1.0));
             return Ok(());
         }
@@ -407,6 +411,26 @@ impl Brushes {
         progress(Progress::Analysing(1.0));
         Ok(())
     }
+}
+
+/// The cutout's mask over `seconds` of `clip`'s source, as the preview
+/// draws it: the model's mask with the smart strokes' regions painted in
+/// and the feather softened. `None` when the instant has no mask yet.
+pub fn resolved_mask(clip: &ExportClip, seconds: f64) -> Option<Mask> {
+    if clip.mask_dir.is_empty() {
+        return None;
+    }
+    let cutout = clip.cutout.as_ref()?;
+    let aspect = match (clip.media_width, clip.media_height) {
+        (Some(width), Some(height)) if width > 0 && height > 0 => {
+            width as f32 / height as f32
+        }
+        _ => 1.0,
+    };
+    let store = MaskStore::open(Path::new(&clip.mask_dir));
+    store
+        .resolved(seconds, cutout, aspect)
+        .map(|mask| (*mask).clone())
 }
 
 /// Every instant the ranges need that the store lacks, ascending, once.

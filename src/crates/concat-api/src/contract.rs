@@ -100,7 +100,7 @@ fn reply_schema(method: &str, generator: &mut SchemaGenerator) -> Option<Value> 
         "models.list" => of::<ModelsInfo>(generator),
         "shapes.list" => of::<Vec<ShapeCard>>(generator),
         "clips.bounds" => of::<Vec<ClipBounds>>(generator),
-        "media.filmstrip" => of::<Picture>(generator),
+        "media.filmstrip" | "cutout.mask" => of::<Picture>(generator),
         "media.peaks" => of::<PeaksInfo>(generator),
         "export.status" => of::<JobStatus>(generator),
         "preview.frame" => json!({

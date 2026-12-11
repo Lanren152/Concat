@@ -420,6 +420,25 @@ pub enum Request {
         /// that show that file. Absent, the whole timeline.
         #[serde(default)]
         media: Option<String>,
+        /// Read only the frame each stroke was painted on, not the run
+        /// along the clip: what the brush dialog asks for while painting.
+        #[serde(default)]
+        seed_only: bool,
+    },
+    /// The cutout's mask over one instant of a clip's source, as a PNG
+    /// picture: the model's mask with the smart strokes' regions painted
+    /// in and the feather softened, the same mask the preview draws. What
+    /// the brush dialog paints over the picture so a stroke shows what it
+    /// found at once.
+    #[serde(rename = "cutout.mask")]
+    CutoutMask {
+        /// The project folder.
+        path: String,
+        /// The clip.
+        clip: String,
+        /// Seconds into the clip's source; its in-point when absent.
+        #[serde(default)]
+        at: Option<f64>,
     },
     /// The Stickers page: every figure card, in order, each with the look
     /// it places. A caller lays one with `edit.apply` `addShapeClip`, the

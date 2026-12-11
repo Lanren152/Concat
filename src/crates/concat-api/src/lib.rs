@@ -544,8 +544,15 @@ impl Api {
             Request::CutoutAnalyse { path, force, media } => {
                 Ok(Reply::Started(self.analyse_cutouts(&path, force, media.as_deref())?))
             }
-            Request::CutoutBrush { path, media } => {
-                Ok(Reply::Started(self.brush_cutouts(&path, media.as_deref())?))
+            Request::CutoutBrush {
+                path,
+                media,
+                seed_only,
+            } => Ok(Reply::Started(
+                self.brush_cutouts(&path, media.as_deref(), seed_only)?,
+            )),
+            Request::CutoutMask { path, clip, at } => {
+                Ok(Reply::Picture(self.cutout_mask(&path, &clip, at)?))
             }
             Request::ProjectCover {
                 path,
@@ -1026,8 +1033,15 @@ impl Api {
     /// Progress is [`Event::CutoutProgress`] named for the media, the end
     /// [`Event::CutoutDone`] or [`Event::CutoutFailed`], as an analysis
     /// reports; the first stroke loads the brush models, downloading them
-    /// when they are not there.
-    pub fn brush_cutouts(&mut self, path: &str, media: Option<&str>) -> Result<Started, ApiError> {
+    /// when they are not there. `seed_only` reads the one frame each
+    /// stroke was painted on and leaves the run along the clip to a later
+    /// ask, which is what the brush dialog's strokes want while painting.
+    pub fn brush_cutouts(
+        &mut self,
+        path: &str,
+        media: Option<&str>,
+        seed_only: bool,
+    ) -> Result<Started, ApiError> {
         let session = self.session(path)?;
         let document = session.document();
         let project = session.path().to_owned();
@@ -1059,7 +1073,7 @@ impl Api {
                         fraction,
                     });
                 };
-                if let Err(halt) = brushes.read(&request, &mut report) {
+                if let Err(halt) = brushes.read(&request, seed_only, &mut report) {
                     return Event::CutoutFailed {
                         job,
                         path: project,
@@ -1072,6 +1086,44 @@ impl Api {
                 path: project,
                 analysed: 0,
             }
+        })
+    }
+
+    /// [`Request::CutoutMask`]: the mask the preview cuts `clip` with at
+    /// `at` seconds of its source - the model's mask, the smart strokes'
+    /// regions and the feather - as a PNG picture. Refused when the
+    /// instant is not analysed yet: the caller shows what it has.
+    fn cutout_mask(&self, path: &str, clip_id: &str, at: Option<f64>) -> Result<Picture, ApiError> {
+        let session = self.session(path)?;
+        let document = session.document();
+        let sequence = document
+            .view
+            .showing
+            .ok_or_else(|| ApiError::failed("no sequence is showing"))?;
+        let id: ItemId = clip_id
+            .parse()
+            .map_err(|_| ApiError::invalid(format!("{clip_id} is not a clip id")))?;
+        let project_dir = PathBuf::from(session.path());
+        let clips = concat_export::flatten::clips_of(&document, sequence, Some(&[id]), Some(&project_dir));
+        let clip = clips
+            .iter()
+            .find(|clip| !clip.mask_dir.is_empty() && clip.cutout.is_some())
+            .ok_or_else(|| ApiError::failed("the clip has no cutout"))?;
+        let seconds = at.unwrap_or(clip.source_start);
+        let mask = concat_host::brush::resolved_mask(clip, seconds)
+            .ok_or_else(|| ApiError::failed("the mask is not read at that instant yet"))?;
+        let (width, height) = (mask.width(), mask.height());
+        let mut rgba = Vec::with_capacity(mask.bytes().len() * 4);
+        for &value in mask.bytes() {
+            rgba.extend_from_slice(&[value, value, value, 255]);
+        }
+        let mut png = Vec::new();
+        encode_png(&mut png, width, height, &rgba)
+            .map_err(|error| ApiError::failed(format!("could not encode the mask: {error}")))?;
+        Ok(Picture {
+            width,
+            height,
+            png: base64::engine::general_purpose::STANDARD.encode(png),
         })
     }
 

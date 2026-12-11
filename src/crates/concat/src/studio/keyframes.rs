@@ -1659,7 +1659,7 @@ impl Studio {
         spawn_long_in_project(
             move || {
                 let reporting = key.clone();
-                let result = brushes.read(&request, &mut |progress| {
+                let result = brushes.read(&request, false, &mut |progress| {
                     let now = match progress {
                         concat_host::cutout::Progress::Fetching { received, total } => {
                             (true, received as f32 / total.max(1) as f32)
