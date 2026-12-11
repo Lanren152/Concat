@@ -32,6 +32,9 @@ data class StripKey(val file: String, val from: Double, val to: Double, val coun
 
 data class RangeKey(val file: String, val from: Double, val to: Double, val height: Int)
 
+/** A strip with the count it was made at: a stand-in holds another count than asked. */
+class Strip(val image: ImageBitmap, val count: Int)
+
 /**
  * The timeline's pictures and sound outlines (`media.filmstrip`,
  * `media.peaks`), fetched once and kept in memory, least recently used
@@ -49,11 +52,11 @@ class MediaCache(
     var version by mutableIntStateOf(0)
         private set
 
-    private val strips = object : LruCache<StripKey, ImageBitmap>(STRIP_BYTES) {
-        override fun sizeOf(key: StripKey, value: ImageBitmap) = value.width * value.height * 4
+    private val strips = object : LruCache<StripKey, Strip>(STRIP_BYTES) {
+        override fun sizeOf(key: StripKey, value: Strip) = value.image.width * value.image.height * 4
     }
-    private val nearest = object : LruCache<RangeKey, ImageBitmap>(STRIP_BYTES / 4) {
-        override fun sizeOf(key: RangeKey, value: ImageBitmap) = value.width * value.height * 4
+    private val nearest = object : LruCache<RangeKey, Strip>(STRIP_BYTES / 4) {
+        override fun sizeOf(key: RangeKey, value: Strip) = value.image.width * value.image.height * 4
     }
     private val peaks = LruCache<String, Peaks>(48)
     private val pending = HashSet<Any>()
@@ -66,29 +69,35 @@ class MediaCache(
     }
 
     /** The strip for [key], or the nearest one held for the same stretch, or null while it loads. */
-    fun strip(key: StripKey): ImageBitmap? {
+    fun strip(key: StripKey): Strip? {
         strips.get(key)?.let { return it }
-        if (key !in pending && mayAsk(key)) {
-            pending += key
+        val standIn = nearest.get(key.range)
+        // Nothing stands in yet: ask for a coarse strip of the same stretch
+        // first, so the clip shows pictures in a fraction of the time; the
+        // draw that lands it asks for the fine count and replaces it.
+        val ask = if (standIn == null && key.count > COARSE) key.copy(count = COARSE) else key
+        if (ask !in pending && mayAsk(ask)) {
+            pending += ask
             scope.launch(Dispatchers.Main) {
                 var wait = 0L
                 try {
-                    val image = gate.withPermit { load(key) }
+                    val image = gate.withPermit { load(ask) }
                     if (image != null) {
-                        retry.remove(key)
-                        strips.put(key, image)
-                        nearest.put(key.range, image)
+                        retry.remove(ask)
+                        val held = Strip(image, ask.count)
+                        strips.put(ask, held)
+                        nearest.put(ask.range, held)
                         version++
                     } else {
-                        wait = failed(key)
+                        wait = failed(ask)
                     }
                 } catch (error: Exception) {
                     // An engine without the method, a file that will not decode:
                     // the clip keeps its plain colour until a later try lands.
-                    Log.w(TAG, "no filmstrip for ${key.file}: ${error.message}")
-                    wait = failed(key)
+                    Log.w(TAG, "no filmstrip for ${ask.file}: ${error.message}")
+                    wait = failed(ask)
                 } finally {
-                    pending -= key
+                    pending -= ask
                 }
                 if (wait > 0) {
                     // Nothing draws while paused; nudge the redraw that asks again.
@@ -97,7 +106,7 @@ class MediaCache(
                 }
             }
         }
-        return nearest.get(key.range)
+        return standIn
     }
 
     /** [file]'s sound outline, or null while it loads. */
@@ -193,6 +202,9 @@ class MediaCache(
 
         /** The strip counts asked for: a few sizes, so zooming reuses strips rather than asking anew at every step. */
         private val COUNTS = intArrayOf(1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 60)
+
+        /** The first strip asked for when nothing stands in: few tiles decode fast. */
+        private const val COARSE = 12
 
         fun bucket(wanted: Int): Int = COUNTS.firstOrNull { it >= wanted } ?: COUNTS.last()
     }

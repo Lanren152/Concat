@@ -894,13 +894,12 @@ private fun DrawScope.drawFilmstrip(media: MediaCache, file: String, clip: Clip,
     val from = if (clip.kind == ClipKind.Image) 0.0 else clip.sourceStart
     val to = if (clip.kind == ClipKind.Image) 0.0 else clip.sourceStart + clip.duration * clip.speed
     val key = StripKey(file, round2(from), round2(to), count, tile.roundToInt().coerceIn(16, 240))
-    val strip: ImageBitmap = media.strip(key) ?: return
-    val stripCount = max(1, (strip.width.toFloat() / max(1, strip.height) + 0.5f).toInt()).let { guess ->
-        // The strip is `count` tiles wide; a nearest stand-in may hold another count.
-        if (strip.width % count == 0 && strip.width / count > 0) count else guess
-    }
-    val srcTileWidth = strip.width / stripCount
-    val srcSide = min(srcTileWidth, strip.height)
+    val strip = media.strip(key) ?: return
+    // A nearest stand-in may hold another count; it says which.
+    val stripCount = max(1, strip.count)
+    val image = strip.image
+    val srcTileWidth = image.width / stripCount
+    val srcSide = min(srcTileWidth, image.height)
     val first = max(0, floor((0f - box.left) / tile).toInt())
     val last = min(tilesWanted - 1, ceil((size.width - box.left) / tile).toInt())
     for (i in first..last) {
@@ -908,9 +907,9 @@ private fun DrawScope.drawFilmstrip(media: MediaCache, file: String, clip: Clip,
         val centreAt = ((i * tile + tile / 2f) / box.width).coerceIn(0f, 0.9999f)
         val j = (centreAt * stripCount).toInt().coerceIn(0, stripCount - 1)
         val srcX = j * srcTileWidth + (srcTileWidth - srcSide) / 2
-        val srcY = (strip.height - srcSide) / 2
+        val srcY = (image.height - srcSide) / 2
         drawImage(
-            strip,
+            image,
             srcOffset = IntOffset(srcX, srcY),
             srcSize = IntSize(srcSide, srcSide),
             dstOffset = IntOffset(dstLeft.roundToInt(), box.top.roundToInt()),
