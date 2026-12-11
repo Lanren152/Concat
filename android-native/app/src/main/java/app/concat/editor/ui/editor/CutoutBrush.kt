@@ -121,7 +121,10 @@ fun CutoutBrushDialog(
     // The stroke under the finger, as shares, so it shows while painting.
     var live by remember { mutableStateOf<List<Offset>?>(null) }
     // The mask as the preview cuts it, refetched when a stroke lands.
-    var mask by remember { mutableStateOf<ImageBitmap?>(null) }
+    var maskRaw by remember { mutableStateOf<Bitmap?>(null) }
+    // How the mask is shown: the picture alone, the kept part tinted, or
+    // everything cut painted black.
+    var maskView by remember { mutableStateOf("tint") }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
     var trouble by remember { mutableStateOf(false) }
@@ -140,17 +143,19 @@ fun CutoutBrushDialog(
         }
     }
 
-    suspend fun loadMask(): ImageBitmap? {
+    suspend fun loadMask(): Bitmap? {
         val bytes = runCatching { editor.cutoutMaskPng(clip.id, sourceAt) }.getOrNull()
-        val bitmap = if (bytes != null) {
+        return if (bytes != null) {
             withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
         } else {
             withContext(Dispatchers.IO) { loadNearestMask(projectPath, mediaPath, subject, sourceAt) }
         }
-        return bitmap?.let { maskOverlay(it).asImageBitmap() }
     }
 
-    LaunchedEffect(clip.id) { mask = loadMask() }
+    LaunchedEffect(clip.id) { maskRaw = loadMask() }
+
+    // What the mask looks like over the picture, by the view chosen.
+    val overlay = remember(maskRaw, maskView) { maskRaw?.let { maskOverlay(it, maskView)?.asImageBitmap() } }
 
     fun cutoutWith(list: List<JSONObject>): JSONObject {
         val next = JSONObject(cutout.toString())
@@ -164,7 +169,7 @@ fun CutoutBrushDialog(
     fun writeStrokes(list: List<JSONObject>) {
         strokes = list
         editor.updateCutout(clip.id, cutoutWith(list))
-        scope.launch { mask = loadMask() }
+        scope.launch { maskRaw = loadMask() }
     }
 
     fun startSeedRead() {
@@ -194,7 +199,7 @@ fun CutoutBrushDialog(
                 }
             }
             seedJob = null
-            mask = loadMask()
+            maskRaw = loadMask()
             busy = false
             trouble = failed
             note = if (failed) "这一笔没有识别出来，换一块再涂。" else "已框出这一笔选中的区域。"
@@ -350,7 +355,7 @@ fun CutoutBrushDialog(
                                     dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
                                     dstSize = IntSize(rect.width.roundToInt(), rect.height.roundToInt()),
                                 )
-                                mask?.let { m ->
+                                overlay?.let { m ->
                                     drawImage(
                                         m,
                                         dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
@@ -383,6 +388,17 @@ fun CutoutBrushDialog(
                     }
                 }
                 Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ChoiceChips(
+                        listOf("off", "tint", "black"),
+                        maskView,
+                        {
+                            when (it) {
+                                "off" -> "原图"
+                                "tint" -> "着色"
+                                else -> "黑底"
+                            }
+                        },
+                    ) { maskView = it }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (note.isNotEmpty()) {
                         Text(
@@ -549,18 +565,28 @@ private fun loadNearestMask(projectPath: String, mediaPath: String, subject: Str
     )
 }
 
-/** The mask's cut-away areas as black at 60%; the PNG keeps the subject at 255. */
-private fun maskOverlay(mask: Bitmap): Bitmap {
+/** The mask over the picture: the kept part tinted, or everything cut black. */
+private fun maskOverlay(mask: Bitmap, view: String): Bitmap? {
+    if (view == "off") return null
     val width = mask.width
     val height = mask.height
     val pixels = IntArray(width * height)
     mask.getPixels(pixels, 0, width, 0, 0, width, height)
+    val tint = view == "tint"
     for (i in pixels.indices) {
         val keep = (pixels[i] shr 16) and 0xff
-        pixels[i] = ((255 - keep) * 0.6f).toInt().coerceIn(0, 255) shl 24
+        pixels[i] = when {
+            keep >= 128 -> if (tint) KEPT_TINT else 0
+            else -> if (tint) 0 else CUT_BLACK
+        }
     }
     return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
 }
+
+/** What the kept part wears in the tinted view: green, see-through. */
+private const val KEPT_TINT = 0x6630D158
+/** What the cut-away part wears in the black view. */
+private const val CUT_BLACK = 0xFF000000.toInt()
 
 /** FNV-1a 64 over the media path's bytes, the same name the engine wrote. */
 private fun fnv1a(bytes: ByteArray): String {
