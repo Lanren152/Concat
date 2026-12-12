@@ -368,7 +368,19 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     val panelContent: @Composable (Panel?) -> Unit = { which ->
         when (which) {
             Panel.Speed -> selected?.let { clip -> SpeedPanel(clip, { s, k -> model.setSpeed(s, k) }, model::setSpeedCurve, closePanel) }
-            Panel.ClipAudio -> selected?.let { clip -> ClipAudioPanel(clip, model::setVolume, model::toggleMute, model::setFades, model::setVoice, closePanel) }
+            Panel.ClipAudio -> selected?.let { clip ->
+                val speech = model.speechForSound(clip)
+                ClipAudioPanel(
+                    clip,
+                    model::setVolume,
+                    model::toggleMute,
+                    model::setFades,
+                    model::setVoice,
+                    closePanel,
+                    speech = speech?.second,
+                    onChangeVoice = { speech?.first?.let { key -> speechText = key; panel = Panel.Speech } },
+                )
+            }
             Panel.ClipTiming -> selected?.let { clip ->
                 ClipTimingPanel(
                     clip,
@@ -460,9 +472,11 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 model,
                 onDismiss = closePanel,
                 textClipId = speechText,
+                replaceSound = selected?.kind == ClipKind.Audio,
                 title = when {
                     captionIndex >= 0 -> "朗读这句"
                     speechText != null && selected?.kind == ClipKind.Text -> "朗读这段"
+                    speechText != null && selected?.kind == ClipKind.Audio -> "更换配音"
                     else -> "文字朗读"
                 },
             )
@@ -734,29 +748,6 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             }
         }
 
-        // What the editor has to say, on screen and in the live region: a
-        // Toast is short, can be cut off, and leaves nothing to re-read.
-        ui.message?.let { message ->
-            LaunchedEffect(ui.messageStamp) {
-                delay(3500)
-                model.dismissMessage()
-            }
-            // A new stamp rebuilds the node, so the same words twice in a
-            // row are spoken twice instead of silently replaced.
-            key(ui.messageStamp) {
-                Box(
-                    Modifier.align(Alignment.TopCenter).padding(top = Dimens.topBar + 8.dp).padding(horizontal = 24.dp)
-                        .clip(RoundedCornerShape(Radii.lg)).background(ConcatColors.launchRaised)
-                        .semantics {
-                            liveRegion = LiveRegionMode.Polite
-                            contentDescription = message
-                        }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Text(message, style = ConcatType.caption, color = ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
-                }
-            }
-        }
         if (moreTools.isNotEmpty()) {
             MoreToolsSheet(
                 moreTools,
@@ -966,7 +957,7 @@ private fun TopBar(
     ) {
         IconAction(ConcatIcons.Close, "保存并关闭", onClose)
         IconAction(ConcatIcons.Undo, "撤销", onUndo, enabled = canUndo, size = 20.dp, box = 36.dp)
-        IconAction(ConcatIcons.Redo, "重做", onRedo, enabled = canRedo, size = 20.dp, box = 36.dp)
+        IconAction(ConcatIcons.Redo, "还原", onRedo, enabled = canRedo, size = 20.dp, box = 36.dp)
         Box(Modifier.weight(1f).fillMaxHeight().clickable(onClickLabel = "重命名", onClick = onRename).semantics { contentDescription = name }, contentAlignment = Alignment.Center) {
             Text(name, style = ConcatType.heading, color = ConcatColors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = Spacing.sm).clearAndSetSemantics {})
         }

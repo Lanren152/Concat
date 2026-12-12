@@ -140,14 +140,13 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
                 val target = systemTarget
                 systemTarget = null
                 if (target != null && file.isNotBlank()) {
-                    val linked = editor?.speechLink(target)?.audioId
-                        ?.let { editor?.ui?.value?.view?.clip(it) } != null
+                    val linked = editor?.speechWillReplace(target) == true
                     val seconds = editor?.placeSpeechForText(target, File(file), "system", "system", spoken) ?: 0.0
                     val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
                     _ui.update { it.copy(linked = true, stale = false, note = if (linked) "已替换朗读音频$howLong，放在原处。" else "已生成朗读音频$howLong。") }
                     editor?.announce(if (linked) "朗读音频已替换$howLong。" else "朗读音频已生成$howLong。")
                 } else {
-                    editor?.placeSound(file, at, "朗读")
+                    editor?.placeSpeechFree(File(file), at, "system", "system", spoken)
                 }
                 finished?.invoke()
                 finished = null
@@ -178,22 +177,30 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
      * sound was made with, and whether the words changed since. A null
      * target is free text, as the "文字转语音" menu opens it.
      */
-    fun target(editor: EditorViewModel, textId: String?) {
-        if (textId == null) {
+    fun target(editor: EditorViewModel, key: String?) {
+        if (key == null) {
             _ui.update { it.copy(textClip = null, linked = false, stale = false, note = null, error = null) }
             return
         }
-        val clip = editor.ui.value.view?.clip(textId) ?: return
-        val words = clip.text?.optString("content").orEmpty()
-        val link = editor.speechLink(textId)
+        // A sound made from free text is linked under its own id; its
+        // title may be long gone, and the link still holds the words.
+        val clip = editor.ui.value.view?.clip(key)
+        val link = editor.speechLink(key)
+        val sound = key.removePrefix("audio:").takeIf { key.startsWith("audio:") }
+            ?.let { editor.ui.value.view?.clip(it) }
+        if (clip == null && link == null && sound == null) return
+        val written = clip?.text?.optString("content").orEmpty()
+        val words = written.ifBlank { link?.text.orEmpty() }
         _ui.update { ui ->
             val source = link?.source?.takeIf { it in SOURCES } ?: ui.source
             ui.copy(
-                textClip = textId,
-                text = words.ifBlank { ui.text },
+                textClip = key,
+                // A legacy sound has no words on file: the first voice
+                // typed here is what it will be replaced with.
+                text = if (link == null && clip == null) "" else words.ifBlank { ui.text },
                 source = source,
                 linked = link != null,
-                stale = link != null && link.text != words,
+                stale = clip != null && link != null && link.text != written,
                 msVoice = if (source == "embedded" && link != null) link.voice else ui.msVoice,
                 edgeVoice = if (source == "edge" && link != null) link.voice else ui.edgeVoice,
                 cloudVoice = if (source == "cloud" && link != null) link.voice else ui.cloudVoice,
@@ -226,12 +233,11 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
             try {
                 val audio = EdgeTts.synthesize(now.text.trim(), now.edgeVoice, now.speed)
                 val target = now.textClip
-                val linked = target != null && editor.speechLink(target)?.audioId
-                    ?.let { editor.ui.value.view?.clip(it) } != null
+                val linked = target != null && editor.speechWillReplace(target)
                 val seconds = if (target != null) {
                     editor.placeSpeechBytes(target, audio, "mp3", "微软语音", "edge", now.edgeVoice, now.text.trim())
                 } else {
-                    editor.placeSoundBytes(audio, "mp3", at, "微软语音", "微软语音")
+                    editor.placeSpeechFree(audio, "mp3", at, "edge", now.edgeVoice, now.text.trim(), "微软语音")
                 }
                 val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
                 val size = "${(audio.size + 1023) / 1024} KB"
@@ -278,12 +284,11 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
                     }
                 }
                 val target = now.textClip
-                val linked = target != null && editor.speechLink(target)?.audioId
-                    ?.let { editor.ui.value.view?.clip(it) } != null
+                val linked = target != null && editor.speechWillReplace(target)
                 val seconds = if (target != null) {
                     editor.placeSpeechBytes(target, bytes, "wav", "微软离线", "embedded", voice.folder, now.text.trim())
                 } else {
-                    editor.placeSoundBytes(bytes, "wav", at, "朗读", "微软离线")
+                    editor.placeSpeechFree(bytes, "wav", at, "embedded", voice.folder, now.text.trim(), "微软离线")
                 }
                 val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
                 val note = if (linked) "已替换朗读音频$howLong，放在原处。" else "已用微软离线语音生成$howLong，放在当前位置。"
@@ -343,12 +348,11 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
             try {
                 val audio = app.concat.editor.cloud.MiMoTts.synthesize(key, now.text.trim(), now.cloudVoice)
                 val target = now.textClip
-                val linked = target != null && editor.speechLink(target)?.audioId
-                    ?.let { editor.ui.value.view?.clip(it) } != null
+                val linked = target != null && editor.speechWillReplace(target)
                 val seconds = if (target != null) {
                     editor.placeSpeechBytes(target, audio, "mp3", "云端语音", "cloud", now.cloudVoice, now.text.trim())
                 } else {
-                    editor.placeSoundBytes(audio, "mp3", at, "云端语音")
+                    editor.placeSpeechFree(audio, "mp3", at, "cloud", now.cloudVoice, now.text.trim(), "云端语音")
                 }
                 val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
                 val size = "${(audio.size + 1023) / 1024} KB"
@@ -515,6 +519,7 @@ fun SpeechSheet(
     onDismiss: () -> Unit,
     textClipId: String? = null,
     title: String = "文字朗读",
+    replaceSound: Boolean = false,
 ) {
     val ui by speech.ui.collectAsStateWithLifecycle()
     val context = editor.getApplication<Application>()
@@ -561,10 +566,10 @@ fun SpeechSheet(
         onClose = close,
         scroll = false,
         padding = PaddingValues(0.dp),
-        scope = if (textClipId != null) {
-            "作用于：当前文字片段（换音色会替换它下面已有的朗读）"
-        } else {
-            "作用于：当前项目（朗读音频放在当前位置）"
+        scope = when {
+            replaceSound -> "作用于：这段朗读音频"
+            textClipId != null -> "作用于：当前文字片段（换音色会替换它下面已有的朗读）"
+            else -> "作用于：当前项目（朗读音频放在当前位置）"
         },
     ) {
         Column(

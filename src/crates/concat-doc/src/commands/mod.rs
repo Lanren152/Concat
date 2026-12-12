@@ -1002,7 +1002,51 @@ impl Command {
             Command::ConsolidateClips { .. } => "Consolidate clips",
             Command::RemoveClips { .. } => "Delete",
             Command::CutRange { .. } => "Cut range",
-            Command::UpdateClip { .. } => "Edit clip",
+            Command::UpdateClip { patch, .. } => {
+                // One label per kind of edit: "Edit clip" tells a reader
+                // nothing about what undo would take back.
+                if patch.volume.is_some() {
+                    "Change volume"
+                } else if patch.muted == Some(true) {
+                    "Mute clip"
+                } else if patch.muted == Some(false) {
+                    "Unmute clip"
+                } else if patch.name.is_some() {
+                    "Rename clip"
+                } else if patch.opacity.is_some() {
+                    "Set opacity"
+                } else if patch.fade_in.is_some() || patch.fade_out.is_some() {
+                    "Set fades"
+                } else if patch.title.is_some() {
+                    "Edit title"
+                } else if patch.shape.is_some() {
+                    "Edit shape"
+                } else if patch.filters.is_some() {
+                    "Change sound"
+                } else if patch.effects.is_some() {
+                    "Change effects"
+                } else if patch.masks.is_some() {
+                    "Edit mask"
+                } else if patch.crop.is_some() {
+                    "Crop picture"
+                } else if patch.flip_h.is_some() || patch.flip_v.is_some() {
+                    "Flip picture"
+                } else if patch.stream.is_some() {
+                    "Pick sound track"
+                } else if patch.keep_pitch.is_some() {
+                    "Set pitch"
+                } else if patch.cut_in.is_some() {
+                    "Set transition"
+                } else if patch.motion.is_some() {
+                    "Set animation"
+                } else if patch.blend.is_some() {
+                    "Set blend"
+                } else if patch.background.is_some() {
+                    "Set background"
+                } else {
+                    "Edit clip"
+                }
+            }
             Command::StyleTextRange { .. } | Command::ClearTextStyles { .. } => "Style words",
             Command::SetClipSpeed { .. } => "Change speed",
             Command::SetClipSpeedCurve { curve: Some(_), .. } => "Speed ramp",
@@ -1022,12 +1066,24 @@ impl Command {
             Command::RemoveTrack { .. } => "Delete lane",
             Command::SetTrackFlag {
                 flag: LaneFlag::Visible,
+                value: true,
+                ..
+            } => "Show lane",
+            Command::SetTrackFlag {
+                flag: LaneFlag::Visible,
+                value: false,
                 ..
             } => "Hide lane",
             Command::SetTrackFlag {
                 flag: LaneFlag::Muted,
+                value: true,
                 ..
             } => "Mute lane",
+            Command::SetTrackFlag {
+                flag: LaneFlag::Muted,
+                value: false,
+                ..
+            } => "Unmute lane",
             Command::AddTimeline => "New timeline",
             Command::RemoveTimeline { .. } => "Delete timeline",
             Command::SetTimelineVideo { .. } => "Timeline format",

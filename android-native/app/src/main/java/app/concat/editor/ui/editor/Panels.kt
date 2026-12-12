@@ -138,7 +138,7 @@ fun SpeedPanel(
             label = { it.first },
             onSelect = { (_, curve) -> onCurve(curve) },
         )
-        if (clip.speedCurve.isNotEmpty()) PanelLabel("当前是变速曲线；拖动速度或选速度档会恢复匀速。")
+        if (clip.speedCurve.isNotEmpty()) PanelLabel("改速度会变回匀速。")
         if (clip.kind.hasSound) {
             SectionLabel("音调")
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -168,7 +168,7 @@ fun FreezePanel(onApply: (Double) -> Boolean, onClose: () -> Unit) {
         // with the reason said, instead of closing on a no-op.
         if (onApply(seconds.toDouble())) onClose()
     }) {
-        PanelLabel("把预览里现在显示的这一帧做成静止画面，接在片段后面。")
+        PanelLabel("把预览这一帧做成静止画面，接在后面。")
         ValueSlider("定格时长", seconds, 0.2f..10f, { "%.1fs".format(it) }, onChange = { seconds = it })
     }
 }
@@ -181,7 +181,7 @@ fun TransitionDurationPanel(clip: Clip, onDuration: (Double) -> Unit, onClose: (
         onDuration(seconds.toDouble())
         onClose()
     }) {
-        PanelLabel("转场在接缝处占用的时长，越长过渡越缓。")
+        PanelLabel("越长过渡越缓。")
         ValueSlider("时长", seconds, 0.1f..5f, { "%.1fs".format(it) }, onChange = { seconds = it })
     }
 }
@@ -212,7 +212,7 @@ fun KeyframePanel(
 ) {
     var easeIndex by remember { mutableIntStateOf(0) }
     ToolPanel("属性关键帧", onClose = onClose) {
-        PanelLabel("播放位置在片段的 ${(at * 100).toInt()}% 处；每个属性单独打点。")
+        PanelLabel("播放位置在片段的 ${(at * 100).toInt()}% 处。")
         SectionLabel("新点的缓动")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             for ((index, ease) in KEY_EASES.withIndex()) {
@@ -264,6 +264,8 @@ fun ClipAudioPanel(
     onFades: (ApplyScope, Double, Double) -> Unit,
     onVoice: (ApplyScope, String?) -> Unit,
     onClose: () -> Unit,
+    speech: SpeechLinks.Link? = null,
+    onChangeVoice: () -> Unit = {},
 ) {
     var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
     var value by remember(clip.id) { mutableFloatStateOf(clip.volume.toFloat()) }
@@ -276,6 +278,10 @@ fun ClipAudioPanel(
         onClose = onClose,
         scope = if (scope == ApplyScope.Clip) null else "作用于：${scope.spoken}的声音",
     ) {
+        if (speech != null) {
+            SectionLabel("文字朗读")
+            ChoiceChip("更换配音", selected = false, onClick = onChangeVoice, action = true)
+        }
         ScopePicker(scope) { scope = it }
         ValueSlider("音量", value, 0f..4f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onVolume(scope, value.toDouble()) })
         OptionRow(
@@ -297,8 +303,6 @@ fun ClipAudioPanel(
             label = { it.second },
             onSelect = { (id, _) -> onVoice(scope, id) },
         )
-        PanelLabel("选中的音色会替换上一个，参数可在「效果与滤镜 → 已加效果」里细调；选「原声」还原。")
-        PanelLabel("范围选「本轨」或「全片」，一次改完同一条轨或整片的所有声音，一步撤销。")
     }
 }
 
@@ -336,7 +340,6 @@ fun TransformPanel(
             }
             ChoiceChip("重置画面变换", selected = false, onClick = { onReset(scope) }, action = true)
         }
-        PanelLabel("位置和旋转按画面比例算；播放位置同时有这些属性的关键帧时，改的是那一帧的值。")
     }
 }
 
@@ -357,19 +360,15 @@ fun DenoisePanel(
     ToolPanel(
         "降噪",
         onClose = onClose,
-        scope = "作用于：按下面选的范围开启或关闭",
+        scope = "作用于：所选范围",
     ) {
         ScopePicker(scope) { scope = it }
         ToggleChip("降噪", checked = enabled, onToggle = { onToggle(scope) })
         if (enabled) {
             if (working) {
-                Text("正在处理声音…处理完自动换上，这期间的预览还是原声。", style = ConcatType.body, color = ConcatColors.fg)
+                Text("正在处理声音，这期间预览的是原声。", style = ConcatType.body, color = ConcatColors.fg)
             }
-            Text("降噪在混好的声音上处理，预览和导出结果一致；改强度会重新处理一遍声音。", style = ConcatType.body, color = ConcatColors.fgMuted)
             ValueSlider("降噪强度", value, 0f..100f, { "${it.toInt()}%" }, onChange = { value = it }, steps = 19, onDone = { onApply(scope, value.toInt()) })
-            Text("强度越高噪声压得越干净；强度越低，保留的原声和底噪越多。", style = ConcatType.body, color = ConcatColors.fgMuted)
-        } else {
-            PanelLabel("选「当前」只处理选中的这一段声音，「本轨」处理这条轨上的全部声音，「全片」处理整条时间轴。")
         }
     }
 }
@@ -833,7 +832,7 @@ fun BackgroundPanel(current: JSONObject?, onPick: (JSONObject) -> Unit, onPictur
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
     ) { uri -> if (uri != null) onPicture(uri) }
     ToolPanel("画布背景", onClose = onClose, scope = "作用于：全片画布的最底层") {
-        PanelLabel("位于主轨道下方，画面没铺满时的背景。")
+        PanelLabel("画面没铺满时露出它。")
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             ChoiceChip("无", selected = kind == "none" || kind.isBlank(), onClick = { onPick(JSONObject().put("kind", "none")) })
             ChoiceChip("图片", selected = kind == "image", onClick = {

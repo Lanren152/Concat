@@ -54,7 +54,7 @@ fun PresetsPanel(
         scope = "作用于：画面接在当前位置，后面的片段顺延；声音放在当前位置的音频轨",
     ) {
         SectionLabel("纯色画面")
-        PanelLabel("按工程画布尺寸生成一张图，时长 5 秒起，可拉长。")
+        PanelLabel("时长 5 秒起，放进后可拉长。")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             for (solid in Presets.solids) {
                 ChoiceChip(solid.title, selected = false, onClick = { onSolid(solid.hex) })
@@ -78,7 +78,7 @@ fun PresetsPanel(
         for (preset in Presets.televisions) PresetRow(preset) { onPicture(preset) }
         SectionLabel("音效")
         for (preset in Presets.sounds) PresetRow(preset) { onSound(preset) }
-        PanelLabel("测试卡与雪花是 6 秒循环，要更长就复制片段接着铺。")
+        PanelLabel("6 秒循环，可复制接长。")
     }
 }
 

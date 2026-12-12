@@ -2497,6 +2497,8 @@ fn view_of(session: &Session, created: Option<AnyId>) -> EditorView {
         project: document_json(&session.document()),
         can_undo: session.can_undo(),
         can_redo: session.can_redo(),
+        undo_label: session.undo_label().map(str::to_owned),
+        redo_label: session.redo_label().map(str::to_owned),
         settings: SettingsView {
             name: session.name().to_owned(),
             width: frame.width.get(),

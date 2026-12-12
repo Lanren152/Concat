@@ -7,8 +7,9 @@
 //! (`project.open`, `project.get`, `edit.apply`, `media.import`, ...) has,
 //! on the phone, this view in its `project` field in place of the
 //! document's file. The rest of the reply is the editor view's own:
-//! `canUndo`, `canRedo`, `settings` and, when an edit made something,
-//! `createdId`. The app reads nothing of the document's file format: the
+//! `canUndo`, `canRedo`, `undoLabel` and `redoLabel` (what those steps are,
+//! in English), `settings` and, when an edit made something, `createdId`.
+//! The app reads nothing of the document's file format: the
 //! view is made here, from the typed document, in the names and units the
 //! app's model (`android-native`'s `api/Model.kt`) reads.
 //!
@@ -80,6 +81,12 @@ pub(crate) fn reply(view: &EditorView, document: &Model) -> Value {
     out.insert("project".into(), project(document));
     out.insert("canUndo".into(), json!(view.can_undo));
     out.insert("canRedo".into(), json!(view.can_redo));
+    if let Some(label) = &view.undo_label {
+        out.insert("undoLabel".into(), json!(label));
+    }
+    if let Some(label) = &view.redo_label {
+        out.insert("redoLabel".into(), json!(label));
+    }
     out.insert(
         "settings".into(),
         serde_json::to_value(&view.settings).unwrap_or_default(),

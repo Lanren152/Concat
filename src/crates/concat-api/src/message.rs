@@ -659,6 +659,12 @@ pub struct EditorView {
     pub can_undo: bool,
     /// Whether there is something to redo.
     pub can_redo: bool,
+    /// What undo would take back, as the engine names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_label: Option<String>,
+    /// The same for redo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redo_label: Option<String>,
     /// The project's name and the frame of the timeline showing.
     pub settings: SettingsView,
     /// The id a creating command minted, if any.

@@ -399,7 +399,7 @@ fun CaptionTextPanel(clip: Clip, onSave: (String) -> Unit, onClose: () -> Unit) 
             minLines = 2,
             maxLines = 5,
         )
-        PanelLabel("只改这一句。要改全部字幕的字体、大小、颜色，去「字幕 → 全部字幕样式」。")
+        PanelLabel("只改这一句。")
     }
 }
 
@@ -498,7 +498,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
         if (ui.language != null && (picked?.languageHint == false || ui.language !in allowed)) captions.chooseLanguage(null)
     }
 
-    CompositionLocalProvider(LocalPanelScope provides "范围：本片字幕轨上的 ${lines.size} 句；识别只处理下面选的那一段声音") {
+    CompositionLocalProvider(LocalPanelScope provides "字幕轨上的 ${lines.size} 句") {
     ToolPanel("字幕", onClose = onDismiss, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding(),
@@ -647,7 +647,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                     OutlinedButton(onClick = captions::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
                 }
                 CaptionsStep.Review -> {
-                    SectionLabel("识别到 ${ui.segments.size} 行。每行可改字、对半断开或并到上一行，再放入。")
+                    SectionLabel("识别到 ${ui.segments.size} 行，核对后放入。")
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         itemsIndexed(ui.segments) { index, segment ->
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

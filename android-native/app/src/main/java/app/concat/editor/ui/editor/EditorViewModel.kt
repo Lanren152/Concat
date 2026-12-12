@@ -11,10 +11,13 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import androidx.compose.runtime.mutableStateOf
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
 import android.view.Surface
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.concat.editor.api.ApiEvent
@@ -23,6 +26,7 @@ import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipBounds
 import app.concat.editor.api.ClipKind
 import app.concat.editor.api.Commands
+import app.concat.editor.api.EditLabels
 import app.concat.editor.api.JobTracker
 import app.concat.editor.api.MediaItem
 import app.concat.editor.api.ProjectView
@@ -75,9 +79,6 @@ data class EditorUi(
     /** Sound under a sound layer (denoise) is still being mixed: it plays untreated until the mix lands. */
     val soundMixing: Boolean = false,
     val busy: Boolean = false,
-    val message: String? = null,
-    /** When the message was said: the same words twice still count twice. */
-    val messageStamp: Long = 0,
     /** The import in flight: how many are done, how many in all, the file being read. */
     val importing: Importing? = null,
     /** The clip a reverse is being written for, and how far it is (0..1). */
@@ -139,6 +140,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /** The surface waiting for the preview, when it came first. */
     private var pending: Triple<Surface, Int, Int>? = null
     private val edits = Mutex()
+    private val toastHandler = Handler(Looper.getMainLooper())
+    private var shownToast: Toast? = null
     /** Play and pause run one at a time, so a quick double tap cannot interleave. */
     private val transport = Mutex()
     /** The pending write: a change starts it, a pause in the edits lets it land. */
@@ -821,7 +824,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun placeSpeechForText(textId: String, file: File, source: String, voice: String, words: String): Double {
         val seconds = soundSeconds(file)
         val textClip = _ui.value.view?.clip(textId)
-        val existing = speechLink(textId)?.audioId?.let { _ui.value.view?.clip(it) }
+        val keyedSound = _ui.value.view?.clip(textId.removePrefix("audio:").takeIf { textId.startsWith("audio:") })
+        val existing = speechLink(textId)?.audioId?.let { _ui.value.view?.clip(it) } ?: keyedSound
         if (existing != null) {
             SpeechLinks.put(app, path, textId, SpeechLinks.Link(existing.id, source, voice, words))
             change("朗读") {
@@ -850,6 +854,50 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val file = File(app.mediaDir, "${System.currentTimeMillis()}-$stem.$extension")
         file.writeBytes(bytes)
         return placeSpeechForText(textId, file, source, voice, words)
+    }
+
+    /** The link a sound on the timeline was made under, found from the sound itself. */
+    fun speechLinkOfSound(audioId: String): Pair<String, SpeechLinks.Link>? =
+        SpeechLinks.byAudio(app, path, audioId)
+
+    /** Whether speech made for [key] would replace a sound already there. */
+    fun speechWillReplace(key: String): Boolean {
+        val view = _ui.value.view ?: return false
+        if (speechLink(key)?.audioId?.let { view.clip(it) } != null) return true
+        return key.startsWith("audio:") && view.clip(key.removePrefix("audio:")) != null
+    }
+
+    /**
+     * The same, with a fallback for sounds made before links were kept:
+     * the speech sheet names its clips, so a name is enough to offer
+     * another voice, and the first one sets the link.
+     */
+    fun speechForSound(clip: Clip): Pair<String, SpeechLinks.Link>? =
+        speechLinkOfSound(clip.id)
+            ?: if (clip.name in SPEECH_CLIP_NAMES) clip.id.let { "audio:$it" to SpeechLinks.Link(it, "", "", "") } else null
+
+    /** The same words as [placeSpeechFree], from bytes a voice engine returned. */
+    fun placeSpeechFree(bytes: ByteArray, extension: String, at: Double, source: String, voice: String, words: String, stem: String = "speech"): Double {
+        val file = File(app.mediaDir, "${System.currentTimeMillis()}-$stem.$extension")
+        file.writeBytes(bytes)
+        return placeSpeechFree(file, at, source, voice, words)
+    }
+
+    /**
+     * Speech made from free text: placed, and linked under the sound's own
+     * id, so the sound panel can find it later and another voice replaces
+     * it in place.
+     */
+    fun placeSpeechFree(file: File, at: Double, source: String, voice: String, words: String): Double {
+        val seconds = soundSeconds(file)
+        change("朗读") {
+            val landed = placeAudio(listOf(file.absolutePath), at, "朗读")
+            landed.createdId?.let { audioId ->
+                SpeechLinks.put(app, path, "audio:$audioId", SpeechLinks.Link(audioId, source, voice, words))
+            }
+            landed
+        }
+        return seconds
     }
 
     // -- effects, filters, transitions --
@@ -1175,8 +1223,15 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    fun undo() = change("撤销") { api.undo(path).also { say("已撤销") } }
-    fun redo() = change("重做") { api.redo(path).also { say("已重做") } }
+    fun undo() {
+        val step = EditLabels.spoken(_ui.value.view?.undoLabel)
+        change("撤销") { api.undo(path).also { say(if (step != null) "已撤销：$step" else "已撤销") } }
+    }
+
+    fun redo() {
+        val step = EditLabels.spoken(_ui.value.view?.redoLabel)
+        change("还原") { api.redo(path).also { say(if (step != null) "已还原：$step" else "已还原") } }
+    }
 
     fun split() {
         val clip = selectedClip() ?: return
@@ -2553,15 +2608,27 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    fun dismissMessage() = _ui.update { it.copy(message = null) }
-
-    /** What other screens (the speech sheet) want read out, in the editor's live region. */
+    /** What other screens (the speech sheet) want read out. */
     fun announce(message: String) = say(message)
-    fun say(message: String) = _ui.update { it.copy(message = message, messageStamp = System.nanoTime()) }
+
+    /**
+     * Says what just happened in a system toast: TalkBack announces those
+     * from the system window, where the in-app live region was silent.
+     */
+    fun say(message: String) {
+        toastHandler.post {
+            shownToast?.cancel()
+            shownToast = Toast
+                .makeText(getApplication(), message, if (message.length > 10) Toast.LENGTH_LONG else Toast.LENGTH_SHORT)
+                .also { it.show() }
+        }
+    }
     private fun selectedClip() = _ui.value.view?.clip(_ui.value.selected)
 
     companion object {
         private const val TAG = "concat-editor"
+        /** The names the speech sheet gives the clips it places. */
+        private val SPEECH_CLIP_NAMES = setOf("朗读", "微软语音", "云端语音", "微软离线")
         /** How long the edits must pause before the first autosave. */
         private const val AUTO_SAVE_IDLE_MS = 1200L
         /** The most a run of edits may put off a save. */
