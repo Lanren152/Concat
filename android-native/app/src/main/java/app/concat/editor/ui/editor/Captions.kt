@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -387,7 +388,7 @@ fun CaptionTextPanel(clip: Clip, onSave: (String) -> Unit, onClose: () -> Unit) 
             onClose()
         },
         onCancel = onClose,
-        scope = "作用于：当前这一句字幕（只改这一句，不动整轨样式）",
+        scope = "作用于：当前这一句字幕（只改这一句，不改全部字幕的样式）",
         modifier = Modifier.imePadding(),
     ) {
         OutlinedTextField(
@@ -398,7 +399,7 @@ fun CaptionTextPanel(clip: Clip, onSave: (String) -> Unit, onClose: () -> Unit) 
             minLines = 2,
             maxLines = 5,
         )
-        PanelLabel("只改这一句。要改整条轨的字体、大小、颜色，去「整轨字幕 → 整轨样式」。")
+        PanelLabel("只改这一句。要改全部字幕的字体、大小、颜色，去「字幕 → 全部字幕样式」。")
     }
 }
 
@@ -497,8 +498,8 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
         if (ui.language != null && (picked?.languageHint == false || ui.language !in allowed)) captions.chooseLanguage(null)
     }
 
-    CompositionLocalProvider(LocalPanelScope provides "作用于：整条字幕轨 · 共 ${lines.size} 句") {
-    ToolPanel("整轨字幕", onClose = onDismiss, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+    CompositionLocalProvider(LocalPanelScope provides "范围：本片字幕轨上的 ${lines.size} 句；识别只处理下面选的那一段声音") {
+    ToolPanel("字幕", onClose = onDismiss, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -521,8 +522,8 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                                 when (it) {
                                     "list" -> "字幕句子（${lines.size}）"
                                     "new" -> "识别与导入"
-                                    "style" -> "整轨样式"
-                                    else -> "整轨整理"
+                                    "style" -> "全部字幕样式"
+                                    else -> "全部字幕整理"
                                 }
                             },
                             { mode ->
@@ -597,7 +598,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                             if (sound.isEmpty()) {
                                 SectionLabel("先添加一段带人声的视频或音频。")
                             } else {
-                                SectionLabel("片段")
+                                SectionLabel("识别哪一段的声音")
                                 ChoiceChips(sound.map { it.id }, ui.clipId ?: "", { id ->
                                     val clip = sound.first { it.id == id }
                                     "${clip.name.ifBlank { clip.kind.name }.take(18)} · ${timecode(clip.start, view?.fps ?: 30.0)}"
@@ -631,7 +632,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                                 onClick = { exportSrt.launch("字幕.srt") },
                                 enabled = lines.isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth(),
-                            ) { Text("导出 SRT（整条字幕轨）") }
+                            ) { Text("导出 SRT（全部字幕）") }
                             Button(
                                 onClick = captions::transcribe,
                                 enabled = ui.clipId != null && models.info.transcribers.any { it.id == ui.model && it.downloaded },
@@ -669,12 +670,12 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                                     TextButton(
                                         onClick = { captions.splitSegment(index) },
                                         modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 行：对半断开" },
-                                    ) { Text("对半断开", fontSize = 12.sp) }
+                                    ) { Text("对半断开", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                                     if (index > 0) {
                                         TextButton(
                                             onClick = { captions.mergeSegment(index) },
                                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 行：并到上一行" },
-                                        ) { Text("并到上一行", fontSize = 12.sp) }
+                                        ) { Text("并到上一行", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                                     }
                                 }
                             }
@@ -761,20 +762,20 @@ private fun ColumnScope.CaptionList(
                         TextButton(
                             onClick = { onTiming(clip) },
                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：时间" },
-                        ) { Text("时间", fontSize = 12.sp) }
+                        ) { Text("时间", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                         TextButton(
                             onClick = { onEdit(clip) },
                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：改字" },
-                        ) { Text("改", fontSize = 12.sp) }
+                        ) { Text("改", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                         TextButton(
                             onClick = { onCutSpan(clip) },
                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：连同视频剪掉" },
-                        ) { Text("剪视频", fontSize = 12.sp) }
+                        ) { Text("剪视频", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                         TextButton(
                             onClick = { onDelete(clip) },
                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：删除" },
                         ) {
-                            Text("删", color = ConcatColors.danger, fontSize = 12.sp)
+                            Text("删", color = ConcatColors.danger, fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {})
                         }
                     }
                 }
@@ -790,7 +791,7 @@ private fun ColumnScope.CaptionList(
                         TextButton(
                             onClick = { onFromPlayhead(clip) },
                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：用播放头时间" },
-                        ) { Text("用播放头", fontSize = 12.sp) }
+                        ) { Text("用播放头", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         StepAdjustButton("时长 −0.1", "第 ${index + 1} 句：时长减 0.1 秒") { onLength(clip, -0.1) }
@@ -799,13 +800,13 @@ private fun ColumnScope.CaptionList(
                             TextButton(
                                 onClick = { onSplit(clip) },
                                 modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：在这里分开" },
-                            ) { Text("在这里分开", fontSize = 12.sp) }
+                            ) { Text("在这里分开", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                         }
                         lines.getOrNull(index + 1)?.let { next ->
                             TextButton(
                                 onClick = { onMerge(clip, next) },
                                 modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：合并下一句" },
-                            ) { Text("合并下一句", fontSize = 12.sp) }
+                            ) { Text("合并下一句", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                         }
                     }
                     SectionLabel("播放头在 ${timecode(playhead, fps)}。")
@@ -882,7 +883,7 @@ private fun ColumnScope.CaptionStyleEditor(lane: Track, editor: EditorViewModel)
         Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SectionLabel("模板（一次改整条字幕轨）")
+        SectionLabel("模板（一次改全部字幕）")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
             for (name in listOf("白字黑边", "黑底白字", "黄字描边", "大字标题")) {
                 StyleChip(name, false) {
@@ -1002,7 +1003,7 @@ private fun ColumnScope.CaptionStyleEditor(lane: Track, editor: EditorViewModel)
         ValueSlider("位置（正数往下）", offsetY, -0.5f..0.5f, { "${(it * 100).roundToInt()}%" }, onChange = { offsetY = it }, onDone = {
             editor.setCaptionLook(lane.id, style, offsetY.toDouble())
         })
-        SectionLabel("样式改的是整条字幕轨；单句只改文字。")
+        SectionLabel("这里改的是全部字幕的样式；单句只改文字。")
     }
 }
 
@@ -1115,7 +1116,7 @@ private fun ColumnScope.CaptionTidy(
         Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        SectionLabel("以下每一项都作用于整条字幕轨，不只是当前句。")
+        SectionLabel("以下每一项都作用于全部字幕，不只是当前一句。")
         TidyRow("按标点断句", "一句里含多个句号时拆成多条，时间按字数分摊。", onResegment)
         TidyRow("清理标点", "全角字母数字转半角，补齐中文标点，压缩多余空格。", onTidy)
         TidyRow("删水词", "整句只有「嗯」「啊」「那个」这类语气词的，连画面一起剪掉。", onRemoveFillers)

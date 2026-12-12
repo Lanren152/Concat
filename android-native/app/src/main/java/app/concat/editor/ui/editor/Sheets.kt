@@ -52,6 +52,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -169,7 +170,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         "${(now.fraction * 100).toInt()}% - ${now.stage}",
                         color = Palette.muted,
                         fontSize = 12.sp,
-                        modifier = Modifier.semantics {
+                        modifier = Modifier.clearAndSetSemantics {
                             liveRegion = LiveRegionMode.Polite
                             contentDescription = "已完成 $tenth%，${now.stage}"
                         },

@@ -126,7 +126,7 @@ fun AccessibleTimeline(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TrackToggle("添加素材", onAddMedia)
-            TrackToggle("选中播放头片段", onSelectAtPlayhead)
+            TrackToggle("选中播放头下的片段", onSelectAtPlayhead)
         }
         Row(
             Modifier.fillMaxWidth().padding(vertical = Spacing.xs),
@@ -272,15 +272,19 @@ private fun TrackHeader(
         Modifier.fillMaxWidth().padding(top = Spacing.sm, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            label,
-            style = ConcatType.title,
-            color = ConcatColors.fg,
-            modifier = Modifier
+        Box(
+            Modifier
                 .clickable(onClick = onRename, role = Role.Button)
                 .semantics { contentDescription = "$state，重命名轨道" }
                 .padding(vertical = 4.dp),
-        )
+        ) {
+            Text(
+                label,
+                style = ConcatType.title,
+                color = ConcatColors.fg,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
         Spacer(Modifier.weight(1f))
         if (hasPicture) TrackToggle(if (visible) "隐藏" else "显示", onVisible, speak = "${if (visible) "隐藏" else "显示"}$label")
         if (hasSound) TrackToggle(if (muted) "取消静音" else "静音", onMuted, speak = "${if (muted) "取消静音" else "静音"}$label")
@@ -421,7 +425,6 @@ fun ClipTimingPanel(
     val stepOptions = listOf(0.1, 0.5, 1.0, 5.0)
     var step by remember { mutableStateOf(0.5) }
     var customOpen by remember { mutableStateOf(false) }
-    var moveOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
     // Only pictures are numbered on the main lane; an older project's sound
@@ -434,21 +437,13 @@ fun ClipTimingPanel(
     val laneIndex = laneClips.indexOfFirst { it.id == clip.id }
     val hasPrev = laneIndex > 0
     val hasNext = laneIndex >= 0 && laneIndex < laneClips.size - 1
-    fun moveToAt(seconds: Double) {
-        val start = seconds.coerceAtLeast(0.0)
-        val clash = view.clips.any {
-            it.trackId == clip.trackId && it.id != clip.id &&
-                it.start < start + clip.duration - 1e-3 && it.end > start + 1e-3
-        }
-        onMove(clip.id, start, if (clash) LaneTarget.NewTop else LaneTarget.Existing(clip.trackId))
-    }
-    val laneKind = view.tracks.firstOrNull { it.id == clip.trackId }?.let { track ->
-        laneKindOf(view, track, view.clips.filter { it.trackId == track.id })
-    }
     // Sound on an old project's main lane may step up onto a sound lane:
     // that is its way out of the picture lane, and the swap refusal says
     // to take it.
     val sound = clip.kind == ClipKind.Audio
+    val laneKind = view.tracks.firstOrNull { it.id == clip.trackId }?.let { track ->
+        laneKindOf(view, track, view.clips.filter { it.trackId == track.id })
+    }
     val sameKind = view.tracks
         .filter { track ->
             val kind = laneKindOf(view, track, view.clips.filter { c -> c.trackId == track.id })
@@ -525,8 +520,8 @@ fun ClipTimingPanel(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            ActionButton("移到…秒", speak = "移到指定秒数", icon = ConcatIcons.Magnet, modifier = Modifier.weight(1f)) { moveOpen = true }
             ActionButton("重命名", speak = "重命名这个素材", icon = ConcatIcons.TextMark, modifier = Modifier.weight(1f)) { renameOpen = true }
+            Spacer(Modifier.weight(1f))
         }
         if (renameOpen) {
             // Only a name the user chose goes here: the file's own name
@@ -556,29 +551,6 @@ fun ClipTimingPanel(
                     }) { Text("保存") }
                 },
                 dismissButton = { TextButton(onClick = { renameOpen = false }) { Text("取消") } },
-            )
-        }
-        if (moveOpen) {
-            var text by remember { mutableStateOf(clip.start.roundToInt().toString()) }
-            AlertDialog(
-                onDismissRequest = { moveOpen = false },
-                containerColor = ConcatColors.launchRaised,
-                title = { Text("移到第几秒", style = ConcatType.title) },
-                text = {
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        singleLine = true,
-                        label = { Text("秒数，如 12 或 12.5") },
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        text.toDoubleOrNull()?.let { moveToAt(it) }
-                        moveOpen = false
-                    }) { Text("移到") }
-                },
-                dismissButton = { TextButton(onClick = { moveOpen = false }) { Text("取消") } },
             )
         }
     }

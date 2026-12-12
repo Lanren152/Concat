@@ -449,6 +449,9 @@ object Commands {
                 .put("origin", "speech"),
         ).put("enhanced", false).put("offset", 0.0).put("sourceStart", JSONObject.NULL)
 
+    /** A video's sound lifted onto a sound lane, tied to the picture; the picture is left muted. */
+    fun detachAudio(clipId: String) = op("detachAudio").put("clipId", clipId)
+
     /**
      * The picture's placement: concat-doc's `SetClipTransform` (the
      * transform is not in `ClipPatch`). Scale over the fitted size,

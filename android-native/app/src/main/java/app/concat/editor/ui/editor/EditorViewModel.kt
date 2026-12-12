@@ -93,6 +93,18 @@ data class EditorUi(
 /** The denoise package an older project may carry; DeepFilterNet3 answers for all of them. */
 private val DENOISE_IDS = setOf("concat.denoise", "concat.denoise-general", "concat.denoise-noisy")
 
+/** The voice-change filters the 音色 row owns; anything else in the chain is left alone. */
+private val VOICE_IDS = setOf("concat.chipmunk", "concat.deep", "concat.robot", "concat.telephone", "concat.radio", "concat.pitch")
+
+private val VOICE_NAMES = mapOf(
+    "concat.chipmunk" to "花栗鼠",
+    "concat.deep" to "低沉",
+    "concat.robot" to "机器人",
+    "concat.telephone" to "电话",
+    "concat.radio" to "广播",
+    "concat.pitch" to "变调",
+)
+
 /** What the preview answers at a tick: where it is, whether it plays, how it draws, whether a mix is still coming. */
 private data class Tick(val at: Double, val playing: Boolean, val slower: Boolean, val mixing: Boolean)
 
@@ -1210,42 +1222,59 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         clip.kind == ClipKind.SoundLayer && clip.filters.any { it.id in DENOISE_IDS }
     }.orEmpty()
 
-    /** The first of them, for the panel's state. */
-    fun denoiseLayer() = denoiseLayers().firstOrNull()
-
-    /**
-     * Denoise a stretch of the sound, or take every stretch back off. The
-     * treatment is a sound layer over a span, so a clip's own span, its
-     * lane's or the whole film's are the same thing at three widths.
-     */
-    fun toggleDenoise(scope: ApplyScope = ApplyScope.Film) {
-        val layers = denoiseLayers()
-        if (layers.isNotEmpty()) {
-            change("关闭降噪") {
-                apply(Commands.removeClips(layers.map { it.id }, ripple = false)).also { say("降噪已关闭") }
-            }
-            return
-        }
-        val view = _ui.value.view ?: return
+    /** Where the playhead's clip, its lane's sounds, or the film run, for a scope. */
+    private fun denoiseSpan(scope: ApplyScope): Pair<Double, Double>? {
+        val view = _ui.value.view ?: return null
         val clip = selectedClip()
-        val (start, span) = when (scope) {
-            ApplyScope.Clip -> {
-                val picked = clip ?: return say("先选中一个片段。")
-                picked.start to picked.duration
-            }
+        return when (scope) {
+            ApplyScope.Clip -> clip?.let { it.start to it.duration }
             ApplyScope.Track -> {
-                val lane = clip?.let { picked ->
-                    view.clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Audio) && it.trackId == picked.trackId }
-                }.orEmpty()
-                if (lane.isEmpty()) return say("这一轨没有声音可降噪。")
-                val from = lane.minOf { it.start }
-                from to (lane.maxOf { it.end } - from)
+                val picked = clip ?: return null
+                val lane = view.clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Audio) && it.trackId == picked.trackId }
+                if (lane.isEmpty()) null else lane.minOf { it.start } to (lane.maxOf { it.end } - lane.minOf { it.start })
             }
             ApplyScope.Film -> 0.0 to view.duration
         }
-        if (span <= 0.0) return say("还没有可降噪的声音。")
+    }
+
+    private fun spanOverlaps(a: Pair<Double, Double>, b: Pair<Double, Double>) =
+        a.first < b.first + b.second - 1e-3 && a.first + a.second > b.first + 1e-3
+
+    /** Whether the sound in this scope is already being denoised. */
+    fun denoiseCovers(scope: ApplyScope): Boolean {
+        val span = denoiseSpan(scope) ?: return false
+        return denoiseLayers().any { spanOverlaps(it.start to it.duration, span) }
+    }
+
+    /**
+     * Denoise the sound in a scope, or take that scope's treatment back off.
+     * The treatment is a sound layer over a span, so a clip's own span, its
+     * lane's or the whole film's are the same thing at three widths. Other
+     * stretches keep their own layers.
+     */
+    fun toggleDenoise(scope: ApplyScope = ApplyScope.Film) {
+        val span = denoiseSpan(scope) ?: return say(
+            when (scope) {
+                ApplyScope.Clip -> "先选中一个片段。"
+                ApplyScope.Track -> "这一轨没有声音可降噪。"
+                ApplyScope.Film -> "还没有可降噪的声音。"
+            },
+        )
+        if (span.second <= 0.0) return say("还没有可降噪的声音。")
+        val covering = denoiseLayers().filter { spanOverlaps(it.start to it.duration, span) }
+        if (covering.isNotEmpty()) {
+            change("关闭降噪") {
+                apply(Commands.removeClips(covering.map { it.id }, ripple = false)).also {
+                    say(
+                        if (scope == ApplyScope.Film) "整片降噪已关闭"
+                        else "已关闭这一范围的降噪",
+                    )
+                }
+            }
+            return
+        }
         change("开启降噪") {
-            apply(Commands.addLayerClip("concat.denoise", "降噪", start, span, sound = true))
+            apply(Commands.addLayerClip("concat.denoise", "降噪", span.first, span.second, sound = true))
                 .also {
                     say(
                         when (scope) {
@@ -1258,16 +1287,22 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    /** The denoise layer's strength, 0 to 100, as the engine has it. */
-    fun denoiseStrength(): Int =
-        denoiseLayer()?.filters?.firstOrNull { it.id in DENOISE_IDS }?.params?.get("strength")?.toInt() ?: 50
+    /** The strength of the denoise over this scope, 0 to 100, as the engine has it. */
+    fun denoiseStrength(scope: ApplyScope = ApplyScope.Film): Int {
+        val span = denoiseSpan(scope)
+        val layer = denoiseLayers().firstOrNull { span == null || spanOverlaps(it.start to it.duration, span) }
+            ?: denoiseLayers().firstOrNull()
+        return layer?.filters?.firstOrNull { it.id in DENOISE_IDS }?.params?.get("strength")?.toInt() ?: 50
+    }
 
     /** Sets how hard the denoise works: more is quieter, and can dull the voice. */
-    fun setDenoiseStrength(value: Int) {
-        val layers = denoiseLayers()
+    fun setDenoiseStrength(scope: ApplyScope, value: Int) {
+        val span = denoiseSpan(scope)
+        val layers = denoiseLayers().filter { span == null || spanOverlaps(it.start to it.duration, span) }
+            .ifEmpty { denoiseLayers() }
         if (layers.isEmpty()) return
         val strength = value.coerceIn(0, 100)
-        if (strength == denoiseStrength()) return
+        if (strength == denoiseStrength(scope)) return
         val commands = layers.map { layer ->
             val chain = layer.filters.map { effect ->
                 if (effect.id in DENOISE_IDS) effect.withParam("strength", strength.toDouble()) else effect.raw
@@ -1362,6 +1397,24 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
+    /** A video's sound onto a sound lane of its own; the picture stays where it is, muted. */
+    fun detachAudio() {
+        val clip = selectedClip() ?: return
+        if (clip.kind != ClipKind.Video) return say("只有视频能提取音频。")
+        if (clip.muted) return say("这段视频的声音已经静音或提取过了。")
+        change("提取音频") {
+            val view = apply(Commands.detachAudio(clip.id))
+            val made = view.createdId
+            if (made == null) {
+                say("这一段没有可提取的声音。")
+            } else {
+                _ui.update { it.copy(selected = made) }
+                say("已提取音频，声音在音频轨，原视频已静音。一步撤销可还原。")
+            }
+            view
+        }
+    }
+
     private fun onReverse(event: JSONObject) {
         when (event.optString("event")) {
             "reverse.progress" -> _ui.update { ui ->
@@ -1432,9 +1485,34 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    fun setOpacity(opacity: Double) {
+    /** One voice preset in place of the last, or the voice back: [packageId] null is the original. */
+    fun setVoice(scope: ApplyScope, packageId: String?) {
         val clip = selectedClip() ?: return
-        change("不透明度") { apply(Commands.updateClip(clip.id, JSONObject().put("opacity", opacity.coerceIn(0.0, 1.0)))) }
+        val targets = scopedClips(scope, clip.id, sound = true)
+        if (targets.isEmpty()) return
+        val commands = targets.map { target ->
+            val chain = target.filters.filter { it.id !in VOICE_IDS }.map { it.raw }.toMutableList()
+            if (packageId != null) chain += AppliedEffect.fresh(packageId)
+            Commands.setChain(target.id, "filters", chain)
+        }
+        val name = packageId?.let { id -> VOICE_NAMES[id] } ?: "原声"
+        change("音色") {
+            apply(if (commands.size == 1) commands[0] else Commands.batch(commands)).also {
+                say(if (packageId == null) "已恢复原声。" else "音色已换成$name。")
+            }
+        }
+    }
+
+    fun setOpacity(scope: ApplyScope, opacity: Double) {
+        val clip = selectedClip() ?: return
+        val targets = scopedClips(scope, clip.id, sound = false).ifEmpty { listOf(clip) }
+        val value = opacity.coerceIn(0.0, 1.0)
+        val commands = targets.map { Commands.updateClip(it.id, JSONObject().put("opacity", value)) }
+        change("不透明度") {
+            apply(if (commands.size == 1) commands[0] else Commands.batch(commands)).also {
+                if (scope != ApplyScope.Clip) say("已把${scope.spoken}的不透明度调到 ${(value * 100).toInt()}%。")
+            }
+        }
     }
 
     fun setFades(scope: ApplyScope, fadeIn: Double, fadeOut: Double) {
@@ -1465,6 +1543,18 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun setLook(label: String, patch: JSONObject) {
         val clip = selectedClip() ?: return
         change(label) { apply(Commands.updateClip(clip.id, patch)) }
+    }
+
+    /** The same look change over a scope: a clip's crop over its lane or the film. */
+    fun setLook(scope: ApplyScope, label: String, patch: JSONObject) {
+        val clip = selectedClip() ?: return
+        val targets = scopedClips(scope, clip.id, sound = false).ifEmpty { listOf(clip) }
+        val commands = targets.map { Commands.updateClip(it.id, patch) }
+        change(label) {
+            apply(if (commands.size == 1) commands[0] else Commands.batch(commands)).also {
+                if (scope != ApplyScope.Clip) say("已改${scope.spoken}的${label}。")
+            }
+        }
     }
 
     fun toggleMute(scope: ApplyScope = ApplyScope.Clip) {
@@ -1499,20 +1589,35 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         change(if (muted) "静音轨道" else "取消静音轨道") { apply(Commands.setTrackFlag(trackId, "muted", muted)) }
     }
 
-    fun flip() {
+    fun flip(scope: ApplyScope = ApplyScope.Clip) {
         val clip = selectedClip() ?: return
-        change("翻转") { apply(Commands.updateClip(clip.id, JSONObject().put("flipH", !clip.flipH))) }
+        val targets = scopedClips(scope, clip.id, sound = false).ifEmpty { listOf(clip) }
+        val commands = targets.map { Commands.updateClip(it.id, JSONObject().put("flipH", !it.flipH)) }
+        change("翻转") {
+            apply(if (commands.size == 1) commands[0] else Commands.batch(commands)).also {
+                if (scope != ApplyScope.Clip) say("已把${scope.spoken}的 ${commands.size} 段画面水平翻转。")
+            }
+        }
     }
 
     /**
      * A picture placed on the preview: `setClipTransform`, one undo step
      * at the end of the gesture. Scale over the fitted size, offsets as
-     * fractions of the frame, clockwise degrees.
+     * fractions of the frame, clockwise degrees. A wider scope writes the
+     * same placement onto the clips there; keys stay on the named clip.
      */
-    fun setTransform(clipId: String, scale: Double, offsetX: Double, offsetY: Double, rotation: Double) {
+    fun setTransform(
+        clipId: String,
+        scale: Double,
+        offsetX: Double,
+        offsetY: Double,
+        rotation: Double,
+        scope: ApplyScope = ApplyScope.Clip,
+    ) {
         val clip = _ui.value.view?.clip(clipId)
+        val targets = scopedClips(scope, clipId, sound = false).ifEmpty { listOfNotNull(clip) }
         change("移动") {
-            val commands = mutableListOf(Commands.setClipTransform(clipId, scale, offsetX, offsetY, rotation))
+            val commands = targets.map { Commands.setClipTransform(it.id, scale, offsetX, offsetY, rotation) }.toMutableList()
             // A keyed number plays its keys, not the base: a drag keys the playhead too.
             if (clip != null && clip.duration > 0) {
                 val at = (playhead.value - clip.start) / clip.duration
@@ -1527,13 +1632,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     }
                 }
             }
-            apply(Commands.batch(commands))
+            apply(if (commands.size == 1) commands[0] else Commands.batch(commands))
         }
     }
 
-    fun resetTransform() {
+    fun resetTransform(scope: ApplyScope = ApplyScope.Clip) {
         val clip = selectedClip() ?: return
-        setTransform(clip.id, 1.0, 0.0, 0.0, 0.0)
+        setTransform(clip.id, 1.0, 0.0, 0.0, 0.0, scope)
     }
 
     /**
@@ -1626,7 +1731,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /**
      * The clip under the playhead on [trackId], selected: the Edit tool.
      * With no track named, the pictures come first and the hidden
-     * treatments are never picked: they cannot show as selected.
+     * treatments are never picked: they cannot show as selected. A
+     * playhead in a gap selects nothing and says so, rather than
+     * jumping to a neighbouring clip.
      */
     fun selectAtPlayhead(trackId: String?) {
         val view = _ui.value.view ?: return
@@ -1634,13 +1741,12 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val at = playhead.value
         fun pick(clips: List<Clip>): Clip? =
             clips.firstOrNull { at >= it.start && at < it.end }
-                ?: clips.minByOrNull { kotlin.math.abs(it.start - at) }
         val lane = visible.clips.filter { trackId == null || it.trackId == trackId }
         val mainId = visible.tracks.getOrNull(mainTrackIndex(visible))?.id
         val chosen = pick(if (trackId == null) lane.filter { it.trackId == mainId } else lane)
             ?: pick(lane)
         if (chosen == null) {
-            say("时间轴上还没有片段。")
+            if (view.clips.isEmpty()) say("时间轴上还没有片段。") else say("播放头这里没有片段。")
             return
         }
         select(chosen.id)

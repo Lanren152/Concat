@@ -290,7 +290,7 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
                 TextButton(
                     onClick = { editor.removeLink(clip.id, field, index) },
                     modifier = Modifier.semantics { contentDescription = "移除$name" },
-                ) { Text("移除") }
+                ) { Text("移除", modifier = Modifier.clearAndSetSemantics {}) }
             }
         }
         val params = pkg?.params?.filter { it.sliderable }.orEmpty()

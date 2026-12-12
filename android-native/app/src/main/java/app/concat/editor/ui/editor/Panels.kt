@@ -138,7 +138,7 @@ fun SpeedPanel(
             label = { it.first },
             onSelect = { (_, curve) -> onCurve(curve) },
         )
-        if (clip.speedCurve.isNotEmpty()) PanelLabel("现在是曲线；拖速度或点速度档会退回匀速。")
+        if (clip.speedCurve.isNotEmpty()) PanelLabel("当前是变速曲线；拖动速度或选速度档会恢复匀速。")
         if (clip.kind.hasSound) {
             SectionLabel("音调")
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -168,8 +168,8 @@ fun FreezePanel(onApply: (Double) -> Boolean, onClose: () -> Unit) {
         // with the reason said, instead of closing on a no-op.
         if (onApply(seconds.toDouble())) onClose()
     }) {
-        PanelLabel("播放头停住的那一帧，按选定时长接在片段后面。")
-        ValueSlider("时长", seconds, 0.2f..10f, { "%.1fs".format(it) }, onChange = { seconds = it })
+        PanelLabel("定格播放头所在的一帧，生成一段静止画面接在片段后面。")
+        ValueSlider("定格时长", seconds, 0.2f..10f, { "%.1fs".format(it) }, onChange = { seconds = it })
     }
 }
 
@@ -231,17 +231,29 @@ fun KeyframePanel(
                         onToggle(property, ease)
                     },
                     modifier = Modifier.semantics { contentDescription = "$label ${if (here) "删这点" else "打点"}" },
-                ) { Text(if (here) "删这点" else "打点") }
+                ) { Text(if (here) "删这点" else "打点", modifier = Modifier.clearAndSetSemantics {}) }
                 if (keys.isNotEmpty()) {
                     androidx.compose.material3.TextButton(
                         onClick = { onClear(property) },
                         modifier = Modifier.semantics { contentDescription = "$label 清空" },
-                    ) { Text("清空") }
+                    ) { Text("清空", modifier = Modifier.clearAndSetSemantics {}) }
                 }
             }
         }
     }
 }
+
+/** The voice-change presets a clip's own sound offers; the first is its own voice. */
+private val VOICE_PRESETS = listOf(
+    null to "原声",
+    "concat.chipmunk" to "花栗鼠",
+    "concat.deep" to "低沉",
+    "concat.robot" to "机器人",
+    "concat.telephone" to "电话",
+    "concat.radio" to "广播",
+)
+
+private val VOICE_FILTER_IDS = VOICE_PRESETS.mapNotNull { it.first }.toSet()
 
 /** One clip's sound: gain, mute, and the ramps at its ends. */
 @Composable
@@ -250,6 +262,7 @@ fun ClipAudioPanel(
     onVolume: (ApplyScope, Double) -> Unit,
     onMute: (ApplyScope) -> Unit,
     onFades: (ApplyScope, Double, Double) -> Unit,
+    onVoice: (ApplyScope, String?) -> Unit,
     onClose: () -> Unit,
 ) {
     var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
@@ -257,6 +270,7 @@ fun ClipAudioPanel(
     val most = (clip.duration / 2).coerceIn(0.1, 5.0).toFloat()
     var fadeIn by remember(clip.id) { mutableFloatStateOf(clip.fadeIn.toFloat().coerceAtMost(most)) }
     var fadeOut by remember(clip.id) { mutableFloatStateOf(clip.fadeOut.toFloat().coerceAtMost(most)) }
+    val voice = clip.filters.firstOrNull { it.id in VOICE_FILTER_IDS }?.id
     ToolPanel(
         "片段声音",
         onClose = onClose,
@@ -276,6 +290,14 @@ fun ClipAudioPanel(
         ToggleChip("静音此片段", checked = clip.muted, onToggle = { onMute(scope) })
         ValueSlider("淡入", fadeIn, 0f..most, { "%.1fs".format(it) }, onChange = { fadeIn = it }, onDone = { onFades(scope, fadeIn.toDouble(), fadeOut.toDouble()) })
         ValueSlider("淡出", fadeOut, 0f..most, { "%.1fs".format(it) }, onChange = { fadeOut = it }, onDone = { onFades(scope, fadeIn.toDouble(), fadeOut.toDouble()) })
+        SectionLabel("变声（音色）")
+        OptionRow(
+            options = VOICE_PRESETS,
+            selected = VOICE_PRESETS.firstOrNull { (id, _) -> id == voice },
+            label = { it.second },
+            onSelect = { (id, _) -> onVoice(scope, id) },
+        )
+        PanelLabel("选中的音色会替换上一个，参数可在「效果与滤镜 → 已加效果」里细调；选「原声」还原。")
         PanelLabel("范围选「本轨」或「全片」，一次改完同一条轨或整片的所有声音，一步撤销。")
     }
 }
@@ -284,64 +306,70 @@ fun ClipAudioPanel(
 @Composable
 fun TransformPanel(
     clip: Clip,
-    onTransform: (Double, Double, Double, Double) -> Unit,
-    onOpacity: (Double) -> Unit,
-    onFlip: () -> Unit,
-    onReset: () -> Unit,
+    onTransform: (ApplyScope, Double, Double, Double, Double) -> Unit,
+    onOpacity: (ApplyScope, Double) -> Unit,
+    onFlip: (ApplyScope) -> Unit,
+    onReset: (ApplyScope) -> Unit,
     onClose: () -> Unit,
 ) {
+    var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
     var scale by remember(clip.id, clip.scale) { mutableFloatStateOf(clip.scale.toFloat()) }
     var x by remember(clip.id, clip.offsetX) { mutableFloatStateOf(clip.offsetX.toFloat()) }
     var y by remember(clip.id, clip.offsetY) { mutableFloatStateOf(clip.offsetY.toFloat()) }
     var turn by remember(clip.id, clip.rotation) { mutableFloatStateOf(clip.rotation.toFloat()) }
-    fun send() = onTransform(scale.toDouble(), x.toDouble(), y.toDouble(), turn.toDouble())
-    ToolPanel("画面变换", onClose = onClose) {
+    fun send() = onTransform(scope, scale.toDouble(), x.toDouble(), y.toDouble(), turn.toDouble())
+    ToolPanel(
+        "画面变换",
+        onClose = onClose,
+        scope = "作用于：${scope.spoken}的画面",
+    ) {
+        ScopePicker(scope) { scope = it }
         ValueSlider("缩放", scale, 0.2f..3f, { "${(it * 100).toInt()}%" }, onChange = { scale = it }, onDone = { send() })
         ValueSlider("横向位置", x, -1f..1f, { "${(it * 100).toInt()}%" }, onChange = { x = it }, onDone = { send() })
         ValueSlider("纵向位置", y, -1f..1f, { "${(it * 100).toInt()}%" }, onChange = { y = it }, onDone = { send() })
         ValueSlider("旋转", turn, -180f..180f, { "${it.toInt()}°" }, onChange = { turn = it }, onDone = { send() })
         var opacity by remember(clip.id, clip.opacity) { mutableFloatStateOf(clip.opacity.toFloat()) }
-        ValueSlider("不透明度", opacity, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { opacity = it }, onDone = { onOpacity(opacity.toDouble()) })
+        ValueSlider("不透明度", opacity, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { opacity = it }, onDone = { onOpacity(scope, opacity.toDouble()) })
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             if (clip.kind == ClipKind.Video || clip.kind == ClipKind.Image) {
-                ChoiceChip(if (clip.flipH) "取消水平翻转" else "水平翻转", selected = clip.flipH, onClick = onFlip, action = true)
+                ChoiceChip(if (clip.flipH) "取消水平翻转" else "水平翻转", selected = clip.flipH, onClick = { onFlip(scope) }, action = true)
             }
-            ChoiceChip("重置画面变换", selected = false, onClick = onReset, action = true)
+            ChoiceChip("重置画面变换", selected = false, onClick = { onReset(scope) }, action = true)
         }
         PanelLabel("位置和旋转按画面比例算；播放头同时有这些属性的关键帧时，改的是那一帧的值。")
     }
 }
 
-/** Noise reduction across every sound in the project: an explicit switch, then scope and strength. */
+/** Noise reduction over a chosen scope: an explicit switch, then strength. */
 @Composable
 fun DenoisePanel(
-    enabled: Boolean,
+    covers: Map<ApplyScope, Boolean>,
+    strengths: Map<ApplyScope, Int>,
     working: Boolean,
-    strength: Int,
-    onApply: (Int) -> Unit,
+    onApply: (ApplyScope, Int) -> Unit,
     onToggle: (ApplyScope) -> Unit,
     onClose: () -> Unit,
+    defaultScope: ApplyScope = ApplyScope.Film,
 ) {
-    var value by remember(enabled) { mutableFloatStateOf(strength.toFloat()) }
-    var scope by remember { mutableStateOf(ApplyScope.Film) }
+    var scope by remember { mutableStateOf(defaultScope) }
+    var value by remember(scope) { mutableFloatStateOf((strengths[scope] ?: 50).toFloat()) }
+    val enabled = covers[scope] == true
     ToolPanel(
         "降噪",
         onClose = onClose,
-        scope = if (enabled) "作用于：已开启的降噪段（关掉可整段取消）" else "作用于：按下面选的范围开启",
+        scope = "作用于：按下面选的范围开启或关闭",
     ) {
-        if (!enabled) {
-            ScopePicker(scope) { scope = it }
-        }
+        ScopePicker(scope) { scope = it }
         ToggleChip("降噪", checked = enabled, onToggle = { onToggle(scope) })
         if (enabled) {
             if (working) {
                 Text("正在处理声音…处理完自动换上，这期间的预览还是原声。", style = ConcatType.body, color = ConcatColors.fg)
             }
-            Text("DeepFilterNet3 在混好的声音上跑，预览和导出同一个结果；改强度会重新处理一遍声音。", style = ConcatType.body, color = ConcatColors.fgMuted)
-            ValueSlider("降噪强度", value, 0f..100f, { "${it.toInt()}%" }, onChange = { value = it }, steps = 19, onDone = { onApply(value.toInt()) })
-            Text("强度越高噪声压得越干净，很低时会留下一点底噪。", style = ConcatType.body, color = ConcatColors.fgMuted)
+            Text("降噪在混好的声音上处理，预览和导出结果一致；改强度会重新处理一遍声音。", style = ConcatType.body, color = ConcatColors.fgMuted)
+            ValueSlider("降噪强度", value, 0f..100f, { "${it.toInt()}%" }, onChange = { value = it }, steps = 19, onDone = { onApply(scope, value.toInt()) })
+            Text("强度越高噪声压得越干净；强度越低，保留的原声和底噪越多。", style = ConcatType.body, color = ConcatColors.fgMuted)
         } else {
-            PanelLabel("选「当前片段」只处理这一段，「本轨」处理这条轨上所有声音，「全片」处理整条时间轴。")
+            PanelLabel("选「当前」只处理选中的这一段声音，「本轨」处理这条轨上的全部声音，「全片」处理整条时间轴。")
         }
     }
 }
@@ -786,7 +814,7 @@ fun AspectPanel(view: ProjectView, onPick: (AspectChoice) -> Unit, onClose: () -
                                 .border(2.dp, if (picked) ConcatColors.accent else ConcatColors.fgMuted, RoundedCornerShape(4.dp)),
                         )
                     }
-                    Text(choice.label, style = ConcatType.caption, color = if (picked) ConcatColors.accent else ConcatColors.fg)
+                    Text(choice.label, style = ConcatType.caption, color = if (picked) ConcatColors.accent else ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
                 }
             }
         }

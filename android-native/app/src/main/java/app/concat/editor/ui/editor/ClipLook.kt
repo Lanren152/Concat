@@ -16,9 +16,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import app.concat.editor.api.Clip
+import app.concat.editor.ui.components.ApplyScope
 import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.OptionRow
 import app.concat.editor.ui.components.PanelLabel
+import app.concat.editor.ui.components.ScopePicker
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.theme.Spacing
@@ -45,7 +47,8 @@ private fun JSONObject?.number(name: String, default: Double): Double =
  * stops short of meeting its opposite, so something is always left.
  */
 @Composable
-fun CropPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
+fun CropPanel(clip: Clip, onApply: (ApplyScope, JSONObject) -> Unit, onClose: () -> Unit) {
+    var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
     val crop = clip.crop
     var left by remember(clip.id) { mutableFloatStateOf(crop.number("left", 0.0).toFloat()) }
     var top by remember(clip.id) { mutableFloatStateOf(crop.number("top", 0.0).toFloat()) }
@@ -54,6 +57,7 @@ fun CropPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
     fun send() {
         val none = left <= 0f && top <= 0f && right <= 0f && bottom <= 0f
         onApply(
+            scope,
             JSONObject().put(
                 "crop",
                 if (none) JSONObject.NULL
@@ -68,6 +72,7 @@ fun CropPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
     ToolPanel(
         "画面裁剪",
         onClose = onClose,
+        scope = "作用于：${scope.spoken}的画面",
         actions = {
             ChoiceChip("重置", false, onClick = {
                 left = 0f; top = 0f; right = 0f; bottom = 0f
@@ -75,6 +80,7 @@ fun CropPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
             }, action = true)
         },
     ) {
+        ScopePicker(scope) { scope = it }
         ValueSlider("左", left, room(right), ::percent, onChange = { left = it }, onDone = ::send)
         ValueSlider("右", right, room(left), ::percent, onChange = { right = it }, onDone = ::send)
         ValueSlider("上", top, room(bottom), ::percent, onChange = { top = it }, onDone = ::send)

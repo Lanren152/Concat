@@ -51,7 +51,7 @@ fun PresetsPanel(
     ToolPanel(
         "内置素材",
         onClose = onClose,
-        scope = "作用于：画面放在播放头，后面的片段顺延；声音落在播放头的音频轨",
+        scope = "作用于：画面接在播放头，后面的片段顺延；声音放在播放头处的音频轨",
     ) {
         SectionLabel("纯色画面")
         PanelLabel("按工程画布尺寸生成一张图，时长 5 秒起，可拉长。")
@@ -95,7 +95,7 @@ private fun PresetRow(preset: Preset, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(preset.title, style = ConcatType.label, color = ConcatColors.fg)
+            Text(preset.title, style = ConcatType.label, color = ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
             Text(
                 preset.note,
                 style = ConcatType.caption,

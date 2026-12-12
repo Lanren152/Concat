@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -226,7 +227,7 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
                     ) { Text("录音", fontWeight = FontWeight.Bold) }
                 }
                 is VoiceoverState.CountIn -> {
-                    Text("${state.seconds}", fontSize = 64.sp, fontWeight = FontWeight.Bold, color = Palette.text, modifier = Modifier.semantics {
+                    Text("${state.seconds}", fontSize = 64.sp, fontWeight = FontWeight.Bold, color = Palette.text, modifier = Modifier.clearAndSetSemantics {
                         liveRegion = LiveRegionMode.Polite
                         contentDescription = "${state.seconds} 秒后开始录音"
                     })

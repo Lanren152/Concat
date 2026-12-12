@@ -115,6 +115,7 @@ import app.concat.editor.api.MediaItem
 import app.concat.editor.api.ProjectView
 import app.concat.editor.concat
 import app.concat.editor.ui.components.AccentButton
+import app.concat.editor.ui.components.ApplyScope
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.IconAction
 import app.concat.editor.ui.components.LocalPanelChrome
@@ -342,7 +343,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     val panelScope: String? = selected?.let { clip ->
         val fps = view?.fps ?: 30.0
         if (captionIndex >= 0) {
-            "作用于：第 ${captionIndex + 1} 句字幕（只改这一句，不动整轨样式）"
+            "作用于：第 ${captionIndex + 1} 句字幕（只改这一句，不改全部字幕的样式）"
         } else {
             "作用于：当前${selectedKind}片段「${(view?.let { clipLabel(it, clip) } ?: clip.name).take(16)}」 · ${timecode(clip.start, fps)}–${timecode(clip.end, fps)}"
         }
@@ -367,7 +368,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     val panelContent: @Composable (Panel?) -> Unit = { which ->
         when (which) {
             Panel.Speed -> selected?.let { clip -> SpeedPanel(clip, { s, k -> model.setSpeed(s, k) }, model::setSpeedCurve, closePanel) }
-            Panel.ClipAudio -> selected?.let { clip -> ClipAudioPanel(clip, model::setVolume, model::toggleMute, model::setFades, closePanel) }
+            Panel.ClipAudio -> selected?.let { clip -> ClipAudioPanel(clip, model::setVolume, model::toggleMute, model::setFades, model::setVoice, closePanel) }
             Panel.ClipTiming -> selected?.let { clip ->
                 ClipTimingPanel(
                     clip,
@@ -384,7 +385,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             Panel.Transform -> selected?.let { clip ->
                 TransformPanel(
                     clip,
-                    { scale, x, y, turn -> model.setTransform(clip.id, scale, x, y, turn) },
+                    { scope, scale, x, y, turn -> model.setTransform(clip.id, scale, x, y, turn, scope) },
                     model::setOpacity,
                     model::flip,
                     model::resetTransform,
@@ -403,7 +404,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     closePanel,
                 )
             }
-            Panel.Crop -> selected?.let { CropPanel(it, { patch -> model.setLook("裁剪", patch) }, closePanel) }
+            Panel.Crop -> selected?.let { CropPanel(it, { scope, patch -> model.setLook(scope, "裁剪", patch) }, closePanel) }
             Panel.Mask -> selected?.let { MaskPanel(it, maskLayer, { l -> maskLayer = l }, { patch -> model.setLook("蒙版", patch) }, closePanel) }
             Panel.Cutout -> selected?.let { CutoutSheet(cutout, model, it, closePanel, onBrush = { brushClip = it }) }
             Panel.Animation -> selected?.let { AnimationPanel(it, { patch -> model.setLook("动画", patch) }, closePanel) }
@@ -467,12 +468,13 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             )
             Panel.Voiceover -> VoiceoverSheet(voiceover, model, onDismiss = closePanel)
             Panel.Denoise -> DenoisePanel(
-                enabled = model.denoiseLayer() != null,
+                covers = ApplyScope.entries.associateWith { model.denoiseCovers(it) },
+                strengths = ApplyScope.entries.associateWith { model.denoiseStrength(it) },
                 working = ui.soundMixing,
-                strength = model.denoiseStrength(),
                 onApply = model::setDenoiseStrength,
                 onToggle = model::toggleDenoise,
                 onClose = closePanel,
+                defaultScope = if (selected != null) ApplyScope.Clip else ApplyScope.Film,
             )
             null -> Unit
         }
@@ -540,7 +542,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                         color = ConcatColors.fg,
                         // The progress speaks; the cancel beside it stays a
                         // button of its own, not part of the announcement.
-                        modifier = Modifier.semantics {
+                        modifier = Modifier.clearAndSetSemantics {
                             liveRegion = LiveRegionMode.Polite
                             contentDescription = "正在倒放，$pct%"
                         },
@@ -1171,8 +1173,8 @@ private fun ListSheet(title: String, scope: String, entries: List<SheetEntry>, o
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(entry.label, style = ConcatType.label, color = ConcatColors.fg)
-                        Text(entry.hint, style = ConcatType.caption, color = ConcatColors.fgMuted, maxLines = 2)
+                        Text(entry.label, style = ConcatType.label, color = ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
+                        Text(entry.hint, style = ConcatType.caption, color = ConcatColors.fgMuted, maxLines = 2, modifier = Modifier.clearAndSetSemantics {})
                     }
                     ConcatIcon(ConcatIcons.ChevronRight, tint = ConcatColors.fgMuted, size = 18.dp)
                 }
@@ -1297,7 +1299,7 @@ private fun toolsFor(
     if (selected == null) {
         return listOf(
             Tool(ConcatIcons.Import, "添加素材", onClick = a.openAddSheet),
-            Tool(ConcatIcons.Rows, "整轨字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
+            Tool(ConcatIcons.Rows, "字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions), hint = "识别声音、改字，以及全部字幕的样式。"),
             Tool(ConcatIcons.Mic, "文字朗读", active = panel == Panel.Speech, onClick = { a.openSpeech(null) }),
             Tool(ConcatIcons.Waveform, "降噪", active = panel == Panel.Denoise, onClick = open(Panel.Denoise)),
             Tool(ConcatIcons.Slot, "画布与项目", onClick = a.openCanvasSheet),
@@ -1322,7 +1324,7 @@ private fun toolsFor(
             Tool(ConcatIcons.Rows, "调这句时间", active = panel == Panel.ClipTiming, onClick = open(Panel.ClipTiming)),
             Tool(ConcatIcons.Trash, "删除这句", onClick = { m.deleteCaption(selected.id) }),
             Tool(ConcatIcons.Mic, "朗读这句", active = panel == Panel.Speech, onClick = { a.openSpeech(selected.id) }),
-            Tool(ConcatIcons.Rows, "整轨字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions)),
+            Tool(ConcatIcons.Rows, "字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions), hint = "识别声音、改字，以及全部字幕的样式。"),
         )
     }
 
@@ -1351,7 +1353,10 @@ private fun toolsFor(
             add(Tool(ConcatIcons.SpeedConstant, "变速与曲线", active = panel == Panel.Speed, onClick = open(Panel.Speed), group = GROUP_CUT, hint = "改倍速，或选一条快慢曲线。"))
         }
         if (selected.kind == ClipKind.Video) {
-            add(Tool(ConcatIcons.Pause, "定格画面", active = panel == Panel.Freeze, onClick = open(Panel.Freeze), group = GROUP_CUT, hint = "把播放头这一帧接成静止片段。"))
+            add(Tool(ConcatIcons.Pause, "定格画面", active = panel == Panel.Freeze, onClick = open(Panel.Freeze), group = GROUP_CUT, hint = "把播放头所在的一帧接成静止画面。"))
+            if (!selected.muted) {
+                add(Tool(ConcatIcons.Volume, "提取音频", onClick = m::detachAudio, group = GROUP_CUT, hint = "把这段视频的声音拆到音频轨，画面留在原处。"))
+            }
         }
         if (selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio) {
             val running = a.reversing
@@ -1385,6 +1390,9 @@ private fun toolsFor(
             add(Tool(ConcatIcons.Keyframe, "属性关键帧", active = panel == Panel.Keyframes, onClick = open(Panel.Keyframes), group = GROUP_LOOK, hint = "给缩放、位置、旋转、不透明度打点。"))
         }
         add(Tool(ConcatIcons.Sparkle, "效果与滤镜", active = panel == Panel.Effects, onClick = open(Panel.Effects), group = GROUP_LOOK, hint = "滤镜、画面特效与音频特效，面板里切换。"))
+        if (selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio) {
+            add(Tool(ConcatIcons.Waveform, "降噪", active = panel == Panel.Denoise, onClick = open(Panel.Denoise), group = GROUP_LOOK, hint = "处理这段的声音，可选当前、本轨或全片。"))
+        }
         if (picture && selected.trackId == mainTrackId) {
             // Only a clip whose predecessor ends exactly where it starts has a
             // seam to put a transition on.
