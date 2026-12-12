@@ -235,9 +235,9 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
                 }
                 val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
                 val size = "${(audio.size + 1023) / 1024} KB"
-                val note = if (linked) "已替换朗读音频$howLong（$size），放在原处。" else "已生成微软语音$howLong（$size），放在播放头处。"
+                val note = if (linked) "已替换朗读音频$howLong（$size），放在原处。" else "已生成微软语音$howLong（$size），放在当前位置。"
                 _ui.update { it.copy(running = false, text = "", stage = "", note = note, linked = target != null, stale = false) }
-                editor.announce(if (linked) "朗读音频已替换$howLong。" else "微软语音已生成$howLong，已放到播放头位置。")
+                editor.announce(if (linked) "朗读音频已替换$howLong。" else "微软语音已生成$howLong，已放到当前位置。")
                 finished?.invoke()
                 finished = null
             } catch (error: CancellationException) {
@@ -286,9 +286,9 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
                     editor.placeSoundBytes(bytes, "wav", at, "朗读", "微软离线")
                 }
                 val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
-                val note = if (linked) "已替换朗读音频$howLong，放在原处。" else "已用微软离线语音生成$howLong，放在播放头处。"
+                val note = if (linked) "已替换朗读音频$howLong，放在原处。" else "已用微软离线语音生成$howLong，放在当前位置。"
                 _ui.update { it.copy(running = false, text = "", stage = "", note = note, linked = target != null, stale = false) }
-                editor.announce(if (linked) "朗读音频已替换$howLong。" else "微软离线语音已生成$howLong，已放到播放头位置。")
+                editor.announce(if (linked) "朗读音频已替换$howLong。" else "微软离线语音已生成$howLong，已放到当前位置。")
                 finished?.invoke()
                 finished = null
             } catch (error: CancellationException) {
@@ -352,9 +352,9 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
                 }
                 val howLong = if (seconds >= 0.5) "，时长 ${seconds.roundToInt()} 秒" else ""
                 val size = "${(audio.size + 1023) / 1024} KB"
-                val note = if (linked) "已替换朗读音频$howLong（$size），放在原处。" else "已生成云端语音$howLong（$size），放在播放头处。"
+                val note = if (linked) "已替换朗读音频$howLong（$size），放在原处。" else "已生成云端语音$howLong（$size），放在当前位置。"
                 _ui.update { it.copy(running = false, text = "", stage = "", note = note, linked = target != null, stale = false) }
-                editor.announce(if (linked) "朗读音频已替换$howLong。" else "云端语音已生成$howLong，已放到播放头位置。")
+                editor.announce(if (linked) "朗读音频已替换$howLong。" else "云端语音已生成$howLong，已放到当前位置。")
                 finished?.invoke()
                 finished = null
             } catch (error: CancellationException) {
@@ -564,7 +564,7 @@ fun SpeechSheet(
         scope = if (textClipId != null) {
             "作用于：当前文字片段（换音色会替换它下面已有的朗读）"
         } else {
-            "作用于：当前项目（朗读音频放在播放头）"
+            "作用于：当前项目（朗读音频放在当前位置）"
         },
     ) {
         Column(

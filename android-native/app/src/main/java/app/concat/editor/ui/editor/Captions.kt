@@ -790,8 +790,8 @@ private fun ColumnScope.CaptionList(
                         StepAdjustButton("开始 +0.1", "第 ${index + 1} 句：开始加 0.1 秒") { onShift(clip, 0.1) }
                         TextButton(
                             onClick = { onFromPlayhead(clip) },
-                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：用播放头时间" },
-                        ) { Text("用播放头", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
+                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：用播放位置的时间" },
+                        ) { Text("用当前位置", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         StepAdjustButton("时长 −0.1", "第 ${index + 1} 句：时长减 0.1 秒") { onLength(clip, -0.1) }
@@ -809,7 +809,7 @@ private fun ColumnScope.CaptionList(
                             ) { Text("合并下一句", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                         }
                     }
-                    SectionLabel("播放头在 ${timecode(playhead, fps)}。")
+                    SectionLabel("播放位置在 ${timecode(playhead, fps)}。")
                 }
                 if (editing == clip.id) {
                     OutlinedTextField(

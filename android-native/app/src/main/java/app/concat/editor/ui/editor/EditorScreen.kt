@@ -834,7 +834,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     addSheet = false
                     addToMain()
                 },
-                SheetEntry("画中画素材", "放到播放头处的上层轨") {
+                SheetEntry("画中画素材", "放到当前位置的上层轨") {
                     addSheet = false
                     insertAt = ui.position
                     pickingOverlay = true
@@ -848,11 +848,11 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     addSheet = false
                     panel = Panel.Voiceover
                 },
-                SheetEntry("图形贴纸", "方形、圆形、箭头等，放在播放头") {
+                SheetEntry("图形贴纸", "方形、圆形、箭头等，放在当前位置") {
                     addSheet = false
                     panel = Panel.Stickers
                 },
-                SheetEntry("新建文字", "在播放头放一条文字片段") {
+                SheetEntry("新建文字", "在当前位置放一条文字片段") {
                     addSheet = false
                     panel = Panel.TextNew
                 },
@@ -1353,7 +1353,7 @@ private fun toolsFor(
             add(Tool(ConcatIcons.SpeedConstant, "变速与曲线", active = panel == Panel.Speed, onClick = open(Panel.Speed), group = GROUP_CUT, hint = "改倍速，或选一条快慢曲线。"))
         }
         if (selected.kind == ClipKind.Video) {
-            add(Tool(ConcatIcons.Pause, "定格画面", active = panel == Panel.Freeze, onClick = open(Panel.Freeze), group = GROUP_CUT, hint = "把播放头所在的一帧接成静止画面。"))
+            add(Tool(ConcatIcons.Pause, "定格画面", active = panel == Panel.Freeze, onClick = open(Panel.Freeze), group = GROUP_CUT, hint = "把预览里现在这一帧做成静止画面。"))
             if (!selected.muted) {
                 add(Tool(ConcatIcons.Volume, "提取音频", onClick = m::detachAudio, group = GROUP_CUT, hint = "把这段视频的声音拆到音频轨，画面留在原处。"))
             }

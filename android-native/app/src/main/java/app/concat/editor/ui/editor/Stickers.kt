@@ -71,7 +71,7 @@ fun stickerName(card: ShapeCard): String = LOOKS[card.id]?.label ?: card.id
  */
 @Composable
 fun StickersPanel(cards: List<ShapeCard>, onPick: (ShapeCard) -> Unit, onClose: () -> Unit) {
-    ToolPanel("图形贴纸", onClose = onClose, scope = "作用于：当前项目（贴纸落在播放头处的上层轨）") {
+    ToolPanel("图形贴纸", onClose = onClose, scope = "作用于：当前项目（贴纸落在当前位置的上层轨）") {
         if (cards.isEmpty()) {
             PanelLabel("贴纸即将推出。")
             return@ToolPanel

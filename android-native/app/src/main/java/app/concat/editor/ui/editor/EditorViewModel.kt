@@ -1336,7 +1336,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val at = playhead.value
         val edge = 1.0 / (_ui.value.view?.fps ?: 30.0)
         if (at <= clip.start + edge || at >= clip.end - edge) {
-            say("把播放头移到片段内部再定格。")
+            say("把播放位置移到片段内部再定格。")
             return false
         }
         change("定格") {
@@ -1746,7 +1746,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val chosen = pick(if (trackId == null) lane.filter { it.trackId == mainId } else lane)
             ?: pick(lane)
         if (chosen == null) {
-            if (view.clips.isEmpty()) say("时间轴上还没有片段。") else say("播放头这里没有片段。")
+            if (view.clips.isEmpty()) say("时间轴上还没有片段。") else say("播放位置这里没有片段。")
             return
         }
         select(chosen.id)
@@ -1884,7 +1884,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun splitCaption(clipId: String, at: Double) {
         val clip = _ui.value.view?.clip(clipId) ?: return
         if (at <= clip.start + 0.05 || at >= clip.end - 0.05) {
-            say("播放头要落在这句字幕中间才能分开。")
+            say("播放位置要在这句字幕中间才能分开。")
             return
         }
         change("分割字幕") { apply(Commands.splitClips(listOf(clipId), at)) }

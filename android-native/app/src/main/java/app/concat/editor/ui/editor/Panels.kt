@@ -168,7 +168,7 @@ fun FreezePanel(onApply: (Double) -> Boolean, onClose: () -> Unit) {
         // with the reason said, instead of closing on a no-op.
         if (onApply(seconds.toDouble())) onClose()
     }) {
-        PanelLabel("定格播放头所在的一帧，生成一段静止画面接在片段后面。")
+        PanelLabel("把预览里现在显示的这一帧做成静止画面，接在片段后面。")
         ValueSlider("定格时长", seconds, 0.2f..10f, { "%.1fs".format(it) }, onChange = { seconds = it })
     }
 }
@@ -212,7 +212,7 @@ fun KeyframePanel(
 ) {
     var easeIndex by remember { mutableIntStateOf(0) }
     ToolPanel("属性关键帧", onClose = onClose) {
-        PanelLabel("播放头在片段 ${(at * 100).toInt()}% 处；每个属性单独打点。")
+        PanelLabel("播放位置在片段的 ${(at * 100).toInt()}% 处；每个属性单独打点。")
         SectionLabel("新点的缓动")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             for ((index, ease) in KEY_EASES.withIndex()) {
@@ -336,7 +336,7 @@ fun TransformPanel(
             }
             ChoiceChip("重置画面变换", selected = false, onClick = { onReset(scope) }, action = true)
         }
-        PanelLabel("位置和旋转按画面比例算；播放头同时有这些属性的关键帧时，改的是那一帧的值。")
+        PanelLabel("位置和旋转按画面比例算；播放位置同时有这些属性的关键帧时，改的是那一帧的值。")
     }
 }
 
@@ -450,7 +450,7 @@ fun TextPanel(
         onConfirm = ::save,
         onCancel = onClose,
         modifier = Modifier.imePadding(),
-        scope = if (existing == null) "作用于：新建文字片段（放在播放头）" else "作用于：当前文字片段「${existing.name.take(16)}」",
+        scope = if (existing == null) "作用于：新建文字片段（放在当前位置）" else "作用于：当前文字片段「${existing.name.take(16)}」",
     ) {
         BasicTextField(
             value = content,

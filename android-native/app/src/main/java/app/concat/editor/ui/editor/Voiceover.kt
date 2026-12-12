@@ -206,7 +206,7 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
         },
         scroll = false,
         padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-        scope = "作用于：当前项目（录音落在播放头处）",
+        scope = "作用于：当前项目（录音落在当前位置）",
     ) {
         Column(
             Modifier.fillMaxWidth().padding(16.dp),
@@ -218,7 +218,7 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
             }
             when (val state = ui.state) {
                 VoiceoverState.Idle -> {
-                    SectionLabel("从麦克风录音，落在播放头处。")
+                    SectionLabel("从麦克风录音，落在当前位置。")
                     Button(
                         onClick = ::begin,
                         shape = CircleShape,
