@@ -35,6 +35,8 @@ import app.concat.editor.ui.components.ApplyScope
 import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportPreset
 import app.concat.editor.models.sizeLabel
+import app.concat.editor.presets.Preset
+import app.concat.editor.presets.Presets
 import app.concat.editor.ui.spokenSeconds
 import java.io.File
 import java.io.IOException
@@ -1994,6 +1996,52 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             view.createdId?.let { id -> _ui.update { it.copy(selected = id) } }
             view
         }
+    }
+
+    /**
+     * A built-in picture (a test card) into the bin and onto the main
+     * track at the playhead, the clips after it pushed on; selected, and
+     * one undo takes it back.
+     */
+    fun addPresetPicture(preset: Preset) {
+        change("放入${preset.title}") {
+            val file = withContext(Dispatchers.IO) { Presets.file(app, preset) }
+            placePicturePreset(file)
+        }
+    }
+
+    /** A plain colour at the project's canvas size: the same path, a picture made on the spot. */
+    fun addSolidPicture(hex: String) {
+        change("放入纯色画面") {
+            val view = _ui.value.view ?: return@change null
+            val file = withContext(Dispatchers.IO) { Presets.solid(app, hex, view.width, view.height) }
+            placePicturePreset(file)
+        }
+    }
+
+    /**
+     * A built-in sound onto a sound lane at the playhead, named by what it
+     * is; the engine picks or makes the lane and one undo takes it back.
+     */
+    fun addPresetSound(preset: Preset) {
+        change("放入${preset.title}") {
+            val file = withContext(Dispatchers.IO) { Presets.file(app, preset) }
+            val landed = placeAudio(listOf(file.absolutePath), playhead.value, preset.title)
+            landed.createdId?.let { id -> _ui.update { it.copy(selected = id) } }
+            landed
+        }
+    }
+
+    /** Import by path (the preset file is already the app's own) and lay it at the playhead. */
+    private suspend fun placePicturePreset(file: File): ProjectView {
+        val imported = api.import(path, file.absolutePath)
+        val mediaId = imported.createdId
+            ?: imported.media.lastOrNull { it.path == file.absolutePath }?.id
+            ?: return imported
+        val mainId = imported.tracks.getOrNull(mainTrackIndex(imported))?.id
+        val placed = apply(Commands.addClipsInSequence(listOf(mediaId), playhead.value, mainId))
+        placed.createdId?.let { id -> _ui.update { it.copy(selected = id) } }
+        return placed
     }
 
     /**

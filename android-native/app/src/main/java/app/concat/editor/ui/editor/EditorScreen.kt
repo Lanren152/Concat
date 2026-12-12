@@ -139,7 +139,7 @@ import org.json.JSONObject
 private enum class Panel {
     Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, Animation, Freeze, Keyframes,
     TextNew, TextEdit, CaptionText, Effects, Transitions, TransitionDuration, Aspect, Background,
-    Captions, Speech, Voiceover, Stickers, Cover, Denoise,
+    Captions, Speech, Voiceover, Stickers, Presets, Cover, Denoise,
 }
 
 /**
@@ -447,6 +447,12 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 onClose = closePanel,
             )
             Panel.Stickers -> StickersPanel(ui.stickers, { card -> model.addSticker(card, stickerName(card)) }, closePanel)
+            Panel.Presets -> PresetsPanel(
+                onPicture = model::addPresetPicture,
+                onSolid = model::addSolidPicture,
+                onSound = model::addPresetSound,
+                onClose = closePanel,
+            )
             Panel.Captions -> CaptionsSheet(captions, model, preferClip = selected?.id, onDismiss = closePanel)
             Panel.Speech -> SpeechSheet(
                 speech,
@@ -847,6 +853,10 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 SheetEntry("新建文字", "在播放头放一条文字片段") {
                     addSheet = false
                     panel = Panel.TextNew
+                },
+                SheetEntry("内置素材", "纯黑、绿幕、彩条测试卡、电视雪花和几段音效") {
+                    addSheet = false
+                    panel = Panel.Presets
                 },
             ),
             onDismiss = { addSheet = false },
