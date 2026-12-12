@@ -1746,7 +1746,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val chosen = pick(if (trackId == null) lane.filter { it.trackId == mainId } else lane)
             ?: pick(lane)
         if (chosen == null) {
-            if (view.clips.isEmpty()) say("时间轴上还没有片段。") else say("播放位置这里没有片段。")
+            if (view.clips.isEmpty()) say("时间轴上还没有片段。") else say("预览这里没有片段。")
             return
         }
         select(chosen.id)

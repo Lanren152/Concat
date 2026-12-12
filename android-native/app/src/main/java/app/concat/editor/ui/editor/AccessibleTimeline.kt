@@ -126,7 +126,7 @@ fun AccessibleTimeline(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TrackToggle("添加素材", onAddMedia)
-            TrackToggle("选中当前位置的片段", onSelectAtPlayhead)
+            TrackToggle("选中预览片段", onSelectAtPlayhead, speak = "选中预览里正在显示的片段")
         }
         Row(
             Modifier.fillMaxWidth().padding(vertical = Spacing.xs),
