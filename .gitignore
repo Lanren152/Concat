@@ -64,3 +64,6 @@ audit/
 
 # Scratch output from agent sessions: logs, screenshots, downloaded models.
 /.agent-temp/
+
+# 构建产物 APK 只发 GitHub Releases（scripts/publish-apk.sh），不进 git
+/Concat*.apk
