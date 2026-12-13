@@ -885,41 +885,49 @@ private fun DrawScope.drawBadge(measurer: TextMeasurer, text: String, at: Offset
 
 /**
  * Square tiles of the clip's own frames, left to right at the lane's height,
- * each sampled from the strip where it falls in time.
+ * each sampled from the fixed window of the file it falls in. A window is
+ * loaded once and serves every clip that shows it, so trimming, moving and
+ * zooming never empty the strip.
  */
 private fun DrawScope.drawFilmstrip(media: MediaCache, file: String, clip: Clip, box: Rect, alpha: Float) {
     val tile = box.height
     val tilesWanted = ceil(box.width / tile).toInt().coerceAtLeast(1)
-    val count = MediaCache.bucket(tilesWanted).coerceAtMost(60)
+    val height = MediaCache.heightBucket(tile.roundToInt())
     val from = if (clip.kind == ClipKind.Image) 0.0 else clip.sourceStart
     val to = if (clip.kind == ClipKind.Image) 0.0 else clip.sourceStart + clip.duration * clip.speed
-    val key = StripKey(file, round2(from), round2(to), count, tile.roundToInt().coerceIn(16, 240))
-    val strip = media.strip(key) ?: return
-    // A nearest stand-in may hold another count; it says which.
-    val stripCount = max(1, strip.count)
-    val image = strip.image
-    val srcTileWidth = image.width / stripCount
-    val srcSide = min(srcTileWidth, image.height)
+    val span = to - from
     val first = max(0, floor((0f - box.left) / tile).toInt())
     val last = min(tilesWanted - 1, ceil((size.width - box.left) / tile).toInt())
     for (i in first..last) {
-        val dstLeft = box.left + i * tile
         val centreAt = ((i * tile + tile / 2f) / box.width).coerceIn(0f, 0.9999f)
-        val j = (centreAt * stripCount).toInt().coerceIn(0, stripCount - 1)
+        val t = from + centreAt * span
+        val key = if (span > 0.0) {
+            val start = MediaCache.windowStart(t)
+            StripKey(file, start, start + MediaCache.WINDOW_SECONDS, height)
+        } else {
+            StripKey(file, 0.0, 0.0, height)
+        }
+        val strip = media.strip(key) ?: continue
+        val stripSpan = strip.to - strip.from
+        val j = if (stripSpan > 0.0) {
+            (((t - strip.from) / stripSpan) * strip.count).toInt().coerceIn(0, strip.count - 1)
+        } else {
+            0
+        }
+        val srcTileWidth = strip.image.width / strip.count
+        val srcSide = min(srcTileWidth, strip.image.height)
         val srcX = j * srcTileWidth + (srcTileWidth - srcSide) / 2
-        val srcY = (image.height - srcSide) / 2
+        val srcY = (strip.image.height - srcSide) / 2
         drawImage(
-            image,
+            strip.image,
             srcOffset = IntOffset(srcX, srcY),
             srcSize = IntSize(srcSide, srcSide),
-            dstOffset = IntOffset(dstLeft.roundToInt(), box.top.roundToInt()),
+            dstOffset = IntOffset((box.left + i * tile).roundToInt(), box.top.roundToInt()),
             dstSize = IntSize(ceil(tile).toInt() + 1, box.height.roundToInt()),
             alpha = alpha,
         )
     }
 }
-
-private fun round2(value: Double) = (value * 100).roundToInt() / 100.0
 
 /** The clip's stretch of its file's loudness outline, mirrored about the lane's middle. */
 private fun DrawScope.drawWaveform(media: MediaCache, projectPath: String, file: String, clip: Clip, box: Rect, colour: Color) {

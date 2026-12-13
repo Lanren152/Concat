@@ -24,17 +24,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlin.math.ceil
+import kotlin.math.floor
 
-/** One strip as asked for: the file, the stretch of it, how many pictures and how tall. */
-data class StripKey(val file: String, val from: Double, val to: Double, val count: Int, val height: Int) {
-    /** The same strip at any count: what stands in while the right count loads. */
-    val range get() = RangeKey(file, from, to, height)
-}
+/**
+ * One strip as asked for: the file, a fixed window of its own time, and how
+ * tall. The window is aligned to [MediaCache.WINDOW_SECONDS], so trimming,
+ * moving or zooming a clip never changes the key - the same strip serves
+ * every clip that shows that stretch of the file.
+ */
+data class StripKey(val file: String, val from: Double, val to: Double, val height: Int)
 
-data class RangeKey(val file: String, val from: Double, val to: Double, val height: Int)
-
-/** A strip with the count it was made at: a stand-in holds another count than asked. */
-class Strip(val image: ImageBitmap, val count: Int)
+/** A strip with the stretch of source it covers and the count it was made at. */
+class Strip(val image: ImageBitmap, val count: Int, val from: Double, val to: Double)
 
 /**
  * The timeline's pictures and sound outlines (`media.filmstrip`,
@@ -56,9 +58,12 @@ class MediaCache(
     private val strips = object : LruCache<StripKey, Strip>(STRIP_BYTES) {
         override fun sizeOf(key: StripKey, value: Strip) = value.image.width * value.image.height * 4
     }
-    private val nearest = object : LruCache<RangeKey, Strip>(STRIP_BYTES / 4) {
-        override fun sizeOf(key: RangeKey, value: Strip) = value.image.width * value.image.height * 4
-    }
+    /**
+     * The last strip that landed for each file and height. A window not
+     * loaded yet draws this, its edge repeated, so a scroll or a zoom
+     * never leaves a hole where pictures were.
+     */
+    private val lastByFile = HashMap<String, Strip>()
     private val peaks = LruCache<String, Peaks>(48)
     private val pending = HashSet<Any>()
     /** When a failed ask may be tried again, and how many times it has failed. */
@@ -69,42 +74,42 @@ class MediaCache(
         if (disk != null) scope.launch(Dispatchers.IO) { prune(disk) }
     }
 
-    /** The strip for [key], or the nearest one held for the same stretch, or null while it loads. */
+    /**
+     * The strip for [key], or the file's last strip standing in while it
+     * loads. A window's key never changes with the clip, so a stretch of a
+     * file is loaded once and serves every clip that shows it.
+     */
     fun strip(key: StripKey): Strip? {
         strips.get(key)?.let { return it }
-        val standIn = nearest.get(key.range)
-        // Nothing stands in yet: ask for a coarse strip of the same stretch
-        // first, so the clip shows pictures in a fraction of the time; the
-        // draw that lands it asks for the fine count and replaces it.
-        val ask = if (standIn == null && key.count > COARSE) key.copy(count = COARSE) else key
-        if (ask !in pending && mayAsk(ask)) {
-            pending += ask
+        val standIn = lastByFile[fileKey(key)]
+        if (key !in pending && mayAsk(key)) {
+            pending += key
             scope.launch(Dispatchers.Main) {
                 var wait = 0L
                 try {
                     val started = SystemClock.uptimeMillis()
-                    val image = gate.withPermit { load(ask) }
+                    val image = gate.withPermit { load(key) }
                     val took = SystemClock.uptimeMillis() - started
                     if (took >= SLOW_ASK_MS) {
-                        note("filmstrip ${ask.file} ${ask.from}..${ask.to} took ${took}ms")
+                        note("filmstrip ${key.file} ${key.from}..${key.to} took ${took}ms")
                     }
                     if (image != null) {
-                        retry.remove(ask)
-                        val held = Strip(image, ask.count)
-                        strips.put(ask, held)
-                        nearest.put(ask.range, held)
+                        retry.remove(key)
+                        val held = Strip(image, tilesFor(key.to - key.from), key.from, key.to)
+                        strips.put(key, held)
+                        lastByFile[fileKey(key)] = held
                         version++
                     } else {
-                        wait = failed(ask)
+                        wait = failed(key)
                     }
                 } catch (error: Exception) {
                     // An engine without the method, a file that will not decode:
                     // the clip keeps its plain colour until a later try lands.
-                    Log.w(TAG, "no filmstrip for ${ask.file}: ${error.message}")
-                    note("filmstrip ${ask.file} failed: ${error.message}")
-                    wait = failed(ask)
+                    Log.w(TAG, "no filmstrip for ${key.file}: ${error.message}")
+                    note("filmstrip ${key.file} failed: ${error.message}")
+                    wait = failed(key)
                 } finally {
-                    pending -= ask
+                    pending -= key
                 }
                 if (wait > 0) {
                     // Nothing draws while paused; nudge the redraw that asks again.
@@ -167,7 +172,7 @@ class MediaCache(
             }
             if (held != null) return held
         }
-        val bytes = api.mediaFilmstrip(key.file, key.from, key.to, key.count, key.height)
+        val bytes = api.mediaFilmstrip(key.file, key.from, key.to, tilesFor(key.to - key.from), key.height)
         return withContext(Dispatchers.Default) {
             val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             if (image != null && file != null) {
@@ -185,7 +190,7 @@ class MediaCache(
     private fun diskFile(key: StripKey): File? {
         val dir = disk ?: return null
         val digest = MessageDigest.getInstance("SHA-1")
-            .digest("${key.file}|${key.from}|${key.to}|${key.count}|${key.height}".toByteArray())
+            .digest("${key.file}|${key.from}|${key.to}|${key.height}|v2".toByteArray())
         return File(dir, digest.joinToString("") { "%02x".format(it) } + ".png")
     }
 
@@ -213,12 +218,22 @@ class MediaCache(
         private const val SLOW_ASK_MS = 1500L
         const val PER_SECOND = 20
 
-        /** The strip counts asked for: a few sizes, so zooming reuses strips rather than asking anew at every step. */
-        private val COUNTS = intArrayOf(1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 60)
+        /** The source seconds one strip covers; clips reuse these windows. */
+        const val WINDOW_SECONDS = 6.0
 
-        /** The first strip asked for when nothing stands in: few tiles decode fast. */
-        private const val COARSE = 12
+        /** Pictures per second of source in a window. */
+        private const val TILES_PER_SECOND = 2.0
 
-        fun bucket(wanted: Int): Int = COUNTS.firstOrNull { it >= wanted } ?: COUNTS.last()
+        /** The start of the window that holds [seconds]. */
+        fun windowStart(seconds: Double): Double = floor(seconds / WINDOW_SECONDS) * WINDOW_SECONDS
+
+        /** A lane's height, bucketed so a pixel of layout does not refetch. */
+        fun heightBucket(height: Int): Int = ((height.coerceIn(16, 240) + 15) / 16) * 16
+
+        /** How many pictures a window of [span] seconds holds. */
+        private fun tilesFor(span: Double): Int =
+            if (span <= 0.0) 1 else ceil(span * TILES_PER_SECOND).toInt().coerceIn(1, 60)
+
+        private fun fileKey(key: StripKey) = "${key.file}|${key.height}"
     }
 }
