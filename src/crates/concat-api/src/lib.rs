@@ -811,6 +811,13 @@ impl Api {
             .ok_or_else(|| not_open(path));
         if closed.is_ok() {
             self.open.release(path);
+            // The project's warm decoders let go with it: the next
+            // project's preview needs the phone's few MediaCodec seats,
+            // and readers for the file just left would hold them (the
+            // export path does the same before its own decoders open).
+            concat_host::scheduler()
+                .pool()
+                .close_idle(std::time::Duration::ZERO);
         }
         closed
     }
