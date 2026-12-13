@@ -85,6 +85,7 @@ import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import org.json.JSONObject
 
 /*
@@ -332,6 +333,7 @@ private val VOICE_FILTER_IDS = VOICE_PRESETS.mapNotNull { it.first }.toSet()
 fun ClipAudioPanel(
     clip: Clip,
     onVolume: (ApplyScope, Double) -> Unit,
+    onPan: (ApplyScope, Double) -> Unit,
     onMute: (ApplyScope) -> Unit,
     onFades: (ApplyScope, Double, Double) -> Unit,
     onVoice: (ApplyScope, String?) -> Unit,
@@ -343,6 +345,7 @@ fun ClipAudioPanel(
 ) {
     var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
     var value by remember(clip.id) { mutableFloatStateOf(clip.volume.toFloat()) }
+    var pan by remember(clip.id, clip.pan) { mutableFloatStateOf(clip.pan.toFloat()) }
     val most = (clip.duration / 2).coerceIn(0.1, 5.0).toFloat()
     var fadeIn by remember(clip.id) { mutableFloatStateOf(clip.fadeIn.toFloat().coerceAtMost(most)) }
     var fadeOut by remember(clip.id) { mutableFloatStateOf(clip.fadeOut.toFloat().coerceAtMost(most)) }
@@ -377,6 +380,27 @@ fun ClipAudioPanel(
                 onVolume(scope, preset)
             },
         )
+        ValueSlider(
+            "左右平衡",
+            pan,
+            -1f..1f,
+            { panSpoken(it.toDouble()) },
+            onChange = { pan = it },
+            onDone = { onPan(scope, pan.toDouble()) },
+            stepSize = 0.05f,
+        )
+        ChoiceChip(
+            "居中",
+            selected = false,
+            onClick = {
+                if (abs(pan) >= 0.01f) {
+                    pan = 0f
+                    onPan(scope, 0.0)
+                }
+            },
+            action = true,
+            speak = "回到居中",
+        )
         ToggleChip("静音此片段", checked = clip.muted, onToggle = { onMute(scope) })
         ValueSlider("淡入", fadeIn, 0f..most, { "%.1fs".format(it) }, onChange = { fadeIn = it }, onDone = { onFades(scope, fadeIn.toDouble(), fadeOut.toDouble()) })
         ValueSlider("淡出", fadeOut, 0f..most, { "%.1fs".format(it) }, onChange = { fadeOut = it }, onDone = { onFades(scope, fadeIn.toDouble(), fadeOut.toDouble()) })
@@ -404,6 +428,16 @@ fun audioTrackLabel(track: AudioTrack, position: Int): String {
     return buildString {
         append("音轨 ").append(position + 1).append("，").append(name)
         if (channels.isNotEmpty()) append("，").append(channels)
+    }
+}
+
+/** A balance as a person hears it: centred, or a share to one side. */
+fun panSpoken(pan: Double): String {
+    val share = (abs(pan).coerceIn(0.0, 1.0) * 100).roundToInt()
+    return when {
+        share == 0 -> "居中"
+        pan < 0 -> "偏左 $share%"
+        else -> "偏右 $share%"
     }
 }
 

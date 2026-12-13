@@ -1619,6 +1619,9 @@ pub struct ClipPatch {
     /// Its gain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<f64>,
+    /// Its left/right balance, -1 left through 1 right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan: Option<f64>,
 }
 
 // ----- the commands --------------------------------------------------------
@@ -2431,6 +2434,10 @@ fn patch(item: &m::Item, model: &Model, patch: &ClipPatch) -> Result<doc::ItemPa
         volume: patch
             .volume
             .map(|v| finite(v, "volume").map(|v| v.max(0.0)))
+            .transpose()?,
+        pan: patch
+            .pan
+            .map(|p| finite(p, "pan").map(|p| p.clamp(-1.0, 1.0)))
             .transpose()?,
     })
 }

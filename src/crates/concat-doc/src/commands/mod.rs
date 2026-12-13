@@ -286,6 +286,8 @@ pub struct ItemPatch {
     pub cut_in: Option<Option<CutIn>>,
     /// Its gain; below zero is zero.
     pub volume: Option<f64>,
+    /// Its left/right balance, held to -1 (left) through 1 (right).
+    pub pan: Option<f64>,
 }
 
 /// One edit. Each is one transaction, and so one step of undo.
@@ -988,8 +990,17 @@ impl Command {
             Command::SetMediaColorRange { .. } => "Set colour range",
             Command::SetMediaBeats { .. } => "Mark beats",
             Command::Batch { commands } => match commands.as_slice() {
+                [] => "Edit",
                 [one] => return one.label(),
-                _ => "Edit",
+                [first, rest @ ..] => {
+                    // A scope change is one kind of edit over several clips;
+                    // name it by that kind rather than "Edit".
+                    let label = first.label();
+                    if rest.iter().all(|command| command.label() == label) {
+                        return label;
+                    }
+                    "Edit"
+                }
             },
             Command::AddClip { .. } | Command::AddClipAtFirstFree { .. } => "Add clip",
             Command::AddClipsInSequence { .. } => "Add clips",
@@ -1033,6 +1044,8 @@ impl Command {
                 // nothing about what undo would take back.
                 if patch.volume.is_some() {
                     "Change volume"
+                } else if patch.pan.is_some() {
+                    "Balance sound"
                 } else if patch.muted == Some(true) {
                     "Mute clip"
                 } else if patch.muted == Some(false) {

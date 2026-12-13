@@ -127,6 +127,9 @@ pub struct ClipSpec {
     /// mixer - see `concat_media::audio::AudioClip`.
     #[serde(default)]
     pub volume_curve: Vec<GainKey>,
+    /// Left/right balance: -1 hard left, 0 centred, 1 hard right.
+    #[serde(default)]
+    pub pan: f64,
     /// Fade-in length in seconds.
     pub fade_in: f64,
     /// Fade-out length in seconds.
@@ -206,6 +209,7 @@ impl ClipSpec {
             preserve_pitch: self.preserve_pitch,
             volume: f64::from(self.volume),
             volume_curve: track_of(&self.volume_curve),
+            pan: self.pan,
             fade_in: self.fade_in,
             fade_out: self.fade_out,
             filter_chain: self.chain.clone(),
@@ -245,6 +249,7 @@ pub fn audible(clips: &[concat_export::ExportClip]) -> Vec<ClipSpec> {
                     ease: [key.ease.x1, key.ease.y1, key.ease.x2, key.ease.y2],
                 })
                 .collect(),
+            pan: piece.pan,
             fade_in: piece.fade_in,
             fade_out: piece.fade_out,
             speed: piece.speed,
@@ -320,6 +325,7 @@ pub fn with_sound_layers(
                 source_start: 0.0,
                 volume: 1.0,
                 volume_curve: Vec::new(),
+                pan: 0.0,
                 fade_in: 0.0,
                 fade_out: 0.0,
                 speed: 1.0,
@@ -448,6 +454,8 @@ struct ActiveClip {
     volume: f32,
     /// The gain ride, or empty for the constant in `volume`.
     volume_curve: Track,
+    /// Left/right balance, -1 through 1.
+    pan: f32,
     fade_in: f64,
     fade_out: f64,
     pcm: Arc<Pcm>,
@@ -511,6 +519,13 @@ fn gain_at(clip: &ActiveClip, local: f64) -> f32 {
             .powi(2);
     }
     gain.max(0.0) as f32
+}
+
+/// A clip's gain on each side: the balance takes one side down and leaves
+/// the other where it was, as the mixer's pan filter does.
+fn channel_gains(gain: f32, pan: f32) -> (f32, f32) {
+    let pan = pan.clamp(-1.0, 1.0);
+    (gain * (1.0 - pan.max(0.0)), gain * (1.0 + pan.min(0.0)))
 }
 
 enum Msg {
@@ -1117,6 +1132,7 @@ impl Playback {
                     duration: spec.duration,
                     volume: spec.volume,
                     volume_curve: track_of(&spec.volume_curve),
+                    pan: spec.pan as f32,
                     fade_in: spec.fade_in,
                     fade_out: spec.fade_out,
                     pcm: Arc::clone(&entry.pcm),
@@ -1380,6 +1396,7 @@ fn decode_key(spec: &ClipSpec) -> String {
                 clip.fade_in,
                 clip.fade_out,
                 f64::from(clip.volume),
+                clip.pan,
             ] {
                 eat(&number.to_bits().to_le_bytes());
             }
@@ -1904,6 +1921,8 @@ where
                             continue;
                         }
 
+                        let (left_gain, right_gain) = channel_gains(gain, clip.pan);
+
                         // Linear interpolation across the 48k source grid -
                         // exact when the device runs at 48k, inaudibly close
                         // when it does not.
@@ -1911,10 +1930,10 @@ where
                         let index = read.floor() as i64 + clip.lead;
                         let fraction = (read - read.floor()) as f32;
                         let pcm = &clip.pcm;
-                        left += gain
+                        left += left_gain
                             * (pcm.sample(index, 0) * (1.0 - fraction)
                                 + pcm.sample(index + 1, 0) * fraction);
-                        right += gain
+                        right += right_gain
                             * (pcm.sample(index, 1) * (1.0 - fraction)
                                 + pcm.sample(index + 1, 1) * fraction);
                     }
@@ -2113,6 +2132,7 @@ mod tests {
             source_start: 0.0,
             volume: 1.0,
             volume_curve: Vec::new(),
+            pan: 0.0,
             fade_in: 0.0,
             fade_out: 0.0,
             speed: 1.0,
@@ -2294,6 +2314,7 @@ mod tests {
             duration: 3.0,
             volume: 1.0,
             volume_curve: super::Track::default(),
+            pan: 0.0,
             fade_in: 0.0,
             fade_out: 0.0,
             pcm: std::sync::Arc::new(pcm),
@@ -2303,6 +2324,9 @@ mod tests {
         assert_eq!(super::gain_at(&clip, 0.5), 1.0);
         assert_eq!(super::gain_at(&clip, 1.5), 0.0, "the stretch plays here");
         assert_eq!(super::gain_at(&clip, 2.0), 1.0);
+        assert_eq!(super::channel_gains(1.0, 0.0), (1.0, 1.0));
+        assert_eq!(super::channel_gains(1.0, -1.0), (1.0, 0.0));
+        assert_eq!(super::channel_gains(1.0, 1.0), (0.0, 1.0));
     }
 
     /// A cache holding `spec` decoded, as the decode workers leave it.

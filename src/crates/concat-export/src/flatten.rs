@@ -203,6 +203,7 @@ fn clip_of(
                 source_start: (timing.source_start - shift).max(0.0),
                 muted: item.sound.muted,
                 volume: base(item, &item.sound.volume),
+                pan: item.sound.pan,
                 fade_in: dur(item.sound.fade_in),
                 fade_out: dur(item.sound.fade_out),
                 filter_chain: audio_filter_chain(&links(item, &item.filters)),

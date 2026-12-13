@@ -503,6 +503,8 @@ pub struct Loop {
 pub struct Sound {
     /// The gain, 1 as recorded; not below zero.
     pub volume: Animated<f64>,
+    /// Left/right balance: -1 hard left, 0 centred, 1 hard right.
+    pub pan: f64,
     /// A ramp in from silence at the head; not below zero.
     pub fade_in: TickDur,
     /// A ramp out to silence at the tail; not below zero.
@@ -519,6 +521,7 @@ impl Default for Sound {
     fn default() -> Sound {
         Sound {
             volume: Animated::fixed(1.0),
+            pan: 0.0,
             fade_in: TickDur::ZERO,
             fade_out: TickDur::ZERO,
             muted: false,

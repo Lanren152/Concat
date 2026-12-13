@@ -159,6 +159,7 @@ fn span_clip(request: &ReverseRequest, chain: &str) -> AudioClip {
         preserve_pitch: true,
         volume: 1.0,
         volume_curve: concat_core::animate::Track::new(Vec::new()),
+        pan: 0.0,
         fade_in: 0.0,
         fade_out: 0.0,
         filter_chain: chain.to_owned(),

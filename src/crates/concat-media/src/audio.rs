@@ -82,6 +82,8 @@ pub struct AudioClip {
     /// mixer writes into the filtergraph and the ramp the monitor plays are
     /// read from one definition, easing included.
     pub volume_curve: Track,
+    /// Left/right balance: -1 hard left, 0 centred, 1 hard right.
+    pub pan: f64,
     /// Fade up over this many seconds from the clip's start.
     pub fade_in: f64,
     /// Fade out over this many seconds into the clip's end.
@@ -306,6 +308,24 @@ pub fn validate_chain(chain: &str) -> Result<()> {
             detail: format!("contains {found:?}, which would escape the clip's filter slot"),
         }),
     }
+}
+
+/// The filter that places a clip's sound between the speakers: stereo
+/// first, then each channel at its own gain. Empty at centre.
+///
+/// A balance, not a constant-power pan: centre leaves both channels as they
+/// are, and turning it one way takes the other side down.
+///
+/// The gain comes first: `pan` reads `[gain*]channel`, not a general
+/// expression, so `1.0*c0` parses and `c0*1.0` does not.
+pub fn pan_filter(pan: f64) -> String {
+    let pan = pan.clamp(-1.0, 1.0);
+    if pan.abs() < 1e-4 {
+        return String::new();
+    }
+    let left = 1.0 - pan.max(0.0);
+    let right = 1.0 + pan.min(0.0);
+    format!("aformat=channel_layouts=stereo,pan=stereo|c0={left:.4}*c0|c1={right:.4}*c1")
 }
 
 /// The filters that retime one clip, in order. Empty at normal speed.
@@ -672,6 +692,13 @@ fn mix_graph_from(
                 ",afade=t=out:st={start:.4}:d={:.4}:curve=qua",
                 clip.fade_out
             ));
+        }
+        // Balance last, so a filter that widens or folds the channels is
+        // panned as it comes out, and the fades scale both sides alike.
+        let pan = pan_filter(clip.pan);
+        if !pan.is_empty() {
+            stage.push(',');
+            stage.push_str(&pan);
         }
         if cut {
             stage.push_str(",asetpts=PTS-STARTPTS");
@@ -1824,10 +1851,34 @@ mod tests {
             preserve_pitch: true,
             volume: 1.0,
             volume_curve: Track::default(),
+            pan: 0.0,
             fade_in: 0.0,
             fade_out: 0.0,
             filter_chain: String::new(),
         }
+    }
+
+    #[test]
+    fn pan_takes_one_side_down_and_leaves_the_other() {
+        assert_eq!(pan_filter(0.0), "");
+        let left = pan_filter(-1.0);
+        assert!(left.starts_with("aformat=channel_layouts=stereo,pan=stereo|"));
+        assert!(left.contains("c0=1.0000*c0"));
+        assert!(left.contains("c1=0.0000*c1"));
+        let right = pan_filter(0.5);
+        assert!(right.contains("c0=0.5000*c0"));
+        assert!(right.contains("c1=1.0000*c1"));
+    }
+
+    #[test]
+    fn the_mix_graph_with_pan_parses() {
+        let mut piece = clip("a.wav");
+        piece.pan = -0.5;
+        let graph = mix_graph(&[piece]).expect("builds");
+        let mut parsed = ffmpeg::filter::Graph::new();
+        parsed
+            .parse(&graph)
+            .expect("ffmpeg accepts the pan filter");
     }
 
     #[test]
@@ -1869,6 +1920,7 @@ mod tests {
             preserve_pitch: true,
             volume: 1.0,
             volume_curve: Track::default(),
+            pan: 0.0,
             fade_in: 0.0,
             fade_out: 0.0,
             filter_chain: String::new(),
@@ -2208,6 +2260,7 @@ mod tests {
             preserve_pitch: true,
             volume: 1.0,
             volume_curve: Track::default(),
+            pan: 0.0,
             fade_in: 0.0,
             fade_out: 0.0,
             filter_chain: String::new(),

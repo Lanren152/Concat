@@ -1594,6 +1594,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
+    fun setPan(scope: ApplyScope, pan: Double) {
+        val clip = selectedClip() ?: return
+        val targets = scopedClips(scope, clip.id, sound = true)
+        if (targets.isEmpty()) return
+        val value = pan.coerceIn(-1.0, 1.0)
+        change("左右平衡") {
+            val view = apply(
+                Commands.batch(targets.map { Commands.updateClip(it.id, JSONObject().put("pan", value)) }),
+            )
+            if (scope != ApplyScope.Clip) say("已把${scope.spoken}的 ${targets.size} 段声音设为${panSpoken(value)}。")
+            view
+        }
+    }
+
     /** One voice preset in place of the last, or the voice back: [packageId] null is the original. */
     fun setVoice(scope: ApplyScope, packageId: String?) {
         val clip = selectedClip() ?: return

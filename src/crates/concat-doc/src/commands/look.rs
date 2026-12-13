@@ -325,6 +325,9 @@ impl Ed<'_> {
             if let Some(volume) = p.volume.filter(|v| v.is_finite()) {
                 item.sound.volume.value = volume.max(0.0);
             }
+            if let Some(pan) = p.pan.filter(|v| v.is_finite()) {
+                item.sound.pan = pan.clamp(-1.0, 1.0);
+            }
         })
     }
 

@@ -343,6 +343,7 @@ pub(super) fn match_commands(source: &Item, copy: ItemId, shift: TickDur) -> Vec
         title,
         cut_in: Some(None),
         volume: Some(source.sound.volume.value),
+        pan: Some(source.sound.pan),
     };
     edits.push(Command::UpdateClip { item: copy, patch });
     if picture.cutout.is_some() {

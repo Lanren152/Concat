@@ -198,6 +198,9 @@ pub struct ExportClip {
     /// Linear gain, 1 being unity.
     #[serde(default = "unity")]
     pub volume: f64,
+    /// Left/right balance: -1 hard left, 0 centred, 1 hard right.
+    #[serde(default)]
+    pub pan: f64,
     /// Audio fade up from the clip's start, in seconds.
     #[serde(default)]
     pub fade_in: f64,
@@ -441,6 +444,7 @@ impl ExportClip {
             hidden: false,
             muted: false,
             volume: 1.0,
+            pan: 0.0,
             fade_in: 0.0,
             fade_out: 0.0,
             filter_chain: String::new(),
@@ -1505,6 +1509,7 @@ fn audio_pieces_of(
             preserve_pitch: clip.preserve_pitch,
             volume: clip.volume * gain,
             volume_curve: track,
+            pan: clip.pan,
             fade_in: clip.fade_in,
             fade_out: clip.fade_out,
             filter_chain: chain,
@@ -1547,6 +1552,7 @@ fn audio_pieces_of(
             preserve_pitch: true,
             volume: clip.volume * gain,
             volume_curve: track,
+            pan: clip.pan,
             fade_in: clip.fade_in,
             fade_out: clip.fade_out,
             filter_chain: chain,
@@ -1578,6 +1584,7 @@ fn audio_pieces_of(
                 preserve_pitch: clip.preserve_pitch,
                 volume: clip.volume * gain,
                 volume_curve: track_slice(&track, x0, x1),
+                pan: clip.pan,
                 fade_in: if clip.fade_in > 0.0 { fade_in } else { 0.0 },
                 fade_out: if clip.fade_out > 0.0 { fade_out } else { 0.0 },
                 filter_chain: chain.clone(),

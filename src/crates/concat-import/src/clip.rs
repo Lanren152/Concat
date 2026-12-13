@@ -612,6 +612,7 @@ fn sound(build: &mut Build, place: &str, f: &mut Fields<'_>, kept: &mut Kept) ->
     });
     Sound {
         volume: Animated::fixed(f.f64_or("volume", 1.0)),
+        pan: 0.0,
         fade_in,
         fade_out,
         muted: f.bool_or("muted", false),

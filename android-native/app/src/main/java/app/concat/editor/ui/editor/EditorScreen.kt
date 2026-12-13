@@ -391,6 +391,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 ClipAudioPanel(
                     clip,
                     model::setVolume,
+                    model::setPan,
                     model::toggleMute,
                     model::setFades,
                     model::setVoice,

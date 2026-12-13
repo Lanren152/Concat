@@ -2326,6 +2326,26 @@ fn markers_added_removed_and_cleared() {
 }
 
 #[test]
+fn pan_is_held_between_the_speakers() {
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 2.0));
+    let one = clip_at(&mut h, a, 0.0);
+    for (set, held) in [(-0.35, -0.35), (-3.0, -1.0), (4.0, 1.0), (0.0, 0.0)] {
+        exec(
+            &mut h,
+            Command::UpdateClip {
+                item: one,
+                patch: ItemPatch {
+                    pan: Some(set),
+                    ..ItemPatch::default()
+                },
+            },
+        );
+        assert_eq!(item(&h, one).sound.pan, held);
+    }
+}
+
+#[test]
 fn words_styled_apart_and_given_back() {
     let mut h = project();
     let t: ItemId = created(&exec(

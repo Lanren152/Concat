@@ -976,6 +976,7 @@ mod tests {
                         preserve_pitch,
                         volume: 1.0,
                         volume_curve: concat_core::animate::Track::default(),
+                        pan: 0.0,
                         fade_in: 0.0,
                         fade_out: 0.0,
                         filter_chain: String::new(),

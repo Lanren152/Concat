@@ -114,6 +114,8 @@ data class Clip(
     val duration: Double,
     val sourceStart: Double,
     val volume: Double,
+    /** Left/right balance: -1 hard left, 0 centred, 1 hard right. */
+    val pan: Double = 0.0,
     val speed: Double,
     /** A title's whole style, as the document holds it. */
     val text: JSONObject?,
@@ -276,6 +278,7 @@ data class ProjectView(
                         duration = it.optDouble("duration", 0.0),
                         sourceStart = it.optDouble("sourceStart", 0.0),
                         volume = it.optDouble("volume", 1.0),
+                        pan = it.optDouble("pan", 0.0).takeIf { v -> !v.isNaN() }?.coerceIn(-1.0, 1.0) ?: 0.0,
                         speed = it.optDouble("speed", 1.0),
                         speedCurve = it.optJSONArray("speedCurve")?.let { list ->
                             (0 until list.length()).mapNotNull { i ->
@@ -581,6 +584,7 @@ object EditLabels {
         "Cut range" to "剪掉区间",
         "Edit clip" to "修改片段",
         "Change volume" to "调整音量",
+        "Balance sound" to "调整左右平衡",
         "Mute clip" to "静音",
         "Unmute clip" to "取消静音",
         "Rename clip" to "重命名片段",

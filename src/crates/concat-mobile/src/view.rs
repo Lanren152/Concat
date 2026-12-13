@@ -45,6 +45,7 @@
 //! | `speed` | seconds of file per second of timeline: the clip's speed, or the average over a speed curve; its size, whichever way it plays |
 //! | `speedCurve` | the graph a speed curve was drawn from, `[at, speed]` pairs, `at` a share of the clip; absent for a constant speed |
 //! | `volume` | its level, 1 as recorded |
+//! | `pan` | its left/right balance: -1 hard left, 0 centred, 1 hard right |
 //! | `text` | a title's words and look, as `updateClip`'s `text` takes it |
 //! | `videoEffects` | the picture chain in order, as `updateClip` takes it; on a transition, its package first, with its knobs |
 //! | `filters` | the sound chain, the same way |
@@ -292,6 +293,7 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
         put("speedCurve", json!(points));
     }
     put("volume", json!(item.sound.volume.value));
+    put("pan", json!(item.sound.pan));
 
     let mut picture_chain: Vec<wire::AppliedFilter> = Vec::new();
     if let Content::Transition(effect) = &item.content {
