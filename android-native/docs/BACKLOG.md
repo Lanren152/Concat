@@ -119,6 +119,20 @@
 
 结果（2026-12-14）：引擎重编，`.so` 125,215,288 bytes；debug APK 261,252,087 bytes（versionName 0.2.80，versionCode 16777808，`D:/rain/concat/Concat剪辑-0.2.80.apk`）。未真机验证。
 
+## 0.2.83 缩略图解码提速与换工程席位回收（2026-12-14）
+
+0.2.82 真机烟测（Redmi 10X）暴露两件事：
+
+- 1080p60 文件每个 6 秒缩略窗口解码要 3.4 秒（`filmstrip ... took 3.4s`），新窗口长时间只能看占位条带。
+- 从工程 A 切到工程 B 后，B 的预览日志出现 `no MediaCodec seat left for ...; it decodes in software` —— A 的读者池还占着 5 个硬件席位，B 的预览掉软件解码，正是「换工程后卡」的来源之一。
+
+修法：
+
+- `keyframe_tiles` 与 `seek_each` 加 `.at_a_glance()`：编解码器跳过去块滤波与非参考帧。缩略图只有几十像素高，看不出差别；每个窗口的解码量明显减少。
+- `Api::close` 成功后 `close_idle(Duration::ZERO)`：关工程即释放空闲读者，下一工程的预览能重新拿回硬件席位（导出路径原本就在开跑前这么做）。
+
+结果（2026-12-14）：引擎重编（0.2.83，`.so` 125,218,616 bytes）；debug APK 261,251,819 bytes（versionName 0.2.83，versionCode 16777811），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.83/Concat-0.2.83.apk`。真机：清空缩略图磁盘缓存后打开 1080p60 工程，6 秒窗口不再出现 ≥1.5 秒的慢日志；先开 1080p60 工程再切到另一工程，新预览 `seat 1/5` 拿回硬件席位，不再出现 `no MediaCodec seat left`；播放正常。未测：去块滤波跳过后的块状感未逐格对比；`close_idle` 对桌面端多工程并用的影响。
+
 ## 0.2.82 拖动缩略图与三处引擎优化（2026-12-14）
 
 备用机（Redmi 10X，Android 12）上 0.2.81 实测：播放正常（连点 8 次逐次响应、一次播放 14.4 秒无中途停），但左右拖动时缩略条整条变成纯色块。根因不在缓存：`Timeline.kt` 的 `quick` 模式（0.2.62 为省重绘引入）在拖拽与惯性期间把片段画成纯色块，0.2.81 的窗口缓存没有机会显示。
