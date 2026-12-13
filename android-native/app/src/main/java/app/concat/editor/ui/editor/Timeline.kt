@@ -801,14 +801,20 @@ private fun DrawScope.drawClip(
     val shape = Path().apply { addRoundRect(RoundRect(box, corner)) }
     val file = view.mediaOf(clip)?.path
     if (quick) {
-        // A drag in flight: the lane shows plain blocks, no strips to scale
-        // and no text to lay out; the detail paints again when it rests.
+        // A drag in flight: no text to lay out and no new decode asked
+        // for. Pictures already decoded stay on the lane, edge repeated,
+        // so a drag never empties a strip that was there a moment ago.
         val fill = if ((clip.kind == ClipKind.Video || clip.kind == ClipKind.Image || clip.kind == ClipKind.Audio) && file != null) {
             kind.well
         } else {
             kind.color.copy(alpha = 0.92f)
         }
-        drawRect(fill.copy(alpha = alpha), box.topLeft, box.size)
+        clipPath(shape) {
+            drawRect(fill.copy(alpha = alpha), box.topLeft, box.size)
+            if ((clip.kind == ClipKind.Video || clip.kind == ClipKind.Image) && file != null) {
+                drawFilmstrip(media, file, clip, box, alpha, peekOnly = true)
+            }
+        }
         return
     }
     clipPath(shape) {
@@ -889,7 +895,7 @@ private fun DrawScope.drawBadge(measurer: TextMeasurer, text: String, at: Offset
  * loaded once and serves every clip that shows it, so trimming, moving and
  * zooming never empty the strip.
  */
-private fun DrawScope.drawFilmstrip(media: MediaCache, file: String, clip: Clip, box: Rect, alpha: Float) {
+private fun DrawScope.drawFilmstrip(media: MediaCache, file: String, clip: Clip, box: Rect, alpha: Float, peekOnly: Boolean = false) {
     val tile = box.height
     val tilesWanted = ceil(box.width / tile).toInt().coerceAtLeast(1)
     val height = MediaCache.heightBucket(tile.roundToInt())
@@ -907,7 +913,7 @@ private fun DrawScope.drawFilmstrip(media: MediaCache, file: String, clip: Clip,
         } else {
             StripKey(file, 0.0, 0.0, height)
         }
-        val strip = media.strip(key) ?: continue
+        val strip = (if (peekOnly) media.peek(key) else media.strip(key)) ?: continue
         val stripSpan = strip.to - strip.from
         val j = if (stripSpan > 0.0) {
             (((t - strip.from) / stripSpan) * strip.count).toInt().coerceIn(0, strip.count - 1)

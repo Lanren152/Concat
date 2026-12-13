@@ -121,6 +121,13 @@ class MediaCache(
         return standIn
     }
 
+    /**
+     * The strip for [key] only if it is already in hand: no ask, no load.
+     * A drag draws these, so the lane keeps its pictures while the finger
+     * moves without starting a decode behind it.
+     */
+    fun peek(key: StripKey): Strip? = strips.get(key) ?: lastByFile[fileKey(key)]
+
     /** [file]'s sound outline, or null while it loads. */
     fun peaks(projectPath: String?, file: String): Peaks? {
         peaks.get(file)?.let { return it }
