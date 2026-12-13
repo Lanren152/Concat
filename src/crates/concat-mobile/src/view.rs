@@ -51,7 +51,7 @@
 //! | `scale`, `offsetX`, `offsetY`, `rotation`, `opacity` | the placement as it is without its keys: a factor over the fitted size, shares of the frame's width and height (right and down), clockwise degrees, 0 to 1 |
 //! | `blend` | how its colour meets what is beneath: `normal`, `multiply`, `screen`, `add`, `lighten` or `darken` |
 //! | `stabilize` | true when the shake is taken out at export |
-//! | `audioStream` | which sound stream of the file it plays, as the file's probe numbers them; absent for the file's first |
+//! | `audioStream` | which sound stream of the file it plays, as the file's probe numbers them; null for the file's first |
 //! | `markers` | the marks on it: `id`, `at` (seconds from the clip's start), `length` (seconds, zero for a place), `name` |
 //! | `muted`, `flipH` | its own sound off; mirrored left to right |
 //! | `keepPitch` | voices kept at their pitch when the speed is not 1 |
@@ -70,7 +70,7 @@ use std::collections::BTreeMap;
 
 use concat_api::wire;
 use concat_api::{EditorView, Response};
-use concat_doc::Tick;
+use concat_doc::{Tick, TickDur};
 use concat_doc::model::{
     Animated, Background, Blend, BrushTool, Content, Cover, CutoutMode, Ease, Effect, Entry, Item, ItemId, Key, Lane,
     LaneId, Mask, MaskMode, MaskShape, MaskSource, Media, MediaId, MediaKind, Model, Motion,
@@ -334,18 +334,17 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
         .markers
         .iter()
         .filter_map(|entry| entry.known())
-        .map(|marker| {
-            let at = marker
-                .at
-                .checked_since(item.offset)
-                .map(|distance| distance.display_seconds())
-                .unwrap_or(0.0);
-            json!({
+        .filter_map(|marker| {
+            let at = marker.at.checked_since(item.offset)?;
+            if at < TickDur::ZERO || at > item.len.dur() {
+                return None;
+            }
+            Some(json!({
                 "id": marker.id.to_string(),
-                "at": at,
+                "at": at.display_seconds(),
                 "length": marker.len.display_seconds(),
                 "name": marker.name,
-            })
+            }))
         })
         .collect();
     put("markers", json!(markers));

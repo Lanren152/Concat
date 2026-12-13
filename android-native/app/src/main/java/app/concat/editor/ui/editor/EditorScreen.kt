@@ -164,6 +164,7 @@ private val CLIP_PANELS = setOf(
 /** The panels long enough to earn the expand control; the rest stay docked. */
 private val EXPANDABLE_PANELS = setOf(
     Panel.Captions, Panel.Speech, Panel.TextNew, Panel.TextEdit, Panel.Mask, Panel.Cutout, Panel.Effects,
+    Panel.Markers,
 )
 
 /** One tool of the bottom toolbar. [group] and [hint] sort and explain it in 更多工具. */
@@ -1415,7 +1416,7 @@ private fun toolsFor(
             }
         }
         if (picture || selected.kind == ClipKind.Audio) {
-            add(Tool(ConcatIcons.Tag, "标记", active = panel == Panel.Markers, onClick = open(Panel.Markers), group = GROUP_PICTURE, hint = "在片段上记一个位置。"))
+            add(Tool(ConcatIcons.Tag, "标记", active = panel == Panel.Markers, onClick = open(Panel.Markers), group = GROUP_CUT, hint = "在片段上记一个位置。"))
         }
         if (placeable) {
             add(Tool(ConcatIcons.Wand, "出入与循环动画", active = panel == Panel.Animation, onClick = open(Panel.Animation), group = GROUP_LOOK, hint = "进入、退出和一直循环的动效。"))

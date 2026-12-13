@@ -358,7 +358,7 @@ fun ClipAudioPanel(
         }
         if (audioTracks.size > 1) {
             val current = clip.audioStream ?: audioTracks.first().index
-            SectionLabel("音轨")
+            SectionLabel("音轨（当前片段）")
             OptionRow(
                 options = audioTracks,
                 selected = audioTracks.firstOrNull { it.index == current },
@@ -392,7 +392,9 @@ fun ClipAudioPanel(
 
 /** A sound stream named the way the file names it, with its channel count. */
 fun audioTrackLabel(track: AudioTrack, position: Int): String {
-    val name = track.title.ifBlank { track.language.ifBlank { "音轨 ${position + 1}" } }
+    val name = track.title.ifBlank {
+        track.language.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) } ?: "音轨 ${position + 1}"
+    }
     val channels = when {
         track.channels == 1 -> "单声道"
         track.channels == 2 -> "立体声"
