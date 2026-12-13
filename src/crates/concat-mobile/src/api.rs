@@ -147,6 +147,12 @@ fn call_with(api: &Mutex<Api>, request: &str) -> String {
             )));
         }
     };
+    // Pictures and waveforms read files, not the open project: answered
+    // here so the timeline keeps drawing while an edit or an export holds
+    // the API.
+    if let Some(response) = concat_api::media_alone(&request) {
+        return written(&response);
+    }
     let Ok(mut api) = api.lock() else {
         return refused(ApiError::failed(
             "the editor's API stopped after an earlier failure; restart the app",

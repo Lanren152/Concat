@@ -2205,6 +2205,33 @@ impl Api {
     }
 }
 
+/// The requests that read a media file and nothing of the open project:
+/// the timeline's pictures and sound outlines. Answered without the
+/// editor's API, so a phone's timeline keeps drawing while an edit, an
+/// export or any slow request holds it. `None` for every other request.
+pub fn media_alone(request: &Request) -> Option<Response> {
+    match request {
+        Request::MediaFilmstrip {
+            file,
+            from,
+            to,
+            count,
+            height,
+        } => Some(filmstrip(file, *from, *to, *count, *height).map(Reply::Picture).into()),
+        Request::MediaPeaks {
+            path,
+            file,
+            stream,
+            per_second,
+        } => Some(
+            peaks(file, *stream, path.as_deref(), *per_second)
+                .map(Reply::Peaks)
+                .into(),
+        ),
+        _ => None,
+    }
+}
+
 /// [`Request::MediaFilmstrip`].
 fn filmstrip(
     file: &str,
