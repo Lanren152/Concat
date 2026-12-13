@@ -173,6 +173,8 @@ data class ProjectView(
     val height: Int,
     val rateNum: Long,
     val rateDen: Long,
+    /** The timeline's output colour: `sdr`, `hlg` or `pq`. */
+    val colorSpace: String = "sdr",
     val canUndo: Boolean,
     val canRedo: Boolean,
     /** The engine's name for what undo would take back, in English; see [EditLabels]. */
@@ -192,6 +194,8 @@ data class ProjectView(
     val background: JSONObject? = null,
 ) {
     val fps: Double get() = rateNum.toDouble() / rateDen.coerceAtLeast(1)
+    /** Whether the timeline is an HDR one, so an export can keep it HDR or tone-map it. */
+    val hdr: Boolean get() = colorSpace == "hlg" || colorSpace == "pq"
     val duration: Double get() = clips.maxOfOrNull { it.end } ?: 0.0
 
     /** Where the picture lanes end: where an import lands. */
@@ -220,6 +224,7 @@ data class ProjectView(
                 height = video?.optInt("height") ?: settings.optInt("height", 1920),
                 rateNum = video?.optLong("rateNum") ?: settings.optLong("rateNum", 30),
                 rateDen = (video?.optLong("rateDen") ?: settings.optLong("rateDen", 1)).coerceAtLeast(1),
+                colorSpace = video?.optString("colorSpace", "sdr")?.ifBlank { "sdr" } ?: "sdr",
                 cover = project.optJSONObject("cover"),
                 background = timeline.optJSONObject("background"),
                 canUndo = json.optBoolean("canUndo"),

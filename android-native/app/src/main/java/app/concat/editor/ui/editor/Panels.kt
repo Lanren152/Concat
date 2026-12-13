@@ -409,6 +409,7 @@ fun audioTrackLabel(track: AudioTrack, position: Int): String {
 fun MarkersPanel(
     clip: Clip,
     playhead: () -> Double,
+    onSeek: (Double) -> Unit,
     onAdd: (Double, String) -> Unit,
     onRemove: (ClipMarker) -> Unit,
     onClear: () -> Unit,
@@ -436,12 +437,22 @@ fun MarkersPanel(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "${marker.name}，${spokenSeconds(marker.at)}",
-                    style = ConcatType.body,
-                    color = ConcatColors.fg,
-                    modifier = Modifier.weight(1f),
-                )
+                Box(
+                    Modifier.weight(1f)
+                        .clickable(
+                            role = androidx.compose.ui.semantics.Role.Button,
+                            onClickLabel = "跳到这个标记",
+                        ) { onSeek(clip.start + marker.at) }
+                        .semantics { contentDescription = "跳到${marker.name}，${spokenSeconds(marker.at)}" }
+                        .padding(vertical = 8.dp),
+                ) {
+                    Text(
+                        "${marker.name}，${spokenSeconds(marker.at)}",
+                        style = ConcatType.body,
+                        color = ConcatColors.fg,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
                 ChoiceChip("删除", selected = false, onClick = { onRemove(marker) }, action = true)
             }
         }

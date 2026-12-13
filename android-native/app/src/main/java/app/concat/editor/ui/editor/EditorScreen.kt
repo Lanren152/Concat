@@ -378,6 +378,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 MarkersPanel(
                     clip,
                     { model.playhead.value },
+                    model::scrubTo,
                     model::addMarker,
                     model::removeMarker,
                     model::clearMarkers,

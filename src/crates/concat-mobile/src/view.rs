@@ -24,7 +24,7 @@
 //! | Field | What it is |
 //! |---|---|
 //! | `activeTimelineId` | the timeline showing; absent when there is none |
-//! | `timelines` | every timeline: `id`, `name`, `video` (`width`, `height`, `rateNum`, `rateDen`, as `project.setVideo` takes it), `background` (`kind` `none`/`blur`/`color`/`image`, with `amount`, `color` or `mediaId`); the one showing also has `tracks` and `clips` |
+//! | `timelines` | every timeline: `id`, `name`, `video` (`width`, `height`, `rateNum`, `rateDen`, `colorSpace` (`sdr`, `hlg` or `pq`), as `project.setVideo` takes it), `background` (`kind` `none`/`blur`/`color`/`image`, with `amount`, `color` or `mediaId`); the one showing also has `tracks` and `clips` |
 //! | `media` | the bin: `id`, `path`, `name`, `kind` (`video`, `audio`, `image`, `unknown`), `duration` in seconds when the file has a length, `width` and `height` when it has a picture, `audioTracks` when the probe listed sound streams (`index`, `channels`, `sampleRate`, `codec`, `language`, `title`) |
 //! | `cover` | `{"kind":"frame","time":s}` or `{"kind":"picture","path":..}`; absent for none |
 //!

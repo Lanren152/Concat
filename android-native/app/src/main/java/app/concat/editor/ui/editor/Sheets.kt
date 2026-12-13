@@ -84,15 +84,15 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
     var tenBit by remember { mutableStateOf(false) }
     var fullRange by remember { mutableStateOf(false) }
     var hdr by remember { mutableStateOf(true) }
+    val hdrProject = model.ui.value.view?.hdr == true
     val options = ExportOptions(
         codec = codec,
         fps = fps,
         // H.264 on phones means 8-bit; ten bits need HEVC or AV1.
         tenBit = tenBit && codec != "h264",
         colorRange = if (fullRange) "full" else "limited",
-        // On keeps the engine's choice for an HDR timeline; off tone-maps
-        // it, and H.264 cannot carry HDR at all.
-        hdr = if (codec == "h264" || !hdr) false else null,
+        // Only an HDR timeline has anything to keep or tone-map.
+        hdr = hdrProject && hdr && codec != "h264",
     )
     // The permission reply arrives later; read the sheet as it stands then.
     val nowPreset = rememberUpdatedState(preset)
@@ -157,12 +157,14 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         onToggle = { tenBit = !tenBit },
                         enabled = codec != "h264",
                     )
-                    ToggleChip(
-                        if (codec == "h264") "HDR 输出（先选 HEVC 或 AV1）" else "HDR 输出",
-                        checked = hdr && codec != "h264",
-                        onToggle = { hdr = !hdr },
-                        enabled = codec != "h264",
-                    )
+                    if (hdrProject) {
+                        ToggleChip(
+                            if (codec == "h264") "HDR 输出（先选 HEVC 或 AV1）" else "HDR 输出",
+                            checked = hdr && codec != "h264",
+                            onToggle = { hdr = !hdr },
+                            enabled = codec != "h264",
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ChoiceChip("限制范围 16-235", selected = !fullRange, onClick = { fullRange = false })
                         ChoiceChip("全范围 0-255", selected = fullRange, onClick = { fullRange = true })

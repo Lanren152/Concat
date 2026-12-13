@@ -104,7 +104,15 @@ fun AccessibleTimeline(
     }
     var renamingTrack by remember { mutableStateOf<String?>(null) }
     // Which lanes the person has folded shut; the main lane never folds.
-    val collapsed = remember { mutableStateMapOf<String, Boolean>() }
+    // Kept per project and lane, so reopening the editor shows them again.
+    val collapsed = remember(projectPath) {
+        mutableStateMapOf<String, Boolean>().apply {
+            val prefix = "$projectPath=collapse:"
+            prefs.all.forEach { (key, value) ->
+                if (key.startsWith(prefix) && value == true) put(key.removePrefix(prefix), true)
+            }
+        }
+    }
     // dp of lane per second: what a clip's width is cut from.
     val pxPerSecond = 8f
     val density = LocalDensity.current
@@ -164,7 +172,7 @@ fun AccessibleTimeline(
             for ((track, clips, kindNumber) in shown) {
                 val (kind, number) = kindNumber
                 val label = aliases[track.id] ?: if (kind == LaneKind.Main) kind.label else "${kind.label} $number"
-                val isCollapsed = collapsed[track.id] == true
+                val isCollapsed = track.id != mainId && collapsed[track.id] == true
                 item(key = "head-${track.id}") {
                     TrackHeader(
                         label = label,
@@ -175,7 +183,16 @@ fun AccessibleTimeline(
                         muted = track.muted,
                         collapsible = track.id != mainId,
                         collapsed = isCollapsed,
-                        onCollapse = { collapsed[track.id] = !isCollapsed },
+                        onCollapse = {
+                            val key = "$projectPath=collapse:${track.id}"
+                            if (isCollapsed) {
+                                collapsed.remove(track.id)
+                                prefs.edit().remove(key).apply()
+                            } else {
+                                collapsed[track.id] = true
+                                prefs.edit().putBoolean(key, true).apply()
+                            }
+                        },
                         onRename = { renamingTrack = track.id },
                         onVisible = { onTrackVisible(track.id, !track.visible) },
                         onMuted = { onTrackMuted(track.id, !track.muted) },
