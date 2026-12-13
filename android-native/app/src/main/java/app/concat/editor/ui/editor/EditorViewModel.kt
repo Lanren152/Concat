@@ -188,10 +188,12 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private var focusRequest: android.media.AudioFocusRequest? = null
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
-            // A duck keeps playing, quieter; only a full or transient loss
-            // means the sound is wanted elsewhere.
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ->
+            // A duck keeps playing, quieter; only a permanent loss means
+            // the sound is wanted elsewhere. A transient loss is usually a
+            // screen reader speaking over the preview, the app's own Toast
+            // among them: pausing for it stopped playback every time the
+            // app announced that it had started.
+            AudioManager.AUDIOFOCUS_LOSS ->
                 if (_ui.value.playing) setPlaying(false)
             else -> Unit
         }

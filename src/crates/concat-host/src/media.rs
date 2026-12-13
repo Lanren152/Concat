@@ -515,6 +515,11 @@ pub fn filmstrip(path: &str, count: u32, height: u32) -> Result<Frame, String> {
 /// nearest picture before it, or the first one after when there is none
 /// before. The strip was a black canvas the frames were painted onto, and
 /// a cut that landed wholly on a hole was a clip with a black body.
+///
+/// The decode is software: a strip is background work, and a MediaCodec
+/// seat spent here is one the preview then has to do without, falling back
+/// to the CPU mid-play. The tiles are a few dozen pixels high, where the
+/// software decoder is cheap enough.
 pub fn filmstrip_between(
     path: &str,
     from: f64,
@@ -608,7 +613,8 @@ fn read_through(
     // no deblocking are invisible there, and halve the work of the pass.
     let mut options = DecodeOptions::default()
         .scaled_to(width, height)
-        .at_a_glance();
+        .at_a_glance()
+        .in_software();
     if from > 0.0 {
         options = options.starting_at(Rational::approximate(from).unwrap_or(Rational::ZERO));
     }
@@ -671,7 +677,8 @@ fn keyframe_tiles(
         path,
         &DecodeOptions::default()
             .scaled_to(width, height)
-            .nearest_keyframes(),
+            .nearest_keyframes()
+            .in_software(),
     )
     .map_err(describe)?;
     for (index, tile) in tiles.iter_mut().enumerate() {
@@ -711,7 +718,8 @@ fn seek_each(
         path,
         &DecodeOptions::default()
             .scaled_to(width, height)
-            .nearest_keyframes(),
+            .nearest_keyframes()
+            .in_software(),
     )
     .map_err(describe)?;
     for (index, tile) in tiles.iter_mut().enumerate() {

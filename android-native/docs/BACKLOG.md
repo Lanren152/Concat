@@ -72,6 +72,22 @@
 
 结果（2026-12-13）：引擎 0.2.77 重编 12m29s，`.so` 125,159,424 字节；debug APK 261,244,259 字节（versionName 0.2.77，versionCode 16777805）。`concat-doc` 全量 308 项通过（含新增 `pan_is_held_between_the_speakers`）。真机（Redmi 10X）已验：片段声音面板在音量下出现「左右平衡」与「居中」；−/+ 每档 5%，从 0 连按 12 次到偏左 60%；「本轨全部片段」范围 Toast「已把本轨全部片段的 1 段声音设为偏右 10%。」；撤销 Toast「已撤销：调整左右平衡」；杀进程重装后工程重开仍为偏左 20%；点「居中」后工程 JSON 不再写 pan，与备份仅差 mint。真机导出 1080p H.264（109.9 秒，127,813,682 字节）用主机 ffmpeg 量得左声道 RMS −18.29 dB、右声道 −24.14 dB，峰值差 7.3 dB，与偏左 60%（右增益 0.4 ≈ −8 dB）一致。本机没有 FFmpeg 开发库，`concat-media` 与 `concat-host` 的滤镜图测试在 Windows 主机编译不了（`libavutil.pc` 缺失；`concat-api` 另因 `ort-sys` 无 gnu 预编译包），导出链改由真机导出实测量代替。
 
+## 0.2.78 缩略图不再抢硬件解码（2026-12-14）
+
+用户报三个现象：播放非常卡顿、缩略图经常消失、移动或编辑后点播放没反应。用户手机日志（Concat 0.2.73，Xiaomi 24031PN0DC，Android 17/API 37）打开工程后出现：
+
+    3 readers already decode on MediaCodec; more decode in software
+
+`concat-media::hardware::MEDIACODEC_READERS = 3` 的席位被预览、缩略图和封面同时占用，第 4 个读取器转软件解码；预览随后也在软件解码，CPU 被占满，播放卡顿、缩略图请求排队、编辑后的刷新与播放都要等。
+
+修法：`concat-host::media` 的三条缩略图解码路径（`read_through`、`keyframe_tiles`、`seek_each`）全部加 `.in_software()`。缩略图只有几十像素高，软件解码便宜；3 个硬件席位留给预览与导出。封面/卡片本来就走软件 keyframe（`card_still`）。
+
+第二个独立原因：`EditorViewModel` 的音频焦点监听在 `AUDIOFOCUS_LOSS_TRANSIENT` 也暂停。TalkBack 读 App 自己的 Toast「从 0 秒 播放」时抢走瞬时焦点，App 立即暂停，用户再点又重复，表现就是「点播放没反应」。改为只在 `AUDIOFOCUS_LOSS`（永久丢失）暂停，瞬时丢失继续播放；通话时系统本身会静音媒体。
+
+验收：真机打开带视频的工程，日志不再出现「3 readers already decode...」；播放时缩略图加载不再拖住播放；编辑/移动后点播放能立即起播；TalkBack 开着点播放，播报结束后不再自动暂停。
+
+结果（2026-12-14）：引擎重编 10m15s（0.2.78，`.so` 125,159,016 字节）；APK 262,329,713 字节（versionName 0.2.78，versionCode 16777806）。测试机（Redmi 10X）装上后：日志 `Concat 0.2.78`，预览走 `h264_mediacodec` 硬件解码，打开工程与播放期间不再出现「3 readers already decode on MediaCodec」；播放从 0 推进到 3.6 秒、按钮为「暂停」。测试工程的视频是黑画面，缩略条内容无法肉眼核对，以日志席位为准。焦点修复未在 TalkBack 下复现（测试机没开读屏），等用户手机验证。
+
 ## 分批计划（2026-12-07）
 
 ### 批 0：验证闸门（不写代码）
