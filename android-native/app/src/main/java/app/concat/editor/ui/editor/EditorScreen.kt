@@ -234,6 +234,8 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     var maskLayer by remember { mutableIntStateOf(0) }
     // The title "朗读" opens the speech sheet for; null is free text.
     var speechText by remember { mutableStateOf<String?>(null) }
+    // The sheet starts reading as soon as it opens: the caption line asked.
+    var speechAuto by remember { mutableStateOf(false) }
     var catalogueShelf by remember { mutableStateOf<Shelf?>(null) }
     var catalogueAdjust by remember { mutableStateOf(false) }
     val talkbackOn = remember {
@@ -364,7 +366,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
 
     // One body for both hosts: dock panels sit over the timeline, pages cover
     // the editor. A panel is only ever shown through this one switch.
-    val closePanel: () -> Unit = { panel = null }
+    val closePanel: () -> Unit = { panel = null; speechAuto = false }
     val panelContent: @Composable (Panel?) -> Unit = { which ->
         when (which) {
             Panel.Speed -> selected?.let { clip -> SpeedPanel(clip, { s, k -> model.setSpeed(s, k) }, model::setSpeedCurve, closePanel) }
@@ -378,7 +380,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     model::setVoice,
                     closePanel,
                     speech = speech?.second,
-                    onChangeVoice = { speech?.first?.let { key -> speechText = key; panel = Panel.Speech } },
+                    onChangeVoice = { speech?.first?.let { key -> speechText = key; speechAuto = false; panel = Panel.Speech } },
                 )
             }
             Panel.ClipTiming -> selected?.let { clip ->
@@ -466,13 +468,25 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 onSound = model::addPresetSound,
                 onClose = closePanel,
             )
-            Panel.Captions -> CaptionsSheet(captions, model, preferClip = selected?.id, onDismiss = closePanel)
+            Panel.Captions -> CaptionsSheet(
+                captions,
+                model,
+                preferClip = selected?.id,
+                onDismiss = closePanel,
+                speech = speech,
+                onOpenSpeech = { id, auto ->
+                    speechText = id
+                    speechAuto = auto
+                    panel = Panel.Speech
+                },
+            )
             Panel.Speech -> SpeechSheet(
                 speech,
                 model,
                 onDismiss = closePanel,
                 textClipId = speechText,
                 replaceSound = selected?.kind == ClipKind.Audio,
+                autoStart = speechAuto,
                 title = when {
                     captionIndex >= 0 -> "朗读这句"
                     speechText != null && selected?.kind == ClipKind.Text -> "朗读这段"
@@ -712,6 +726,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                             },
                             openSpeech = { id ->
                                 speechText = id
+                                speechAuto = false
                                 panel = Panel.Speech
                             },
                             deselect = {

@@ -405,7 +405,14 @@ fun CaptionTextPanel(clip: Clip, onSave: (String) -> Unit, onClose: () -> Unit) 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferClip: String?, onDismiss: () -> Unit) {
+fun CaptionsSheet(
+    captions: CaptionsViewModel,
+    editor: EditorViewModel,
+    preferClip: String?,
+    onDismiss: () -> Unit,
+    speech: SpeechViewModel,
+    onOpenSpeech: (String, Boolean) -> Unit,
+) {
     val ui by captions.ui.collectAsStateWithLifecycle()
     val editorUi by editor.ui.collectAsStateWithLifecycle()
     val store = editor.models
@@ -419,6 +426,18 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
         ?.filter { it.kind == ClipKind.Text && it.trackId in captionLanes }
         ?.sortedBy { it.start }
         .orEmpty()
+    // The read-aloud link each line already has, and the lines whose words
+    // moved on since their sound was made.
+    val links = remember(lines, view) { lines.associate { it.id to editor.speechLink(it.id) } }
+    val stale = lines.filter { clip ->
+        val link = links[clip.id] ?: return@filter false
+        link.text != (clip.text?.optString("content") ?: clip.name)
+    }
+    val reread: (Clip) -> Unit = { clip ->
+        val link = links[clip.id]
+        if (link != null && link.source != "system") speech.rereadOne(editor, clip.id)
+        else onOpenSpeech(clip.id, link != null)
+    }
     val at = editorUi.position
     val current = lines.indexOfLast { it.start <= at + 1e-3 }
     var showNew by remember { mutableStateOf(false) }
@@ -550,6 +569,8 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                             onRemoveFillers = { editor.cutFillerCaptions() },
                             onCloseGaps = { editor.cutCaptionGaps() },
                             onReplace = { editor.replaceInCaptions(find, replacement) },
+                            staleCount = stale.size,
+                            onRereadStale = { speech.rereadStale(editor, stale.map { it.id }) },
                         )
                     } else if (!showNew && lines.isNotEmpty()) {
                         CaptionList(
@@ -560,6 +581,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                             editing = editing,
                             timingFor = timingFor,
                             draft = draft,
+                            links = links,
                             onDraft = { draft = it },
                             onEdit = { clip ->
                                 editing = clip.id
@@ -571,6 +593,18 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                                 editor.setCaptionText(clip.id, draft.trim())
                                 editing = null
                             },
+                            onSaveAndReread = { clip ->
+                                val words = draft.trim()
+                                editor.setCaptionText(clip.id, words)
+                                editing = null
+                                val link = editor.speechLink(clip.id)
+                                if (link != null && link.source != "system") {
+                                    speech.rereadOne(editor, clip.id, words)
+                                } else {
+                                    onOpenSpeech(clip.id, link != null)
+                                }
+                            },
+                            onReread = reread,
                             onJump = jump,
                             onDelete = { clip ->
                                 editor.deleteCaption(clip.id)
@@ -722,10 +756,13 @@ private fun ColumnScope.CaptionList(
     editing: String?,
     timingFor: String?,
     draft: String,
+    links: Map<String, SpeechLinks.Link?>,
     onDraft: (String) -> Unit,
     onEdit: (Clip) -> Unit,
     onCancel: () -> Unit,
     onSave: (Clip) -> Unit,
+    onSaveAndReread: (Clip) -> Unit,
+    onReread: (Clip) -> Unit,
     onJump: (Clip) -> Unit,
     onDelete: (Clip) -> Unit,
     onStep: (Int) -> Unit,
@@ -742,6 +779,7 @@ private fun ColumnScope.CaptionList(
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         itemsIndexed(lines, key = { _, clip -> clip.id }) { index, clip ->
             val now = index == current
+            val link = links[clip.id]
             Column(
                 Modifier.fillMaxWidth()
                     .background(if (now) ConcatColors.accentSoft else ConcatColors.raised, RoundedCornerShape(10.dp))
@@ -768,9 +806,11 @@ private fun ColumnScope.CaptionList(
                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：改字" },
                         ) { Text("改", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                         TextButton(
-                            onClick = { onCutSpan(clip) },
-                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：连同视频剪掉" },
-                        ) { Text("剪视频", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
+                            onClick = { onReread(clip) },
+                            modifier = Modifier.semantics {
+                                contentDescription = "第 ${index + 1} 句：" + if (link != null) "重读这句" else "朗读这句"
+                            },
+                        ) { Text(if (link != null) "重读" else "朗读", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {}) }
                         TextButton(
                             onClick = { onDelete(clip) },
                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：删除" },
@@ -810,6 +850,17 @@ private fun ColumnScope.CaptionList(
                         }
                     }
                     SectionLabel("播放位置在 ${timecode(playhead, fps)}。")
+                    TextButton(
+                        onClick = { onCutSpan(clip) },
+                        modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：连同视频剪掉" },
+                    ) {
+                        Text(
+                            "连同画面剪掉这一句",
+                            color = ConcatColors.danger,
+                            fontSize = 12.sp,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
                 }
                 if (editing == clip.id) {
                     OutlinedTextField(
@@ -826,7 +877,14 @@ private fun ColumnScope.CaptionList(
                             onClick = { onSave(clip) },
                             enabled = draft.isNotBlank(),
                             modifier = Modifier.weight(1f),
-                        ) { Text("保存") }
+                        ) { Text(if (link != null) "只保存" else "保存") }
+                    }
+                    if (link != null) {
+                        Button(
+                            onClick = { onSaveAndReread(clip) },
+                            enabled = draft.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("保存并重读") }
                     }
                 } else {
                     Text(
@@ -836,6 +894,9 @@ private fun ColumnScope.CaptionList(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (link != null && link.text != (clip.text?.optString("content") ?: clip.name)) {
+                        Text("朗读还是旧文字", color = ConcatColors.warn, fontSize = 11.sp)
+                    }
                 }
             }
         }
@@ -1111,6 +1172,8 @@ private fun ColumnScope.CaptionTidy(
     onRemoveFillers: () -> Unit,
     onCloseGaps: () -> Unit,
     onReplace: () -> Unit,
+    staleCount: Int,
+    onRereadStale: () -> Unit,
 ) {
     Column(
         Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -1121,6 +1184,13 @@ private fun ColumnScope.CaptionTidy(
         TidyRow("清理标点", "全角字母数字转半角，补齐中文标点，压缩多余空格。", onTidy)
         TidyRow("删水词", "整句只有「嗯」「啊」「那个」这类语气词的，连画面一起剪掉。", onRemoveFillers)
         TidyRow("剪掉空档", "几句字幕之间的停顿一起剪掉，所有轨一起前移。", onCloseGaps)
+        if (staleCount > 0) {
+            TidyRow(
+                "重读改过的句子（$staleCount）",
+                "文字改过、已有朗读的句子按原音色重读；系统语音的句子会跳过；云端音色按字符计费。",
+                onRereadStale,
+            )
+        }
         if (replacing) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(

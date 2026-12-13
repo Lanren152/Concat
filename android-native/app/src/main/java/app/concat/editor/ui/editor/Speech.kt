@@ -122,12 +122,14 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
     private var previewJob: Job? = null
     private var player: MediaPlayer? = null
     private var systemTarget: String? = null
+    /** A reread in flight, one line or a run of changed lines. */
+    private var rereadJob: Job? = null
 
     init {
         viewModelScope.launch { api.rawEvents.collect { tracker.offer(it) } }
     }
 
-    private fun app() = getApplication<Application>()
+    private fun app() = getApplication<ConcatApplication>()
 
     private fun handle(event: JSONObject) {
         when (event.optString("event")) {
@@ -188,7 +190,10 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
         val link = editor.speechLink(key)
         val sound = key.removePrefix("audio:").takeIf { key.startsWith("audio:") }
             ?.let { editor.ui.value.view?.clip(it) }
-        if (clip == null && link == null && sound == null) return
+        if (clip == null && link == null && sound == null) {
+            _ui.update { it.copy(textClip = null, linked = false, stale = false, note = null) }
+            return
+        }
         val written = clip?.text?.optString("content").orEmpty()
         val words = written.ifBlank { link?.text.orEmpty() }
         _ui.update { ui ->
@@ -496,6 +501,93 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
         finished = null
         stopPlayback()
     }
+
+    /**
+     * Reads [id]'s current words again in the voice its sound was made
+     * with, replacing it in place. The sheet stays closed: this is the
+     * caption line's own "read again".
+     */
+    fun rereadOne(editor: EditorViewModel, id: String, words: String? = null) {
+        val link = editor.speechLink(id) ?: return
+        val text = (words ?: editor.ui.value.view?.clip(id)?.text?.optString("content")).orEmpty().trim()
+        if (text.isBlank() || link.source == "system") return
+        if (rereadJob?.isActive == true) {
+            editor.say("正在重读，等这一轮完成。")
+            return
+        }
+        rereadJob = viewModelScope.launch {
+            editor.say("正在重读这一句。")
+            val file = runCatching { speechFile(link, text) }.getOrNull()
+            if (file == null) {
+                editor.say("这一句没有重读成功，检查音源或网络。")
+                return@launch
+            }
+            editor.placeSpeechForText(id, file, link.source, link.voice, text)
+            editor.say("这一句已重读。")
+        }
+    }
+
+    /**
+     * Reads again every line whose words changed since its sound was made,
+     * one after another. Lines read by the phone's own engine are left to
+     * the sheet: that engine answers through a job event, not here.
+     */
+    fun rereadStale(editor: EditorViewModel, ids: List<String>) {
+        if (ids.isEmpty()) return
+        if (rereadJob?.isActive == true) {
+            editor.say("正在重读，等这一轮完成。")
+            return
+        }
+        rereadJob = viewModelScope.launch {
+            var done = 0
+            var skipped = 0
+            var failed = 0
+            editor.say("开始重读 ${ids.size} 句改过的字幕。")
+            for (id in ids) {
+                val clip = editor.ui.value.view?.clip(id) ?: continue
+                val link = editor.speechLink(id) ?: continue
+                val text = clip.text?.optString("content").orEmpty().trim()
+                if (text.isBlank() || link.text == text) continue
+                if (link.source == "system") {
+                    skipped++
+                    continue
+                }
+                val file = runCatching { speechFile(link, text) }.getOrNull()
+                if (file == null) {
+                    failed++
+                    continue
+                }
+                editor.placeSpeechForText(id, file, link.source, link.voice, text)
+                done++
+            }
+            editor.say("重读完成：$done 句，跳过 $skipped 句，失败 $failed 句。")
+        }
+    }
+
+    /** Speech for a link, in the voice it remembers, written beside the picks. */
+    private suspend fun speechFile(link: SpeechLinks.Link, text: String): File? = withContext(Dispatchers.IO) {
+        val stamp = "${System.currentTimeMillis()}-reread"
+        when (link.source) {
+            "embedded" -> {
+                val voice = MsEmbeddedTts.VOICES.firstOrNull { it.folder == link.voice } ?: MsEmbeddedTts.DEFAULT
+                File(app().mediaDir, "$stamp.wav").also { MsEmbeddedTts.synthesize(app(), voice, 1f, text, it) }
+            }
+            "edge" -> {
+                val bytes = EdgeTts.synthesize(text, link.voice, 1f)
+                File(app().mediaDir, "$stamp.mp3").also { it.writeBytes(bytes) }
+            }
+            "cloud" -> {
+                val key = app.concat.editor.cloud.MiMoTts.key(app())
+                if (key.isBlank()) {
+                    null
+                } else {
+                    val bytes = app.concat.editor.cloud.MiMoTts.synthesize(key, text, link.voice)
+                    File(app().mediaDir, "$stamp.mp3").also { it.writeBytes(bytes) }
+                }
+            }
+            else -> null
+        }
+    }
 }
 
 private val SOURCES = listOf("embedded", "edge", "cloud", "system")
@@ -520,6 +612,8 @@ fun SpeechSheet(
     textClipId: String? = null,
     title: String = "文字朗读",
     replaceSound: Boolean = false,
+    /** Opens already reading, with the voice the text or sound remembers. */
+    autoStart: Boolean = false,
 ) {
     val ui by speech.ui.collectAsStateWithLifecycle()
     val context = editor.getApplication<Application>()
@@ -528,12 +622,18 @@ fun SpeechSheet(
         else -> true
     }
 
-    LaunchedEffect(textClipId) { speech.target(editor, textClipId) }
-    LaunchedEffect(Unit) { speech.refreshCloud() }
     val close = {
         speech.detach()
         onDismiss()
     }
+    LaunchedEffect(textClipId, autoStart) {
+        speech.target(editor, textClipId)
+        val state = speech.ui.value
+        if (autoStart && textClipId != null && state.textClip == textClipId && state.linked && state.text.isNotBlank()) {
+            speech.speak(editor) { close() }
+        }
+    }
+    LaunchedEffect(Unit) { speech.refreshCloud() }
     val choices: List<VoiceChoice> = when (ui.source) {
         "edge" -> EdgeTts.VOICES.map { voice ->
             VoiceChoice(
@@ -593,6 +693,9 @@ fun SpeechSheet(
             if (ui.source == "edge") {
                 Text("微软语音免费、不用 Key，需要联网；文字会发到微软的服务器。", color = Palette.muted, fontSize = 11.sp)
             }
+            if (ui.source == "system") {
+                Text("用手机自带的语音引擎，不联网；音质取决于系统。", color = Palette.muted, fontSize = 11.sp)
+            }
 
             Row(verticalAlignment = Alignment.Top) {
                 OutlinedTextField(
@@ -611,6 +714,9 @@ fun SpeechSheet(
                     enabled = ui.running || canStart,
                     modifier = Modifier.width(80.dp).height(56.dp),
                 ) { Text(if (ui.running) "取消" else "开始") }
+            }
+            if (ui.source == "cloud" && ui.text.isNotBlank()) {
+                Text("本次约 ${ui.text.trim().length} 字。", color = Palette.muted, fontSize = 11.sp)
             }
             if (ui.running) JobProgress(ui.stage, ui.fraction)
             if (ui.textClip != null) {
