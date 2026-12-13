@@ -119,6 +119,17 @@
 
 结果（2026-12-14）：引擎重编，`.so` 125,215,288 bytes；debug APK 261,252,087 bytes（versionName 0.2.80，versionCode 16777808，`D:/rain/concat/Concat剪辑-0.2.80.apk`）。未真机验证。
 
+## 0.2.82 拖动缩略图与三处引擎优化（2026-12-14）
+
+备用机（Redmi 10X，Android 12）上 0.2.81 实测：播放正常（连点 8 次逐次响应、一次播放 14.4 秒无中途停），但左右拖动时缩略条整条变成纯色块。根因不在缓存：`Timeline.kt` 的 `quick` 模式（0.2.62 为省重绘引入）在拖拽与惯性期间把片段画成纯色块，0.2.81 的窗口缓存没有机会显示。
+
+- 拖动中画已缓存的条带：`MediaCache.peek()` 只取已有、不发请求；`drawFilmstrip` 加 `peekOnly`；`quick` 分支照常画缩略条。拖动不触发新解码，松手 250ms 后恢复细节。
+- `concat_api::media_alone`：`media.filmstrip` 与 `media.peaks` 在 `call_with` 里不拿 Api 锁直接答，时间轴不再被编辑或导出堵住。
+- `supervise_stream`：建好 2 秒内就失败的输出流按 1→2→4…30 秒退避，`wake`（点播放）可打断；正常播过再挂的立即重建。
+- `decode_key` 的 bus 分支：去掉绝对时间，改用相对位置（毫秒取整）作键；移动带降噪层的片段复用已解码混音，不再重跑 DeepFilterNet。新增单测 `a_mix_keeps_its_key_when_the_timeline_moves_it`。
+
+结果（2026-12-14）：引擎重编（0.2.82，`.so` 125,218,200 bytes）；debug APK 261,253,947 bytes（versionName 0.2.82，versionCode 16777810），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.82/Concat-0.2.82.apk`。真机：慢拖与快速甩动后缩略条立即有图；播放从 4.46 秒起播并持续；连点 8 次播放/暂停逐次响应；日志无「3 readers already decode」与「no MediaCodec seat」。未测：降噪缓存与音频退避没有可复现场景（测试工程无降噪层、无音频流故障）；mix 键单测留给 CI（Windows 主机缺 FFmpeg 开发库）。
+
 ## 0.2.81 缩略图按源时间窗口缓存（2026-12-14）
 
 用户问为什么剪映的缩略图怎么拖都不丢、连点播放都能响应。答案在架构：剪映的缩略图按「源时间」预生成金字塔，键与片段无关；Concat 的键是「片段源区间 + 格数 + 高度」，一裁一移一缩放就失效，新图没解出来前那一格是空白。这一版先把缩略图这块搬过去（只改 Kotlin，不重编引擎）：
