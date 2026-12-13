@@ -1702,6 +1702,10 @@ fn supervise_stream(
     // drain on a contended tick is caught on the next callback.
     let rx = Arc::new(Mutex::new(rx));
     let mut backoff = std::time::Duration::from_secs(1);
+    // A stream that dies as soon as it is built is the device refusing,
+    // not a hiccup: the next one waits this long first, doubling to half
+    // a minute, so a refusing device is not rebuilt every second.
+    let mut rebuild_backoff = std::time::Duration::from_secs(1);
     let mut reported_missing = false;
 
     loop {
@@ -1718,6 +1722,7 @@ fn supervise_stream(
             Ok((stream, device_name)) => {
                 backoff = std::time::Duration::from_secs(1);
                 reported_missing = false;
+                let built_at = std::time::Instant::now();
                 // The stored position is brought up to where the wall has
                 // the clock before the stream's word is waited for, so the
                 // playhead does not start back where Play left it for the
@@ -1738,6 +1743,19 @@ fn supervise_stream(
                             events.as_ref(),
                             "audio stream failed; rebuilding".to_owned(),
                         );
+                        // Release the device before any wait: the next
+                        // stream needs it.
+                        drop(_stream);
+                        if built_at.elapsed() < std::time::Duration::from_secs(2) {
+                            if wake.wait(rebuild_backoff) {
+                                rebuild_backoff = std::time::Duration::from_secs(1);
+                            } else {
+                                rebuild_backoff = (rebuild_backoff * 2)
+                                    .min(std::time::Duration::from_secs(30));
+                            }
+                        } else {
+                            rebuild_backoff = std::time::Duration::from_secs(1);
+                        }
                         break;
                     }
                     let current = cpal::default_host()
