@@ -707,6 +707,7 @@ fn keyframe_tiles(
         &DecodeOptions::default()
             .scaled_to(width, height)
             .nearest_keyframes()
+            .at_a_glance()
             .in_software()
             .threaded(2),
     )
@@ -749,6 +750,7 @@ fn seek_each(
         &DecodeOptions::default()
             .scaled_to(width, height)
             .nearest_keyframes()
+            .at_a_glance()
             .in_software()
             .threaded(2),
     )
