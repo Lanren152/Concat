@@ -25,7 +25,7 @@
 //! |---|---|
 //! | `activeTimelineId` | the timeline showing; absent when there is none |
 //! | `timelines` | every timeline: `id`, `name`, `video` (`width`, `height`, `rateNum`, `rateDen`, as `project.setVideo` takes it), `background` (`kind` `none`/`blur`/`color`/`image`, with `amount`, `color` or `mediaId`); the one showing also has `tracks` and `clips` |
-//! | `media` | the bin: `id`, `path`, `name`, `kind` (`video`, `audio`, `image`, `unknown`), `duration` in seconds when the file has a length, `width` and `height` when it has a picture |
+//! | `media` | the bin: `id`, `path`, `name`, `kind` (`video`, `audio`, `image`, `unknown`), `duration` in seconds when the file has a length, `width` and `height` when it has a picture, `audioTracks` when the probe listed sound streams (`index`, `channels`, `sampleRate`, `codec`, `language`, `title`) |
 //! | `cover` | `{"kind":"frame","time":s}` or `{"kind":"picture","path":..}`; absent for none |
 //!
 //! A track, bottom of the stack first, the last one drawn on top: `id`,
@@ -51,6 +51,8 @@
 //! | `scale`, `offsetX`, `offsetY`, `rotation`, `opacity` | the placement as it is without its keys: a factor over the fitted size, shares of the frame's width and height (right and down), clockwise degrees, 0 to 1 |
 //! | `blend` | how its colour meets what is beneath: `normal`, `multiply`, `screen`, `add`, `lighten` or `darken` |
 //! | `stabilize` | true when the shake is taken out at export |
+//! | `audioStream` | which sound stream of the file it plays, as the file's probe numbers them; absent for the file's first |
+//! | `markers` | the marks on it: `id`, `at` (seconds from the clip's start), `length` (seconds, zero for a place), `name` |
 //! | `muted`, `flipH` | its own sound off; mirrored left to right |
 //! | `keepPitch` | voices kept at their pitch when the speed is not 1 |
 //! | `fadeIn`, `fadeOut` | seconds |
@@ -323,6 +325,30 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
         }),
     );
     put("stabilize", json!(picture.stabilize.is_some()));
+    let audio_stream = match &item.content {
+        Content::Media(cut) => cut.stream,
+        _ => None,
+    };
+    put("audioStream", json!(audio_stream));
+    let markers: Vec<Value> = item
+        .markers
+        .iter()
+        .filter_map(|entry| entry.known())
+        .map(|marker| {
+            let at = marker
+                .at
+                .checked_since(item.offset)
+                .map(|distance| distance.display_seconds())
+                .unwrap_or(0.0);
+            json!({
+                "id": marker.id.to_string(),
+                "at": at,
+                "length": marker.len.display_seconds(),
+                "name": marker.name,
+            })
+        })
+        .collect();
+    put("markers", json!(markers));
     put("muted", json!(item.sound.muted));
     put("keepPitch", json!(item.sound.keep_pitch));
     put("flipH", json!(picture.flip_h));
@@ -569,6 +595,20 @@ fn bin_item(id: MediaId, media: &Media) -> Value {
     if let Some(size) = media.size {
         out["width"] = json!(size.width.get());
         out["height"] = json!(size.height.get());
+    }
+    if !media.streams.is_empty() {
+        out["audioTracks"] = json!(media
+            .streams
+            .iter()
+            .map(|stream| json!({
+                "index": stream.index,
+                "channels": stream.channels,
+                "sampleRate": stream.sample_rate,
+                "codec": stream.codec,
+                "language": stream.language,
+                "title": stream.title,
+            }))
+            .collect::<Vec<Value>>());
     }
     out
 }

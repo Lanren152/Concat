@@ -1010,6 +1010,24 @@ private fun DrawScope.drawSelection(measurer: TextMeasurer, clip: Clip, left: Fl
             drawPath(diamond, ConcatColors.accent.copy(alpha = alpha), style = Stroke(width = 1.dp.toPx()))
         }
     }
+
+    // The markers set, as short ticks along the bottom inside edge.
+    if (!quick && right - left > 28.dp.toPx() && clip.markers.isNotEmpty() && clip.duration > 0.0) {
+        val marks = clip.markers.map { (it.at / clip.duration).coerceIn(0.0, 1.0) }
+            .distinctBy { (it * 1000).roundToInt() }
+        val tickTop = row.bottom - 11.dp.toPx()
+        val tickBottom = row.bottom - 3.dp.toPx()
+        for (at in marks) {
+            val x = left + (at * (right - left)).toFloat()
+            drawLine(
+                Color.White.copy(alpha = 0.95f * alpha),
+                Offset(x, tickTop),
+                Offset(x, tickBottom),
+                1.5.dp.toPx(),
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+        }
+    }
 }
 
 /** Before the main track, its cover and its sound switch; after it, "+"; on each cut, a transition button. */

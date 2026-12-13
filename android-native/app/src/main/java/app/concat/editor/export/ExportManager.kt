@@ -32,6 +32,8 @@ data class ExportOptions(
     val fps: Int? = null,
     val tenBit: Boolean = false,
     val colorRange: String = "limited",
+    /** For an HDR timeline: true keeps it HDR, false tone-maps to SDR, null leaves the engine's default. */
+    val hdr: Boolean? = null,
 )
 
 val EXPORT_PRESETS = listOf(
@@ -117,6 +119,7 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
                 tenBit = options.tenBit,
                 colorRange = options.colorRange,
                 fps = options.fps,
+                hdr = options.hdr,
             )
             val caught = synchronized(this) {
                 _state.value = ExportState.Running(job, title, "starting", 0f, path)

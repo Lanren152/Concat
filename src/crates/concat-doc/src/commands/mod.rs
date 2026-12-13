@@ -56,8 +56,8 @@ use crate::document::{ChangeSet, Commit, Document, Draft, Origin, Rejected};
 use crate::id::{AnyId, MintError, RawId, TypedId, Writer};
 use crate::model::{
     Background, BeatMarks, CaptionLook, Color, ColorRange, Cover, Crop, CutIn, Cutout, Ease,
-    Effect, Frame, Item, ItemId, LaneId, Mask, MaskId, Media, MediaId, Model, Motion, SequenceId,
-    ShapeStyle, Speed, SpeedPoint, Stabilize, Stroke, Title, Violation, VoiceMix,
+    Effect, Frame, Item, ItemId, LaneId, MarkerId, Mask, MaskId, Media, MediaId, Model, Motion,
+    SequenceId, ShapeStyle, Speed, SpeedPoint, Stabilize, Stroke, Title, Violation, VoiceMix,
 };
 use crate::table::TableError;
 use crate::time::{Tick, TickDur, TickLen};
@@ -621,6 +621,29 @@ pub enum Command {
         /// The settings.
         stabilize: Option<Stabilize>,
     },
+    /// `addMarker`: a mark on an item's own time, at a distance into it.
+    AddMarker {
+        /// The item.
+        item: ItemId,
+        /// How far into the item it is.
+        at: TickDur,
+        /// How long it is; nothing for a single place.
+        len: Option<TickLen>,
+        /// What it says; blank for a name made from its place.
+        name: String,
+    },
+    /// `removeMarker`: one mark taken off an item.
+    RemoveMarker {
+        /// The item.
+        item: ItemId,
+        /// The mark.
+        marker: MarkerId,
+    },
+    /// `clearMarkers`: every mark taken off an item.
+    ClearMarkers {
+        /// The item.
+        item: ItemId,
+    },
     /// `setClipVoice`: the voice and the rest at levels of their own, or
     /// not. Nothing for an item with no sound.
     SetClipVoice {
@@ -989,6 +1012,9 @@ impl Command {
             | Command::ClearMaskKeys { .. } => "Remove keys",
             Command::SetClipCutout { .. } => "Remove background",
             Command::SetClipStabilize { .. } => "Stabilize",
+            Command::AddMarker { .. } => "Add marker",
+            Command::RemoveMarker { .. } => "Remove marker",
+            Command::ClearMarkers { .. } => "Clear markers",
             Command::SetClipVoice { .. } => "Isolate voice",
             Command::AddCutoutStroke { .. } => "Brush cutout",
             Command::MoveClips { .. } | Command::MoveClipsToNewTrack { .. } => "Move clips",
@@ -1408,6 +1434,14 @@ impl Ed<'_> {
             C::SetClipStabilize { item, stabilize } => {
                 self.set_stabilize(*item, stabilize.as_ref())
             }
+            C::AddMarker {
+                item,
+                at,
+                len,
+                name,
+            } => self.add_marker(*item, *at, *len, name),
+            C::RemoveMarker { item, marker } => self.remove_marker(*item, *marker),
+            C::ClearMarkers { item } => self.clear_markers(*item),
             C::SetClipVoice { item, voice } => self.set_voice(*item, voice.as_ref()),
             C::AddCutoutStroke { item, stroke } => self.add_stroke(*item, stroke),
             C::MoveClips { moves } => self.move_clips(moves),

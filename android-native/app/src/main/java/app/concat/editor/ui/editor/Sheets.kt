@@ -83,12 +83,16 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
     var fps by remember { mutableStateOf<Int?>(null) }
     var tenBit by remember { mutableStateOf(false) }
     var fullRange by remember { mutableStateOf(false) }
+    var hdr by remember { mutableStateOf(true) }
     val options = ExportOptions(
         codec = codec,
         fps = fps,
         // H.264 on phones means 8-bit; ten bits need HEVC or AV1.
         tenBit = tenBit && codec != "h264",
         colorRange = if (fullRange) "full" else "limited",
+        // On keeps the engine's choice for an HDR timeline; off tone-maps
+        // it, and H.264 cannot carry HDR at all.
+        hdr = if (codec == "h264" || !hdr) false else null,
     )
     // The permission reply arrives later; read the sheet as it stands then.
     val nowPreset = rememberUpdatedState(preset)
@@ -151,6 +155,12 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         if (codec == "h264") "10 位（先选 HEVC 或 AV1）" else "10 位色深",
                         checked = tenBit,
                         onToggle = { tenBit = !tenBit },
+                        enabled = codec != "h264",
+                    )
+                    ToggleChip(
+                        if (codec == "h264") "HDR 输出（先选 HEVC 或 AV1）" else "HDR 输出",
+                        checked = hdr && codec != "h264",
+                        onToggle = { hdr = !hdr },
                         enabled = codec != "h264",
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

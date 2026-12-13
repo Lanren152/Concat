@@ -140,7 +140,7 @@ import org.json.JSONObject
 private enum class Panel {
     Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, Animation, Freeze, Keyframes,
     TextNew, TextEdit, CaptionText, Effects, Transitions, TransitionDuration, Aspect, Background,
-    Captions, Speech, Voiceover, Stickers, Presets, Cover, Denoise, Blend, Stabilize,
+    Captions, Speech, Voiceover, Stickers, Presets, Cover, Denoise, Blend, Stabilize, Markers,
 }
 
 /**
@@ -158,6 +158,7 @@ private val CLIP_PANELS = setOf(
     Panel.Speed, Panel.ClipAudio, Panel.ClipTiming, Panel.Transform, Panel.Crop, Panel.Mask,
     Panel.Cutout, Panel.Animation, Panel.Freeze, Panel.Keyframes, Panel.TextEdit, Panel.CaptionText,
     Panel.Effects, Panel.Transitions, Panel.TransitionDuration, Panel.Blend, Panel.Stabilize,
+    Panel.Markers,
 )
 
 /** The panels long enough to earn the expand control; the rest stay docked. */
@@ -372,8 +373,19 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             Panel.Speed -> selected?.let { clip -> SpeedPanel(clip, { s, k -> model.setSpeed(s, k) }, model::setSpeedCurve, closePanel) }
             Panel.Blend -> selected?.let { clip -> BlendPanel(clip, model::setBlend, closePanel) }
             Panel.Stabilize -> selected?.let { clip -> StabilizePanel(clip, model::setStabilize, closePanel) }
+            Panel.Markers -> selected?.let { clip ->
+                MarkersPanel(
+                    clip,
+                    { model.playhead.value },
+                    model::addMarker,
+                    model::removeMarker,
+                    model::clearMarkers,
+                    closePanel,
+                )
+            }
             Panel.ClipAudio -> selected?.let { clip ->
                 val speech = model.speechForSound(clip)
+                val tracks = view?.mediaOf(clip)?.audioTracks.orEmpty()
                 ClipAudioPanel(
                     clip,
                     model::setVolume,
@@ -383,6 +395,11 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     closePanel,
                     speech = speech?.second,
                     onChangeVoice = { speech?.first?.let { key -> speechText = key; speechAuto = false; panel = Panel.Speech } },
+                    audioTracks = tracks,
+                    onAudioStream = { index ->
+                        val track = tracks.firstOrNull { it.index == index }
+                        model.setAudioStream(index, track?.let { audioTrackLabel(it, tracks.indexOf(it)) } ?: "音轨 $index")
+                    },
                 )
             }
             Panel.ClipTiming -> selected?.let { clip ->
@@ -1396,6 +1413,9 @@ private fun toolsFor(
             } else {
                 add(Tool(ConcatIcons.Rows, "放回主轨", onClick = { m.toMainTrack(selected.id) }, group = GROUP_PICTURE, hint = "把这段挪回主轨，时间不变。"))
             }
+        }
+        if (picture || selected.kind == ClipKind.Audio) {
+            add(Tool(ConcatIcons.Tag, "标记", active = panel == Panel.Markers, onClick = open(Panel.Markers), group = GROUP_PICTURE, hint = "在片段上记一个位置。"))
         }
         if (placeable) {
             add(Tool(ConcatIcons.Wand, "出入与循环动画", active = panel == Panel.Animation, onClick = open(Panel.Animation), group = GROUP_LOOK, hint = "进入、退出和一直循环的动效。"))

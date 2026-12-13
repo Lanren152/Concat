@@ -2269,6 +2269,63 @@ fn cutout_stabilize_voice_and_strokes() {
 }
 
 #[test]
+fn markers_added_removed_and_cleared() {
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 2.0));
+    let one = clip_at(&mut h, a, 0.0);
+    exec(
+        &mut h,
+        Command::AddMarker {
+            item: one,
+            at: dur(0.5),
+            len: Some(len(0.25)),
+            name: "标记 1".into(),
+        },
+    );
+    let held = item(&h, one).markers;
+    assert_eq!(held.len(), 1);
+    let marker = held[0].known().unwrap();
+    assert_eq!(marker.at, secs(0.5));
+    assert_eq!(marker.len, dur(0.25));
+    assert_eq!(marker.name, "标记 1");
+    let marker = marker.id;
+    exec(
+        &mut h,
+        Command::RemoveMarker {
+            item: one,
+            marker,
+        },
+    );
+    assert!(item(&h, one).markers.is_empty());
+    for at in [0.25, 1.0] {
+        exec(
+            &mut h,
+            Command::AddMarker {
+                item: one,
+                at: dur(at),
+                len: None,
+                name: String::new(),
+            },
+        );
+    }
+    let held = item(&h, one).markers;
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[1].known().unwrap().name, "Marker 2");
+    exec(&mut h, Command::ClearMarkers { item: one });
+    assert!(item(&h, one).markers.is_empty());
+    assert!(try_exec(
+        &mut h,
+        Command::AddMarker {
+            item: one,
+            at: dur(2.5),
+            len: None,
+            name: String::new(),
+        },
+    )
+    .is_err());
+}
+
+#[test]
 fn words_styled_apart_and_given_back() {
     let mut h = project();
     let t: ItemId = created(&exec(

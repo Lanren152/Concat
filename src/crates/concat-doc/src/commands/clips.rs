@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::id::TypedId;
 use crate::model::{
-    Animated, Content, Effect, Enhanced, Entry, Item, ItemId, LaneId, Link, LinkKind, Media, MediaCut,
-    MediaId, MediaKind, Picture, SequenceId, ShapeStyle, Sound, Take, Title,
+    Animated, Content, Effect, Enhanced, Entry, Item, ItemId, LaneId, Link, LinkKind, Marker,
+    MarkerId, Media, MediaCut, MediaId, MediaKind, Picture, Residual, SequenceId, ShapeStyle,
+    Sound, Take, Title,
 };
 use crate::time::{Tick, TickDur, TickLen};
 
@@ -482,6 +483,73 @@ impl Ed<'_> {
             self.out.created = Some(tail.any());
         }
         Ok(())
+    }
+
+    /// `addMarker`.
+    pub(crate) fn add_marker(
+        &mut self,
+        id: ItemId,
+        at: TickDur,
+        len: Option<TickLen>,
+        name: &str,
+    ) -> Result<(), CommandError> {
+        let item = self.item(id)?;
+        if at > item.len.dur() {
+            return refuse("The marker is past the end of the clip.");
+        }
+        let Some(at) = item.offset.checked_add(at) else {
+            return refuse("The marker is out of range.");
+        };
+        let marker: MarkerId = self.mint()?;
+        let name = if name.trim().is_empty() {
+            let count = item
+                .markers
+                .iter()
+                .filter(|entry| entry.known().is_some())
+                .count();
+            format!("Marker {}", count + 1)
+        } else {
+            name.to_owned()
+        };
+        self.update(id, |item| {
+            item.markers.push(Entry::Known(Marker {
+                id: marker,
+                at,
+                len: len.map(TickLen::dur).unwrap_or(TickDur::ZERO),
+                name,
+                color: None,
+                residual: Residual::default(),
+            }));
+        })
+    }
+
+    /// `removeMarker`.
+    pub(crate) fn remove_marker(
+        &mut self,
+        id: ItemId,
+        marker: MarkerId,
+    ) -> Result<(), CommandError> {
+        let item = self.item(id)?;
+        let holds = item
+            .markers
+            .iter()
+            .any(|entry| entry.known().is_some_and(|entry| entry.id == marker));
+        if !holds {
+            return Ok(());
+        }
+        self.update(id, |item| {
+            item.markers
+                .retain(|entry| entry.known().is_none_or(|entry| entry.id != marker));
+        })
+    }
+
+    /// `clearMarkers`.
+    pub(crate) fn clear_markers(&mut self, id: ItemId) -> Result<(), CommandError> {
+        let item = self.item(id)?;
+        if item.markers.is_empty() {
+            return Ok(());
+        }
+        self.update(id, |item| item.markers.clear())
     }
 
     /// `duplicateClips`.

@@ -1806,6 +1806,21 @@ pub enum Command {
         #[serde(default)]
         stabilize: Option<Stabilize>,
     },
+    AddMarker {
+        clip_id: String,
+        at: f64,
+        #[serde(default)]
+        length: Option<f64>,
+        #[serde(default)]
+        name: String,
+    },
+    RemoveMarker {
+        clip_id: String,
+        marker_id: String,
+    },
+    ClearMarkers {
+        clip_id: String,
+    },
     SetClipVoice {
         clip_id: String,
         #[serde(default)]
@@ -2724,6 +2739,24 @@ pub fn to_doc(model: &Model, command: &Command) -> Result<doc::Command, String> 
                 keep_rotation: s.keep_rotation,
                 tripod: s.tripod,
             }),
+        },
+        W::AddMarker {
+            clip_id,
+            at,
+            length,
+            name,
+        } => D::AddMarker {
+            item: id(clip_id)?,
+            at: floored_distance(at, "at")?,
+            len: optional_length(*length, "length")?,
+            name: name.clone(),
+        },
+        W::RemoveMarker { clip_id, marker_id } => D::RemoveMarker {
+            item: id(clip_id)?,
+            marker: id(marker_id)?,
+        },
+        W::ClearMarkers { clip_id } => D::ClearMarkers {
+            item: id(clip_id)?,
         },
         W::SetClipVoice { clip_id, voice } => D::SetClipVoice {
             item: id(clip_id)?,

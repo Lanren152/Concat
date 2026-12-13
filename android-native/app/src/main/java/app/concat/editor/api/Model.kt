@@ -75,6 +75,16 @@ data class AppliedEffect(val id: String, val params: Map<String, Double>, val en
     }
 }
 
+/** One sound stream a file holds, as its probe numbers them. */
+data class AudioTrack(
+    val index: Int,
+    val channels: Int,
+    val sampleRate: Int,
+    val codec: String,
+    val language: String,
+    val title: String,
+)
+
 data class MediaItem(
     val id: String,
     val path: String,
@@ -84,7 +94,12 @@ data class MediaItem(
     /** The picture's size, when the probe found one. */
     val width: Int = 0,
     val height: Int = 0,
+    /** Every sound stream the probe listed; empty for a file it did not list. */
+    val audioTracks: List<AudioTrack> = emptyList(),
 )
+
+/** A mark on a clip's own time: [at] seconds from its start, [length] zero for a place. */
+data class ClipMarker(val id: String, val at: Double, val length: Double, val name: String)
 
 /** One lane; [captions] is a caption lane's shared look (`{style, offsetY}`), none for any other. */
 data class Track(val id: String, val visible: Boolean, val muted: Boolean, val captions: JSONObject? = null)
@@ -119,6 +134,10 @@ data class Clip(
     val blend: String = "normal",
     /** The shake is taken out when it is exported. */
     val stabilize: Boolean = false,
+    /** Which sound stream of the file it plays; null is the file's first. */
+    val audioStream: Int? = null,
+    /** The marks on its own time. */
+    val markers: List<ClipMarker> = emptyList(),
     /** The speed graph a curve was drawn from, `[at, speed]` pairs; empty for a constant speed. */
     val speedCurve: List<Pair<Double, Double>> = emptyList(),
     val muted: Boolean = false,
@@ -216,6 +235,16 @@ data class ProjectView(
                         duration = if (it.isNull("duration")) null else it.optDouble("duration"),
                         width = it.optInt("width"),
                         height = it.optInt("height"),
+                        audioTracks = (it.optJSONArray("audioTracks") ?: JSONArray()).objects().map { track ->
+                            AudioTrack(
+                                index = track.optInt("index"),
+                                channels = track.optInt("channels"),
+                                sampleRate = track.optInt("sampleRate"),
+                                codec = track.optString("codec"),
+                                language = track.optString("language"),
+                                title = track.optString("title"),
+                            )
+                        },
                     )
                 },
                 tracks = (timeline.optJSONArray("tracks") ?: JSONArray()).objects().map {
@@ -259,6 +288,15 @@ data class ProjectView(
                         opacity = it.optDouble("opacity", 1.0).takeIf { v -> !v.isNaN() } ?: 1.0,
                         blend = it.optString("blend", "normal").ifBlank { "normal" },
                         stabilize = it.optBoolean("stabilize"),
+                        audioStream = if (it.isNull("audioStream")) null else it.optInt("audioStream"),
+                        markers = (it.optJSONArray("markers") ?: JSONArray()).objects().map { marker ->
+                            ClipMarker(
+                                id = marker.optString("id"),
+                                at = marker.optDouble("at", 0.0),
+                                length = marker.optDouble("length", 0.0),
+                                name = marker.optString("name"),
+                            )
+                        },
                         muted = it.optBoolean("muted"),
                         keepPitch = it.optBoolean("keepPitch", true),
                         flipH = it.optBoolean("flipH"),
@@ -520,6 +558,9 @@ object EditLabels {
         "Remove keys" to "清除关键帧",
         "Remove background" to "抠像",
         "Stabilize" to "防抖",
+        "Add marker" to "添加标记",
+        "Remove marker" to "删除标记",
+        "Clear markers" to "清除标记",
         "Isolate voice" to "人声分离",
         "Brush cutout" to "画笔修正",
         "Move clips" to "移动片段",

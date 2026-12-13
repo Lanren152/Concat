@@ -103,6 +103,8 @@ fun AccessibleTimeline(
         }
     }
     var renamingTrack by remember { mutableStateOf<String?>(null) }
+    // Which lanes the person has folded shut; the main lane never folds.
+    val collapsed = remember { mutableStateMapOf<String, Boolean>() }
     // dp of lane per second: what a clip's width is cut from.
     val pxPerSecond = 8f
     val density = LocalDensity.current
@@ -162,6 +164,7 @@ fun AccessibleTimeline(
             for ((track, clips, kindNumber) in shown) {
                 val (kind, number) = kindNumber
                 val label = aliases[track.id] ?: if (kind == LaneKind.Main) kind.label else "${kind.label} $number"
+                val isCollapsed = collapsed[track.id] == true
                 item(key = "head-${track.id}") {
                     TrackHeader(
                         label = label,
@@ -170,6 +173,9 @@ fun AccessibleTimeline(
                         hasSound = clips.any { it.kind.hasSound },
                         visible = track.visible,
                         muted = track.muted,
+                        collapsible = track.id != mainId,
+                        collapsed = isCollapsed,
+                        onCollapse = { collapsed[track.id] = !isCollapsed },
                         onRename = { renamingTrack = track.id },
                         onVisible = { onTrackVisible(track.id, !track.visible) },
                         onMuted = { onTrackMuted(track.id, !track.muted) },
@@ -178,7 +184,7 @@ fun AccessibleTimeline(
                 // One row a clip, laid across the lane in time in a lazy
                 // row: the clips past the screen are what a reader walks
                 // to next, and the row scrolls them into view itself.
-                item(key = "strip-${track.id}") {
+                if (!isCollapsed) item(key = "strip-${track.id}") {
                     val lane = remember(track.id, clips, pxPerSecond, density) {
                         stripLayout(clips, pxPerSecond, density, track.id == mainId)
                     }
@@ -264,6 +270,9 @@ private fun TrackHeader(
     hasSound: Boolean,
     visible: Boolean,
     muted: Boolean,
+    collapsible: Boolean,
+    collapsed: Boolean,
+    onCollapse: () -> Unit,
     onRename: () -> Unit,
     onVisible: () -> Unit,
     onMuted: () -> Unit,
@@ -286,6 +295,9 @@ private fun TrackHeader(
             )
         }
         Spacer(Modifier.weight(1f))
+        if (collapsible) {
+            TrackToggle(if (collapsed) "展开" else "收起", onCollapse, speak = "${if (collapsed) "展开" else "收起"}$label")
+        }
         if (hasPicture) TrackToggle(if (visible) "隐藏" else "显示", onVisible, speak = "${if (visible) "隐藏" else "显示"}$label")
         if (hasSound) TrackToggle(if (muted) "取消静音" else "静音", onMuted, speak = "${if (muted) "取消静音" else "静音"}$label")
     }

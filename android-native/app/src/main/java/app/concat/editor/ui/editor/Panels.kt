@@ -59,8 +59,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.concat.editor.api.AppliedEffect
+import app.concat.editor.api.AudioTrack
 import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipKind
+import app.concat.editor.api.ClipMarker
 import app.concat.editor.api.PackageInfo
 import app.concat.editor.api.ProjectView
 import app.concat.editor.ui.components.ChoiceChip
@@ -74,6 +76,7 @@ import app.concat.editor.ui.components.ToggleChip
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.icons.ConcatIcons
+import app.concat.editor.ui.spokenSeconds
 import app.concat.editor.ui.theme.ConcatColors
 import app.concat.editor.ui.theme.ConcatType
 import app.concat.editor.ui.theme.Radii
@@ -335,6 +338,8 @@ fun ClipAudioPanel(
     onClose: () -> Unit,
     speech: SpeechLinks.Link? = null,
     onChangeVoice: () -> Unit = {},
+    audioTracks: List<AudioTrack> = emptyList(),
+    onAudioStream: (Int) -> Unit = {},
 ) {
     var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
     var value by remember(clip.id) { mutableFloatStateOf(clip.volume.toFloat()) }
@@ -350,6 +355,16 @@ fun ClipAudioPanel(
         if (speech != null) {
             SectionLabel("文字朗读")
             ChoiceChip("更换配音", selected = false, onClick = onChangeVoice, action = true)
+        }
+        if (audioTracks.size > 1) {
+            val current = clip.audioStream ?: audioTracks.first().index
+            SectionLabel("音轨")
+            OptionRow(
+                options = audioTracks,
+                selected = audioTracks.firstOrNull { it.index == current },
+                label = { track -> audioTrackLabel(track, audioTracks.indexOf(track)) },
+                onSelect = { track -> onAudioStream(track.index) },
+            )
         }
         ScopePicker(scope) { scope = it }
         ValueSlider("音量", value, 0f..4f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onVolume(scope, value.toDouble()) })
@@ -372,6 +387,65 @@ fun ClipAudioPanel(
             label = { it.second },
             onSelect = { (id, _) -> onVoice(scope, id) },
         )
+    }
+}
+
+/** A sound stream named the way the file names it, with its channel count. */
+fun audioTrackLabel(track: AudioTrack, position: Int): String {
+    val name = track.title.ifBlank { track.language.ifBlank { "音轨 ${position + 1}" } }
+    val channels = when {
+        track.channels == 1 -> "单声道"
+        track.channels == 2 -> "立体声"
+        track.channels > 2 -> "${track.channels} 声道"
+        else -> ""
+    }
+    return if (channels.isEmpty()) name else "$name，$channels"
+}
+
+/** Marks on a clip's own time: add one where the preview stands, or take them off. */
+@Composable
+fun MarkersPanel(
+    clip: Clip,
+    playhead: () -> Double,
+    onAdd: (Double, String) -> Unit,
+    onRemove: (ClipMarker) -> Unit,
+    onClear: () -> Unit,
+    onClose: () -> Unit,
+) {
+    ToolPanel("标记", onClose = onClose) {
+        Text(
+            if (clip.markers.isEmpty()) "还没有标记。" else "共 ${clip.markers.size} 个标记。",
+            style = ConcatType.body,
+            color = ConcatColors.fg,
+        )
+        ChoiceChip(
+            "在当前位置加标记",
+            selected = false,
+            onClick = {
+                val at = (playhead() - clip.start).coerceIn(0.0, clip.duration)
+                val next = (clip.markers.mapNotNull { it.name.removePrefix("标记 ").toIntOrNull() }.maxOrNull() ?: 0) + 1
+                onAdd(at, "标记 $next")
+            },
+            action = true,
+        )
+        for (marker in clip.markers.sortedBy { it.at }) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${marker.name}，${spokenSeconds(marker.at)}",
+                    style = ConcatType.body,
+                    color = ConcatColors.fg,
+                    modifier = Modifier.weight(1f),
+                )
+                ChoiceChip("删除", selected = false, onClick = { onRemove(marker) }, action = true)
+            }
+        }
+        if (clip.markers.isNotEmpty()) {
+            ChoiceChip("清除全部标记", selected = false, onClick = onClear, action = true)
+        }
     }
 }
 

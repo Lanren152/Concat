@@ -169,6 +169,7 @@ class ConcatApi(val engine: EngineBridge) {
         tenBit: Boolean = false,
         colorRange: String = "limited",
         fps: Int? = null,
+        hdr: Boolean? = null,
     ): String {
         val call = method("export.run")
             .put("path", path)
@@ -183,6 +184,7 @@ class ConcatApi(val engine: EngineBridge) {
         if (fps != null) {
             call.put("rateNum", fps.toLong()).put("rateDen", 1)
         }
+        if (hdr != null) call.put("hdr", hdr)
         val started = request(call) as JSONObject
         return started.getString("job")
     }
@@ -449,6 +451,20 @@ object Commands {
             .put("keepRotation", false)
             .put("tripod", false),
     )
+
+    /** The sound stream it plays; null is the file's first. */
+    fun setAudioStream(clipId: String, index: Int?) =
+        updateClip(clipId, JSONObject().put("audioStream", index ?: JSONObject.NULL))
+
+    /** A mark [at] seconds into the clip; [length] null for a single place. */
+    fun addMarker(clipId: String, at: Double, name: String, length: Double? = null) =
+        op("addMarker").put("clipId", clipId).put("at", at).put("name", name)
+            .put("length", length ?: JSONObject.NULL)
+
+    fun removeMarker(clipId: String, markerId: String) =
+        op("removeMarker").put("clipId", clipId).put("markerId", markerId)
+
+    fun clearMarkers(clipId: String) = op("clearMarkers").put("clipId", clipId)
 
     /** Puts [file] in place of [clipId]'s sound; the clip stays, its picture and edits with it. */
     fun replaceClipMedia(clipId: String, file: String, seconds: Double) =

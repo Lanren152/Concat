@@ -25,6 +25,7 @@ import app.concat.editor.api.AppliedEffect
 import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipBounds
 import app.concat.editor.api.ClipKind
+import app.concat.editor.api.ClipMarker
 import app.concat.editor.api.Commands
 import app.concat.editor.api.EditLabels
 import app.concat.editor.api.JobTracker
@@ -1524,6 +1525,36 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             apply(Commands.setStabilize(clip.id, on)).also {
                 say(if (on) "防抖已开启，导出时处理。" else "防抖已关闭。")
             }
+        }
+    }
+
+    /** Which of a file's sound streams this clip plays; null is its first. */
+    fun setAudioStream(index: Int?, label: String) {
+        val clip = selectedClip() ?: return
+        change("切换音轨") {
+            apply(Commands.setAudioStream(clip.id, index)).also { say("声音：$label。") }
+        }
+    }
+
+    /** A mark on this clip at [at] seconds from its start. */
+    fun addMarker(at: Double, name: String) {
+        val clip = selectedClip() ?: return
+        change("添加标记") {
+            apply(Commands.addMarker(clip.id, at, name)).also { say("已添加$name。") }
+        }
+    }
+
+    fun removeMarker(marker: ClipMarker) {
+        val clip = selectedClip() ?: return
+        change("删除标记") {
+            apply(Commands.removeMarker(clip.id, marker.id)).also { say("已删除${marker.name}。") }
+        }
+    }
+
+    fun clearMarkers() {
+        val clip = selectedClip() ?: return
+        change("清除标记") {
+            apply(Commands.clearMarkers(clip.id)).also { say("已清除全部标记。") }
         }
     }
 
