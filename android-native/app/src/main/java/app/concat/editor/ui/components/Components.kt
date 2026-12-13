@@ -168,7 +168,7 @@ fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     }
 }
 
-/** A choice among a few: lime outline and text when picked. With [action], an ordinary button that never reads as chosen. */
+/** A choice among a few: lime outline and text when picked. With [action], an ordinary button that never reads as chosen. [speak] lets a short visual label carry a fuller name for a reader. */
 @Composable
 fun ChoiceChip(
     text: String,
@@ -177,6 +177,7 @@ fun ChoiceChip(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     action: Boolean = false,
+    speak: String = text,
 ) {
     val shape = RoundedCornerShape(16.dp)
     Box(
@@ -188,7 +189,7 @@ fun ChoiceChip(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             // Only a picked option says so; an unpicked one reads its name alone.
             .semantics {
-                contentDescription = text
+                contentDescription = speak
                 if (selected && !action) stateDescription = "已选"
             }
             .padding(horizontal = 14.dp)

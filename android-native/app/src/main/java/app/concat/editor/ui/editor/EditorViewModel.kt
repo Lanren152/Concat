@@ -1539,8 +1539,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /** A mark on this clip at [at] seconds from its start. */
     fun addMarker(at: Double, name: String) {
         val clip = selectedClip() ?: return
+        if (at < -1e-3 || at > clip.duration + 1e-3) {
+            say("把播放位置停在片段里再加标记。")
+            return
+        }
+        val where = at.coerceIn(0.0, clip.duration)
         change("添加标记") {
-            apply(Commands.addMarker(clip.id, at, name)).also { say("已添加$name。") }
+            apply(Commands.addMarker(clip.id, where, name)).also { say("已添加$name。") }
         }
     }
 

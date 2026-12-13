@@ -363,7 +363,7 @@ fun ClipAudioPanel(
                 options = audioTracks,
                 selected = audioTracks.firstOrNull { it.index == current },
                 label = { track -> audioTrackLabel(track, audioTracks.indexOf(track)) },
-                onSelect = { track -> onAudioStream(track.index) },
+                onSelect = { track -> if (track.index != current) onAudioStream(track.index) },
             )
         }
         ScopePicker(scope) { scope = it }
@@ -390,10 +390,10 @@ fun ClipAudioPanel(
     }
 }
 
-/** A sound stream named the way the file names it, with its channel count. */
+/** A sound stream named the way the file names it, with its position and channel count. */
 fun audioTrackLabel(track: AudioTrack, position: Int): String {
     val name = track.title.ifBlank {
-        track.language.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) } ?: "音轨 ${position + 1}"
+        track.language.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) } ?: "未命名"
     }
     val channels = when {
         track.channels == 1 -> "单声道"
@@ -401,7 +401,10 @@ fun audioTrackLabel(track: AudioTrack, position: Int): String {
         track.channels > 2 -> "${track.channels} 声道"
         else -> ""
     }
-    return if (channels.isEmpty()) name else "$name，$channels"
+    return buildString {
+        append("音轨 ").append(position + 1).append("，").append(name)
+        if (channels.isNotEmpty()) append("，").append(channels)
+    }
 }
 
 /** Marks on a clip's own time: add one where the preview stands, or take them off. */
@@ -425,7 +428,7 @@ fun MarkersPanel(
             "在当前位置加标记",
             selected = false,
             onClick = {
-                val at = (playhead() - clip.start).coerceIn(0.0, clip.duration)
+                val at = playhead() - clip.start
                 val next = (clip.markers.mapNotNull { it.name.removePrefix("标记 ").toIntOrNull() }.maxOrNull() ?: 0) + 1
                 onAdd(at, "标记 $next")
             },
@@ -453,7 +456,7 @@ fun MarkersPanel(
                         modifier = Modifier.clearAndSetSemantics {},
                     )
                 }
-                ChoiceChip("删除", selected = false, onClick = { onRemove(marker) }, action = true)
+                ChoiceChip("删除", selected = false, onClick = { onRemove(marker) }, action = true, speak = "删除${marker.name}")
             }
         }
         if (clip.markers.isNotEmpty()) {

@@ -164,6 +164,9 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                             onToggle = { hdr = !hdr },
                             enabled = codec != "h264",
                         )
+                        if (!hdr && codec != "h264") {
+                            Text("关掉会按普通画面导出。", color = Palette.muted, fontSize = 12.sp)
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ChoiceChip("限制范围 16-235", selected = !fullRange, onClick = { fullRange = false })

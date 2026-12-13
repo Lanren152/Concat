@@ -189,6 +189,8 @@ fun AccessibleTimeline(
                                 collapsed.remove(track.id)
                                 prefs.edit().remove(key).apply()
                             } else {
+                                // A hidden clip cannot stay picked; let its panels close with it.
+                                if (clips.any { it.id == selected }) onSelect(null)
                                 collapsed[track.id] = true
                                 prefs.edit().putBoolean(key, true).apply()
                             }
