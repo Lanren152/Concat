@@ -88,6 +88,21 @@
 
 结果（2026-12-14）：引擎重编 10m15s（0.2.78，`.so` 125,159,016 字节）；APK 262,329,713 字节（versionName 0.2.78，versionCode 16777806）。测试机（Redmi 10X）装上后：日志 `Concat 0.2.78`，预览走 `h264_mediacodec` 硬件解码，打开工程与播放期间不再出现「3 readers already decode on MediaCodec」；播放从 0 推进到 3.6 秒、按钮为「暂停」。测试工程的视频是黑画面，缩略条内容无法肉眼核对，以日志席位为准。焦点修复未在 TalkBack 下复现（测试机没开读屏），等用户手机验证。
 
+## 0.2.79 海报/封面也让出硬件解码（2026-12-14）
+
+0.2.78 在备用机（Xiaomi M2004J7AC，Android 12）上仍复现：日志 16:55:29 预览拿到 `h264_mediacodec`，16:55:45 仍出现「3 readers already decode on MediaCodec; more decode in software」。第 4 个硬件请求不是缩略图（0.2.78 已改软件），是海报/封面：`poster_frame` 与 `picture_cover` 仍用 `still_at`（硬件）解码首帧。
+
+修法：
+
+- `poster_frame` 改 `card_still`（软件 keyframe，480px）。
+- `picture_cover` 改 `card_still`。
+- `still_at`、`keyframe_still` 全部 `.in_software()`。
+- 所有缩略图/海报/封面解码加 `.threaded(2)`，把 8 核留给预览；软件解码不再抢 MediaCodec 席位，也不会把 CPU 吃满。
+
+验收：备用机打开工程后日志不再出现「3 readers already decode...」；播放时缩略图加载不再拖住预览；缩略条能正常显示；海报与项目封面正常。
+
+结果（2026-12-14）：引擎增量重编 44s（前一次后台构建因工具链环境缺失失败，依赖已编完），`.so` 125,162,456 bytes；debug APK 261,245,419 bytes（versionName 0.2.79，versionCode 16777807，`D:/rain/concat/Concat剪辑-0.2.79.apk`）。未真机验证，等备用机接回后装包复现：日志不再出现「3 readers already decode...」、缩略条恢复、播放与编辑后点播放正常。
+
 ## 分批计划（2026-12-07）
 
 ### 批 0：验证闸门（不写代码）

@@ -2465,7 +2465,7 @@ fn picture_cover(file: &str, width: u32, height: u32) -> Result<Vec<u8>, ApiErro
     let aspect = f64::from(video.width.max(1)) / f64::from(video.height.max(1));
     // Decoded just wide enough that its height covers the frame's too.
     let across = (f64::from(height) * aspect).ceil().max(f64::from(width)) as u32;
-    let still = media::still_at(file, 0.0, across).map_err(ApiError::failed)?;
+    let still = media::card_still(file, 0.0, across).map_err(ApiError::failed)?;
     let (sw, sh) = (still.width(), still.height());
     let scale = (f64::from(sw) / f64::from(width)).min(f64::from(sh) / f64::from(height));
     let left = (f64::from(sw) - f64::from(width) * scale) / 2.0;

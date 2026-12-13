@@ -527,6 +527,27 @@ pub fn filmstrip_between(
     count: u32,
     height: u32,
 ) -> Result<Frame, String> {
+    let started = std::time::Instant::now();
+    let result = filmstrip_between_inner(path, from, to, count, height);
+    let took = started.elapsed();
+    if took >= std::time::Duration::from_secs(2) {
+        log::info!("filmstrip {path} {from:.2}..{to:.2} took {took:?}");
+    }
+    if let Err(error) = &result {
+        // The shell's log is the one a person can share; a strip that
+        // failed only in logcat leaves the timeline blank with no reason.
+        log::warn!("filmstrip {path} {from:.2}..{to:.2} failed: {error}");
+    }
+    result
+}
+
+fn filmstrip_between_inner(
+    path: &str,
+    from: f64,
+    to: f64,
+    count: u32,
+    height: u32,
+) -> Result<Frame, String> {
     let count = count.clamp(1, 60);
     let height = height.clamp(16, 240);
 
@@ -569,8 +590,15 @@ pub fn filmstrip_between(
         let keyed = slice >= KEYFRAME_SLICE
             && keyframe_tiles(path, from, slice, width, height, &mut tiles).unwrap_or(false);
         if !keyed {
+            // Sparse keyframes: seek to each tile's instant and take the
+            // keyframe at or before it. A tile or two may repeat its
+            // neighbour's picture; the alternative is decoding every frame
+            // of the window, which on a phone is the stutter itself.
             tiles.iter_mut().for_each(|tile| *tile = None);
-            read_through(path, from, fps, &instant, width, height, &mut tiles)?;
+            seek_each(path, &instant, width, height, &mut tiles)?;
+            if tiles.iter().all(Option::is_none) {
+                read_through(path, from, fps, &instant, width, height, &mut tiles)?;
+            }
         }
     } else {
         seek_each(path, &instant, width, height, &mut tiles)?;
@@ -614,7 +642,8 @@ fn read_through(
     let mut options = DecodeOptions::default()
         .scaled_to(width, height)
         .at_a_glance()
-        .in_software();
+        .in_software()
+        .threaded(2);
     if from > 0.0 {
         options = options.starting_at(Rational::approximate(from).unwrap_or(Rational::ZERO));
     }
@@ -678,7 +707,8 @@ fn keyframe_tiles(
         &DecodeOptions::default()
             .scaled_to(width, height)
             .nearest_keyframes()
-            .in_software(),
+            .in_software()
+            .threaded(2),
     )
     .map_err(describe)?;
     for (index, tile) in tiles.iter_mut().enumerate() {
@@ -719,7 +749,8 @@ fn seek_each(
         &DecodeOptions::default()
             .scaled_to(width, height)
             .nearest_keyframes()
-            .in_software(),
+            .in_software()
+            .threaded(2),
     )
     .map_err(describe)?;
     for (index, tile) in tiles.iter_mut().enumerate() {
@@ -863,7 +894,7 @@ pub fn poster_frame(project: &str) -> Result<Vec<u8>, String> {
     let mut failure = None;
     let mut frame = None;
     for (media_path, seconds) in poster_moments(project)? {
-        match still_at(&media_path, seconds, 480) {
+        match card_still(&media_path, seconds, 480) {
             Ok(candidate) if !is_dead(&candidate) => {
                 frame = Some(candidate);
                 break;
@@ -1040,6 +1071,9 @@ fn encode_png(frame: &Frame) -> Result<Vec<u8>, String> {
 
 /// One frame of `path` at `seconds`, scaled to `width` across with the
 /// height following the picture's shape.
+///
+/// Decoded in software: a still is a poster or a cover, and a MediaCodec
+/// seat spent on one is a seat the preview loses.
 pub fn still_at(path: &str, seconds: f64, width: u32) -> Result<Frame, String> {
     let info = concat_media::probe(path).map_err(describe)?;
     let video = info.require_video().map_err(describe)?;
@@ -1047,7 +1081,10 @@ pub fn still_at(path: &str, seconds: f64, width: u32) -> Result<Frame, String> {
         as u32)
         .max(2)
         & !1;
-    let mut options = DecodeOptions::default().scaled_to(width, height);
+    let mut options = DecodeOptions::default()
+        .scaled_to(width, height)
+        .in_software()
+        .threaded(2);
     if seconds > 0.0 {
         options = options.starting_at(Rational::approximate(seconds).unwrap_or(Rational::ZERO));
     }
@@ -1110,7 +1147,8 @@ fn keyframe_still(path: &str, seconds: f64, width: u32) -> Result<(Frame, Option
     let mut options = DecodeOptions::default()
         .scaled_to(width, height)
         .nearest_keyframes()
-        .in_software();
+        .in_software()
+        .threaded(2);
     if seconds > 0.0 {
         options = options.starting_at(Rational::approximate(seconds).unwrap_or(Rational::ZERO));
     }
