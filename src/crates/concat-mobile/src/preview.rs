@@ -105,13 +105,17 @@ impl Preview {
         );
         let specs = audio_specs(&clips);
         let clips = Arc::new(clips);
+        let count = clips.len();
+        // The content's end travels with the clips: the render thread must
+        // never play to a length from an older edit.
+        let duration = session.document().showing_end().display_seconds();
         self.playback
             .set_clips(std::path::PathBuf::from(session.path()), specs);
-        self.renderer.edit(clips, session.frame());
-        let duration = session.document().showing_end().display_seconds();
+        self.renderer.edit(clips, session.frame(), duration);
         self.duration_bits
             .store(duration.to_bits(), Ordering::Relaxed);
         drop(api);
+        log::info!("edit: {count} clips, {duration:.2} s");
         // The frame at the playhead, as the edit now is.
         self.renderer.seek(self.playback.position_now());
         Ok(())
@@ -163,14 +167,16 @@ impl Preview {
             at = 0.0;
         }
         self.playback.play(at);
-        self.renderer.playing(true, duration);
+        self.renderer.playing(true);
+        log::info!("play at {at:.2} s of {duration:.2} s");
     }
 
     /// Stops playback where it is.
     pub fn pause(&self) {
         self.playback.pause();
-        self.renderer.playing(false, self.duration());
+        self.renderer.playing(false);
         self.renderer.seek(self.playback.position_now());
+        log::info!("pause at {:.2} s", self.playback.position_now());
     }
 
     /// Moves the playhead and shows the frame there: a scrub.

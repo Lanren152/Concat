@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Jareer Abdullah
 
-//! The two things UniFFI cannot carry: the app's `Context` (which cpal's
-//! AAudio host reads through ndk-context to size its buffers) and a
-//! `Surface` (whose ANativeWindow the render thread draws on). Both are
-//! plain JNI functions on `app.concat.editor.ConcatNative`, which the
-//! Kotlin side reaches after `System.loadLibrary("concat_mobile")`.
+//! The things UniFFI cannot carry: the app's `Context` (which cpal's
+//! AAudio host reads through ndk-context to size its buffers), a `Surface`
+//! (whose ANativeWindow the render thread draws on), and a line for the
+//! run's log from the Kotlin side. All are plain JNI functions on
+//! `app.concat.editor.ConcatNative`, which the Kotlin side reaches after
+//! `System.loadLibrary("concat_mobile")`.
 
 use jni_sys::{JNIEnv, jclass, jlong, jobject, jstring};
 
@@ -40,6 +41,21 @@ pub unsafe extern "system" fn Java_app_concat_editor_ConcatNative_init(
         }
         log::info!("Concat {} starting", env!("CARGO_PKG_VERSION"));
     });
+}
+
+/// `ConcatNative.note(message)`: a line from the app's Kotlin side in the
+/// run's log - a focus loss, a pause the shell decided on - so the file a
+/// person shares says why the sound stopped, not only logcat.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_app_concat_editor_ConcatNative_note(
+    env: *mut JNIEnv,
+    _class: jclass,
+    message: jstring,
+) {
+    // SAFETY: env is the calling thread's JNIEnv, valid for this call.
+    if let Some(message) = unsafe { string_of(env, message) } {
+        log::info!("shell: {message}");
+    }
 }
 
 /// The log, as the desktop and the Slint app before this one kept it: a

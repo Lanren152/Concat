@@ -46,10 +46,10 @@ enum Msg {
     Edit {
         clips: Arc<Vec<ExportClip>>,
         frame: Frame,
+        duration: f64,
     },
     Playing {
         on: bool,
-        duration: f64,
     },
     ResetStats,
 }
@@ -134,14 +134,20 @@ impl Handle {
         });
     }
 
-    /// A new edit to draw.
-    pub fn edit(&self, clips: Arc<Vec<ExportClip>>, frame: Frame) {
-        self.send(Msg::Edit { clips, frame });
+    /// A new edit to draw, and where its content ends: the duration
+    /// travels with the edit so the render thread never plays to a length
+    /// older than the clips it is drawing.
+    pub fn edit(&self, clips: Arc<Vec<ExportClip>>, frame: Frame, duration: f64) {
+        self.send(Msg::Edit {
+            clips,
+            frame,
+            duration,
+        });
     }
 
     /// Playback started or stopped.
-    pub fn playing(&self, on: bool, duration: f64) {
-        self.send(Msg::Playing { on, duration });
+    pub fn playing(&self, on: bool) {
+        self.send(Msg::Playing { on });
     }
 
     /// The numbers so far.
@@ -252,22 +258,19 @@ fn run(rx: mpsc::Receiver<Msg>, playback: Arc<Playback>, stats: Arc<Mutex<Stats>
                     let since = pending.map_or(sent, |(_, first)| first);
                     pending = Some((at, since));
                 }
-                Msg::Edit { clips, frame } => {
-                    duration = clips
-                        .iter()
-                        .map(|clip| clip.start + clip.duration)
-                        .fold(0.0, f64::max);
+                Msg::Edit {
+                    clips,
+                    frame,
+                    duration: total,
+                } => {
+                    duration = total;
                     doc = Some(Doc { clips, frame });
                     if pending.is_none() {
                         pending = Some((playback.position_now(), Instant::now()));
                     }
                 }
-                Msg::Playing {
-                    on,
-                    duration: total,
-                } => {
+                Msg::Playing { on } => {
                     playing = on;
-                    duration = total;
                     if on {
                         next_frame = Instant::now();
                         window_start = Instant::now();
@@ -314,6 +317,7 @@ fn run(rx: mpsc::Receiver<Msg>, playback: Arc<Playback>, stats: Arc<Mutex<Stats>
             }
             let at = playback.position_now();
             if at >= duration {
+                log::info!("the preview reached the end at {at:.2} s of {duration:.2} s");
                 playback.pause();
                 playing = false;
                 pending = Some((duration, Instant::now()));

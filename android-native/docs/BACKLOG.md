@@ -103,6 +103,22 @@
 
 结果（2026-12-14）：引擎增量重编 44s（前一次后台构建因工具链环境缺失失败，依赖已编完），`.so` 125,162,456 bytes；debug APK 261,245,419 bytes（versionName 0.2.79，versionCode 16777807，`D:/rain/concat/Concat剪辑-0.2.79.apk`）。未真机验证，等备用机接回后装包复现：日志不再出现「3 readers already decode...」、缩略条恢复、播放与编辑后点播放正常。
 
+## 0.2.80 播放瞬间停与诊断（2026-12-14）
+
+用户装上 0.2.79 后反馈：暂停屏幕阅读器后点播放，仍会「瞬间播放一下又暂停」，左右拖动预览时缩略图仍消失；日志只覆盖启动 23 秒，`3 readers already decode` 仍在（17:39:24，线程 13，就在合成器建好之前）。
+
+**播放瞬间停的根因（代码确认）**：渲染线程的 `duration` 在 `Msg::Playing` 里被覆盖成播放那一刻 `Preview::duration()` 的值。编辑后 `change()` 先更新界面，`preview.refresh()` 排在 API 锁后面（缩略图请求可能占着锁几秒）；用户这时点播放，`Msg::Playing` 带着**旧时长**到达，渲染线程的 `at >= duration` 一成立就 `playback.pause()`。表现就是播一下（旧时长到头）或瞬间停（旧时长为 0）。修法：`Msg::Edit` 带上 `showing_end()` 算出的时长，`Msg::Playing` 不再带时长；到结尾时记 `the preview reached the end at X of Y s`。
+
+**MediaCodec 席位 3 → 5**：0.2.79 已把缩略图/海报/封面改软件，日志里的第 4 个请求来自预览自己的读者池（`READERS_PER_KEY = 3`，一个片段就能开 3 个读者），第 4 个往往是播放用的，掉软件后预览卡。上限提到 5；开不了第 5 个的芯片照旧在 `configure` 失败后回退。每次占席位记 `MediaCodec seat N/5 for 文件（编码）`，没席位记 `no seat left for 文件`。
+
+**诊断补齐**：`ConcatNative.note` 把 Kotlin 侧事件写进同一份可分享日志——音频焦点变化、`play true/false`、引擎播放/暂停成功或失败、到结尾暂停、拖动暂停。缩略图请求超过 1.5 秒或失败也写。UI 的播放乐观窗口从 3 秒缩到 800ms：引擎停了按钮不会继续显示「播放中」，下一次点按不会误发暂停。
+
+**缩略图**：内存条带 32MB → 64MB（邻近占位 8MB → 16MB）。
+
+验收：0.2.80 装上后复现点播放与拖动，日志里应能看到 `shell: play true`、`shell: engine playing`，若中途停会有一行说明是谁停的（焦点 / 结尾 / 拖动）；`filmstrip ... took` 或 `failed` 说明缩略条是慢还是失败；`MediaCodec seat` 行说明席位被哪些文件占着。
+
+结果（2026-12-14）：引擎重编，`.so` 125,215,288 bytes；debug APK 261,252,087 bytes（versionName 0.2.80，versionCode 16777808，`D:/rain/concat/Concat剪辑-0.2.80.apk`）。未真机验证。
+
 ## 分批计划（2026-12-07）
 
 ### 批 0：验证闸门（不写代码）

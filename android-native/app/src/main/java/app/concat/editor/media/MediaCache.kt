@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import app.concat.editor.ConcatNative
 import app.concat.editor.api.ConcatApi
 import app.concat.editor.api.Peaks
 import java.io.File
@@ -81,7 +82,12 @@ class MediaCache(
             scope.launch(Dispatchers.Main) {
                 var wait = 0L
                 try {
+                    val started = SystemClock.uptimeMillis()
                     val image = gate.withPermit { load(ask) }
+                    val took = SystemClock.uptimeMillis() - started
+                    if (took >= SLOW_ASK_MS) {
+                        note("filmstrip ${ask.file} ${ask.from}..${ask.to} took ${took}ms")
+                    }
                     if (image != null) {
                         retry.remove(ask)
                         val held = Strip(image, ask.count)
@@ -95,6 +101,7 @@ class MediaCache(
                     // An engine without the method, a file that will not decode:
                     // the clip keeps its plain colour until a later try lands.
                     Log.w(TAG, "no filmstrip for ${ask.file}: ${error.message}")
+                    note("filmstrip ${ask.file} failed: ${error.message}")
                     wait = failed(ask)
                 } finally {
                     pending -= ask
@@ -194,10 +201,16 @@ class MediaCache(
         }
     }
 
+    /** A line in the run's log, which Settings shares; nothing on screen. */
+    private fun note(text: String) {
+        runCatching { ConcatNative.note(text) }
+    }
+
     companion object {
         private const val TAG = "concat-media"
-        private const val STRIP_BYTES = 32 * 1024 * 1024
+        private const val STRIP_BYTES = 64 * 1024 * 1024
         private const val DISK_BYTES = 64L * 1024 * 1024
+        private const val SLOW_ASK_MS = 1500L
         const val PER_SECOND = 20
 
         /** The strip counts asked for: a few sizes, so zooming reuses strips rather than asking anew at every step. */

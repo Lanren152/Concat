@@ -289,13 +289,13 @@ impl Engine {
             at = 0.0;
         }
         self.playback.play(at);
-        self.renderer.playing(true, duration);
+        self.renderer.playing(true);
     }
 
     /// Stops playback where it is.
     pub fn pause(&self) {
         self.playback.pause();
-        self.renderer.playing(false, self.duration());
+        self.renderer.playing(false);
         self.renderer.seek(self.playback.position_now());
     }
 
@@ -352,9 +352,10 @@ impl Engine {
         let session = self.session();
         let clips = Arc::new(session.flattened_clips());
         let specs = audio_specs(&clips);
+        let duration = session.document().showing_end().display_seconds();
         self.playback
             .set_clips(std::path::PathBuf::from(session.path()), specs);
-        self.renderer.edit(clips, session.frame());
+        self.renderer.edit(clips, session.frame(), duration);
     }
 }
 

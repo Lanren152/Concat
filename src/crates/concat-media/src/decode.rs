@@ -787,7 +787,10 @@ impl Decoder {
                             first_picture_within(path, name, hardware::MEDIACODEC_FIRST_PICTURE)
                         })
                     })
-                    .and_then(|name| hardware::mediacodec_seat().map(|seat| (name, seat)));
+                    .and_then(|name| {
+                        let what = format!("{} ({codec:?})", path.display());
+                        hardware::mediacodec_seat(&what).map(|seat| (name, seat))
+                    });
                 match wrapped {
                     Some((name, seat)) => {
                         match Self::open_codec(path, &stream, options, Codec::Named(name)) {

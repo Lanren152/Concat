@@ -34,6 +34,7 @@ import app.concat.editor.api.ProjectView
 import app.concat.editor.api.ShapeCard
 import app.concat.editor.api.errorMessage
 import app.concat.editor.api.wasCancelled
+import app.concat.editor.ConcatNative
 import app.concat.editor.concat
 import app.concat.editor.engine.PreviewBridge
 import app.concat.editor.ui.components.ApplyScope
@@ -187,6 +188,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
     private var focusRequest: android.media.AudioFocusRequest? = null
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        note("audio focus change $change")
         when (change) {
             // A duck keeps playing, quieter; only a permanent loss means
             // the sound is wanted elsewhere. A transient loss is usually a
@@ -330,6 +332,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     if (playing && loopAt > 0.05 && at >= loopAt - 0.03) {
                         // The edit ends here: stop and hold the last frame.
                         // Play from the end starts over (setPlaying seeks 0).
+                        note("end reached at $at of $loopAt")
                         withContext(Dispatchers.IO) { shown.pause() }
                         playhead.value = loopAt
                         uiPositionAt = now
@@ -340,8 +343,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         say("已到结尾，${spokenSeconds(loopAt)}")
                     } else {
                         // A tap in flight outranks the engine's older answer,
-                        // until the engine agrees or three seconds pass.
-                        val agreeing = wantedPlay == null || wantedPlay == playing || now - wantedAt > 3000
+                        // until the engine agrees or the tap has had its
+                        // moment. Long enough for a play queued behind the
+                        // transport lock to land, short enough that a stopped
+                        // engine does not leave the button saying "playing".
+                        val agreeing = wantedPlay == null || wantedPlay == playing || now - wantedAt > 800
                         if (agreeing) wantedPlay = null
                         val shownPlaying = if (agreeing) playing else _ui.value.playing
                         // The screen's state at a human rate; the timeline
@@ -399,7 +405,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     /** Play or pause, answering at once; the engine catches up in order. */
     private fun setPlaying(target: Boolean, announce: Boolean = false) {
-        if (preview == null) return
+        if (preview == null) {
+            note("play $target ignored: the preview is not open")
+            return
+        }
+        note("play $target (announce=$announce)")
         transportAt = SystemClock.uptimeMillis()
         wantedPlay = target
         wantedAt = transportAt
@@ -421,6 +431,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 }
                 runCatching { if (target) shown.play() else shown.pause() }
                     .onSuccess {
+                        note("engine ${if (target) "playing" else "paused"}")
                         if (announce) {
                             if (target) {
                                 // The engine can be playing perfectly into a
@@ -447,6 +458,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     .onFailure { error ->
                         // A refused play must not leave the button lying.
                         Log.w(TAG, "preview ${if (target) "play" else "pause"} failed", error)
+                        note("engine ${if (target) "play" else "pause"} failed: ${error.message}")
                         wantedPlay = null
                         _ui.update { it.copy(playing = !target) }
                         publishPlayback()
@@ -495,7 +507,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val duration = _ui.value.view?.duration ?: 0.0
         val at = seconds.coerceIn(0.0, duration)
         scrubbedAt = SystemClock.uptimeMillis()
-        if (_ui.value.playing) pause()
+        if (_ui.value.playing) {
+            note("scrub pauses playback at $seconds")
+            pause()
+        }
         playhead.value = at
         uiPositionAt = SystemClock.uptimeMillis()
         // The timeline draws from [playhead] at full rate; the screen-wide
@@ -2692,6 +2707,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 .makeText(getApplication(), message, if (message.length > 10) Toast.LENGTH_LONG else Toast.LENGTH_SHORT)
                 .also { it.show() }
         }
+    }
+
+    /** A line in the run's log, which Settings shares; nothing on screen. */
+    private fun note(text: String) {
+        runCatching { ConcatNative.note(text) }
     }
     private fun selectedClip() = _ui.value.view?.clip(_ui.value.selected)
 

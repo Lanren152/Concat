@@ -278,10 +278,13 @@ pub fn mediacodec_decoder(codec: ffmpeg::codec::Id, format: Pixel) -> Option<&'s
 /// keeps up to eight warm readers plus the filmstrip's and the export's,
 /// while what a person watches needs few at once: the clip under the
 /// playhead, the next one ready at a cut, and one more for a layer over
-/// them or a scrub elsewhere. So three; the fourth reader on decodes on
-/// the CPU as before, and a seat comes free when its reader closes or
-/// falls back.
-pub const MEDIACODEC_READERS: usize = 3;
+/// them or a scrub elsewhere. The pool itself may hold three readers for
+/// one clip (see `READERS_PER_KEY`), so a cap of three left the fourth -
+/// often the reader playback needed - decoding in software while the
+/// preview stalled. Five gives the preview its warm readers and leaves
+/// the rest of the phone's sessions; a chip that cannot open the fifth
+/// falls back on the attempt, as it always did.
+pub const MEDIACODEC_READERS: usize = 5;
 
 /// A bounded count of readers holding something scarce.
 pub(crate) struct Seats {
@@ -309,7 +312,6 @@ impl Seats {
     }
 
     /// How many seats are taken right now.
-    #[cfg(test)]
     pub(crate) fn taken(&self) -> usize {
         self.taken.load(Ordering::Acquire)
     }
@@ -336,17 +338,19 @@ impl std::fmt::Debug for Seat {
 static MEDIACODEC_SEATS: Seats = Seats::new(MEDIACODEC_READERS);
 
 /// A seat on MediaCodec for a reader about to open one of its decoders,
-/// or `None` when [`MEDIACODEC_READERS`] already have one - said once a
-/// process, since a busy timeline says it all the time.
-pub(crate) fn mediacodec_seat() -> Option<Seat> {
+/// or `None` when [`MEDIACODEC_READERS`] already have one. `what` names
+/// the reader - its file and size - so the log says who holds the seats
+/// and which reader went to software.
+pub(crate) fn mediacodec_seat(what: &str) -> Option<Seat> {
     let seat = MEDIACODEC_SEATS.take();
-    if seat.is_none() {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            log::info!(
-                "{MEDIACODEC_READERS} readers already decode on MediaCodec; more decode in software"
-            );
-        });
+    match &seat {
+        Some(_) => log::info!(
+            "MediaCodec seat {}/{MEDIACODEC_READERS} for {what}",
+            MEDIACODEC_SEATS.taken()
+        ),
+        None => log::info!(
+            "no MediaCodec seat left for {what}; it decodes in software"
+        ),
     }
     seat
 }

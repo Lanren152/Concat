@@ -21,4 +21,7 @@ object ConcatNative {
 
     /** The Surface's ANativeWindow with one reference acquired; 0 for none. */
     @JvmStatic external fun windowFromSurface(surface: Surface): Long
+
+    /** A line for the run's log, which Settings shares; nothing on screen. */
+    @JvmStatic external fun note(message: String)
 }
