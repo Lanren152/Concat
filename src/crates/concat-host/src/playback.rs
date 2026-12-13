@@ -1387,12 +1387,18 @@ fn decode_key(spec: &ClipSpec) -> String {
     // included: they are baked into it, where a clip's are applied live.
     if let Some(bus) = &spec.bus {
         eat(b"bus");
-        eat(&spec.start.to_bits().to_le_bytes());
+        // Where the mix sits on the timeline is not part of its sound;
+        // what it is made of, and where each part lies inside it, is. So
+        // moving a clip with a denoise layer finds the same mix again
+        // instead of denoising it once more. Inside-times are rounded to
+        // the millisecond so a move lands on the same key despite f64
+        // subtraction's last-bit noise.
         eat(&spec.duration.to_bits().to_le_bytes());
+        let inside = |at: f64| ((at - spec.start) * 1000.0).round();
         for clip in &bus.clips {
             eat(decode_key(clip).as_bytes());
             for number in [
-                clip.start,
+                inside(clip.start),
                 clip.fade_in,
                 clip.fade_out,
                 f64::from(clip.volume),
@@ -1409,7 +1415,7 @@ fn decode_key(spec: &ClipSpec) -> String {
         for layer in &bus.layers {
             eat(b"layer");
             for number in [
-                layer.start,
+                inside(layer.start),
                 layer.duration,
                 layer.strength,
                 layer.fade_in,
@@ -2345,6 +2351,35 @@ mod tests {
         assert_eq!(super::channel_gains(1.0, 0.0), (1.0, 1.0));
         assert_eq!(super::channel_gains(1.0, -1.0), (1.0, 0.0));
         assert_eq!(super::channel_gains(1.0, 1.0), (0.0, 1.0));
+    }
+
+    /// A mix is keyed by what it is made of, not by where it sits: moving
+    /// a clip and its denoise layer along the timeline finds the same
+    /// decoded mix again.
+    #[test]
+    fn a_mix_keeps_its_key_when_the_timeline_moves_it() {
+        let path = std::path::Path::new("tone.wav");
+        let key_of = |specs: Vec<super::ClipSpec>| {
+            let spec = specs
+                .into_iter()
+                .find(|spec| spec.bus.is_some())
+                .expect("a mix");
+            super::decode_key(&spec)
+        };
+        let here = key_of(super::with_sound_layers(
+            vec![tone_spec(path, 10.0, 2.0)],
+            &[layer(10.0, 2.0)],
+        ));
+        let moved = key_of(super::with_sound_layers(
+            vec![tone_spec(path, 40.0, 2.0)],
+            &[layer(40.0, 2.0)],
+        ));
+        assert_eq!(here, moved, "the same mix thirty seconds along");
+        let other = key_of(super::with_sound_layers(
+            vec![tone_spec(path, 10.0, 2.0)],
+            &[layer(11.0, 1.0)],
+        ));
+        assert_ne!(here, other, "a different inside is a different sound");
     }
 
     /// A cache holding `spec` decoded, as the decode workers leave it.
