@@ -88,10 +88,10 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
         }
         when (event) {
             is ApiEvent.Progress -> _state.value = running.copy(
-                stage = event.stage,
+                stage = stageName(event.stage),
                 fraction = if (event.total > 0) (event.frame.toFloat() / event.total).coerceIn(0f, 1f) else running.fraction,
             )
-            is ApiEvent.Analysing -> _state.value = running.copy(stage = event.what, fraction = event.fraction.toFloat())
+            is ApiEvent.Analysing -> _state.value = running.copy(stage = stageName(event.what), fraction = event.fraction.toFloat())
             is ApiEvent.Done -> finish(running.title, File(event.output))
             is ApiEvent.Failed -> _state.value =
                 ExportState.Failed(running.title, event.message, cancelled = event.code == "cancelled")
@@ -215,6 +215,13 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
 
     private companion object {
         const val TAG = "concat-export"
+
+        /** The engine's stage names, as the sheet and the notification say them. */
+        fun stageName(stage: String): String = when (stage) {
+            "stabilize" -> "稳定画面"
+            "cutout" -> "分析抠像"
+            else -> stage
+        }
 
         /** The timeline's shape with its short side at [short], both even. */
         fun sized(width: Int, height: Int, short: Int): Pair<Int, Int> {

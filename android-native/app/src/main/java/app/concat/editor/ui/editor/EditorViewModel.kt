@@ -1509,6 +1509,24 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         change("变速曲线") { apply(Commands.setClipSpeedCurve(clip.id, curve)) }
     }
 
+    /** How this picture's colour meets the picture beneath it. */
+    fun setBlend(blend: String, label: String) {
+        val clip = selectedClip() ?: return
+        change("混合模式") {
+            apply(Commands.setBlend(clip.id, blend)).also { say("混合模式：$label。") }
+        }
+    }
+
+    /** The shake taken out at export; the preview stays as shot. */
+    fun setStabilize(on: Boolean) {
+        val clip = selectedClip() ?: return
+        change("防抖") {
+            apply(Commands.setStabilize(clip.id, on)).also {
+                say(if (on) "防抖已开启，导出时处理。" else "防抖已关闭。")
+            }
+        }
+    }
+
     /**
      * The clips a panel's scope covers: the one picked, the pictures or the
      * sound on its lane, or every such clip in the film.

@@ -27,7 +27,6 @@ class ConcatApplication : Application() {
 
     private val engine: Result<EngineBridge> by lazy {
         runCatching {
-            installNoiseModels()
             EngineFactory.create(this)
         }
     }
@@ -64,25 +63,9 @@ class ConcatApplication : Application() {
      */
     private fun removeRetiredModels() {
         File(filesDir, "app.concat.editor/whisper-models").deleteRecursively()
-    }
-
-    /**
-     * The RNNoise models the engine's denoise chain names under
-     * `{home}/rnnoise/`, copied out of assets into the engine's own folder
-     * once: bd.rnnn is the one it uses (voice in a real room), the rest
-     * wait for a scene switch. Failing to copy is not failing to start: the
-     * engine runs, and only denoise has no model.
-     */
-    private fun installNoiseModels() {
-        val folder = java.io.File(filesDir, "app.concat.editor/rnnoise")
-        folder.mkdirs()
-        for (name in assets.list("rnnoise").orEmpty()) {
-            val model = java.io.File(folder, name)
-            if (model.length() > 0) continue
-            runCatching {
-                assets.open("rnnoise/$name").use { input -> model.outputStream().use(input::copyTo) }
-            }
-        }
+        // RNNoise went with 0.2.60's DeepFilterNet3; an old install may
+        // still hold the six models it copied out of the APK.
+        File(filesDir, "app.concat.editor/rnnoise").deleteRecursively()
     }
 
     /** Why the engine could not start, or null. A release build shows this and nothing else. */

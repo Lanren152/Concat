@@ -687,14 +687,17 @@ fun SpeechSheet(
             if (ui.source == "cloud" && !ui.cloudReady) {
                 Text("还没填小米 MiMo API Key，去设置里填。", color = ConcatColors.warn, fontSize = 12.sp)
             }
+            if (ui.source == "cloud" && ui.cloudReady) {
+                Text("联网 · 按字符计费。文字会发到小米服务器。", color = Palette.muted, fontSize = 11.sp)
+            }
             if (ui.source == "embedded") {
-                Text("微软离线语音不用联网；首次使用会解包，之后直接合成。小甄、云哲说繁体中文。", color = Palette.muted, fontSize = 11.sp)
+                Text("离线 · 不联网。首次使用会解包；小甄、云哲说繁体中文。", color = Palette.muted, fontSize = 11.sp)
             }
             if (ui.source == "edge") {
-                Text("微软语音免费、不用 Key，需要联网；文字会发到微软的服务器。", color = Palette.muted, fontSize = 11.sp)
+                Text("联网 · 免费 · 不用 Key。文字会发到微软服务器。", color = Palette.muted, fontSize = 11.sp)
             }
             if (ui.source == "system") {
-                Text("用手机自带的语音引擎，不联网；音质取决于系统。", color = Palette.muted, fontSize = 11.sp)
+                Text("本机 · 不联网。音质取决于系统。", color = Palette.muted, fontSize = 11.sp)
             }
 
             Row(verticalAlignment = Alignment.Top) {

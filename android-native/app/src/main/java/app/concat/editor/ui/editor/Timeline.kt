@@ -988,6 +988,28 @@ private fun DrawScope.drawSelection(measurer: TextMeasurer, clip: Clip, left: Fl
             drawText(laid, topLeft = Offset(bx + pad, by + 1.dp.toPx()), alpha = alpha)
         }
     }
+
+    // The keys already set, as diamonds along the top inside edge.
+    if (!quick && right - left > 28.dp.toPx() && clip.keys.isNotEmpty()) {
+        val marks = clip.keys.values.flatten()
+            .filter { it in -0.001..1.001 }
+            .map { it.coerceIn(0.0, 1.0) }
+            .distinctBy { (it * 1000).roundToInt() }
+        val half = 3.dp.toPx()
+        val y = row.top + 8.dp.toPx()
+        for (at in marks) {
+            val x = left + (at * (right - left)).toFloat()
+            val diamond = Path().apply {
+                moveTo(x, y - half)
+                lineTo(x + half, y)
+                lineTo(x, y + half)
+                lineTo(x - half, y)
+                close()
+            }
+            drawPath(diamond, Color.White.copy(alpha = 0.95f * alpha))
+            drawPath(diamond, ConcatColors.accent.copy(alpha = alpha), style = Stroke(width = 1.dp.toPx()))
+        }
+    }
 }
 
 /** Before the main track, its cover and its sound switch; after it, "+"; on each cut, a transition button. */

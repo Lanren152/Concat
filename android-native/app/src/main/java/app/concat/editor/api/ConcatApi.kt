@@ -436,6 +436,20 @@ object Commands {
 
     fun updateClip(clipId: String, patch: JSONObject) = op("updateClip").put("clipId", clipId).put("patch", patch)
 
+    /** How its colour meets the picture beneath: normal, multiply, screen, add, lighten, darken. */
+    fun setBlend(clipId: String, blend: String) = updateClip(clipId, JSONObject().put("blend", blend))
+
+    /** The shake taken out when it is exported; `on` false takes it off. */
+    fun setStabilize(clipId: String, on: Boolean) = op("setClipStabilize").put("clipId", clipId).put(
+        "stabilize",
+        if (!on) JSONObject.NULL
+        else JSONObject()
+            .put("smoothness", 0.5)
+            .put("maxZoom", 1.2)
+            .put("keepRotation", false)
+            .put("tripod", false),
+    )
+
     /** Puts [file] in place of [clipId]'s sound; the clip stays, its picture and edits with it. */
     fun replaceClipMedia(clipId: String, file: String, seconds: Double) =
         op("replaceClipMedia").put("clipId", clipId).put(

@@ -455,18 +455,33 @@ fun CaptionsSheet(
     val importSrt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
-                val file = File(context.cacheDir, "import-${System.currentTimeMillis()}.srt")
+                val stamp = System.currentTimeMillis()
+                val source = File(context.cacheDir, "import-$stamp.src")
+                val file = File(context.cacheDir, "import-$stamp.srt")
                 val copied = runCatching {
                     context.contentResolver.openInputStream(uri)!!.use { input ->
-                        file.outputStream().use { output -> input.copyTo(output) }
+                        source.outputStream().use { output -> input.copyTo(output) }
                     }
                 }.isSuccess
                 if (copied) {
+                    val text = runCatching { source.readText() }.getOrDefault("")
+                    if (text.removePrefix("\uFEFF").trimStart().startsWith("WEBVTT", ignoreCase = true)) {
+                        file.writeText(SubtitleText.vttToSrt(text))
+                        source.delete()
+                    } else if (!source.renameTo(file)) {
+                        source.copyTo(file, overwrite = true)
+                        source.delete()
+                    }
+                    if (file.length() == 0L) {
+                        file.delete()
+                        editor.say("这个字幕文件里没有可导入的句子。")
+                        return@launch
+                    }
                     val now = captions.ui.value
                     // The import's edit deletes the temp file once the engine has read it.
                     editor.importSrt(file, now.placement, now.size)
                 } else {
-                    file.delete()
+                    source.delete()
                 }
             }
         }
@@ -485,6 +500,31 @@ fun CaptionsSheet(
                             }
                             file.delete()
                         }
+                    }
+                }
+            }
+        }
+    }
+    val exportVtt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/vtt")) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val stamp = System.currentTimeMillis()
+                val srt = File(context.cacheDir, "export-$stamp.srt")
+                editor.exportSrt(srt) { written ->
+                    if (written) {
+                        scope.launch(Dispatchers.IO) {
+                            val vtt = File(context.cacheDir, "export-$stamp.vtt")
+                            runCatching { vtt.writeText(SubtitleText.srtToVtt(srt.readText())) }
+                            runCatching {
+                                context.contentResolver.openOutputStream(uri)?.use { output ->
+                                    vtt.inputStream().use { input -> input.copyTo(output) }
+                                }
+                            }
+                            srt.delete()
+                            vtt.delete()
+                        }
+                    } else {
+                        srt.delete()
                     }
                 }
             }
@@ -659,14 +699,19 @@ fun CaptionsSheet(
                             SectionLabel("大小")
                             ChoiceChips(listOf("small", "medium", "large"), ui.size, { when (it) { "small" -> "小"; "medium" -> "中"; else -> "大" } }, captions::chooseSize)
                             OutlinedButton(
-                                onClick = { importSrt.launch(arrayOf("text/plain", "application/x-subrip", "*/*")) },
+                                onClick = { importSrt.launch(arrayOf("text/plain", "text/vtt", "application/x-subrip", "*/*")) },
                                 modifier = Modifier.fillMaxWidth(),
-                            ) { Text("导入 SRT 字幕文件") }
+                            ) { Text("导入字幕文件（SRT / VTT）") }
                             OutlinedButton(
                                 onClick = { exportSrt.launch("字幕.srt") },
                                 enabled = lines.isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("导出 SRT（全部字幕）") }
+                            OutlinedButton(
+                                onClick = { exportVtt.launch("字幕.vtt") },
+                                enabled = lines.isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("导出 VTT（全部字幕）") }
                             Button(
                                 onClick = captions::transcribe,
                                 enabled = ui.clipId != null && models.info.transcribers.any { it.id == ui.model && it.downloaded },

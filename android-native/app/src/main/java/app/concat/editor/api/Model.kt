@@ -115,6 +115,10 @@ data class Clip(
     /** Clockwise degrees about the picture's centre. */
     val rotation: Double = 0.0,
     val opacity: Double = 1.0,
+    /** How its colour meets what is beneath: `normal`, `multiply`, `screen`, `add`, `lighten`, `darken`. */
+    val blend: String = "normal",
+    /** The shake is taken out when it is exported. */
+    val stabilize: Boolean = false,
     /** The speed graph a curve was drawn from, `[at, speed]` pairs; empty for a constant speed. */
     val speedCurve: List<Pair<Double, Double>> = emptyList(),
     val muted: Boolean = false,
@@ -253,6 +257,8 @@ data class ProjectView(
                         offsetY = it.optDouble("offsetY", 0.0).takeIf { v -> !v.isNaN() } ?: 0.0,
                         rotation = it.optDouble("rotation", 0.0).takeIf { v -> !v.isNaN() } ?: 0.0,
                         opacity = it.optDouble("opacity", 1.0).takeIf { v -> !v.isNaN() } ?: 1.0,
+                        blend = it.optString("blend", "normal").ifBlank { "normal" },
+                        stabilize = it.optBoolean("stabilize"),
                         muted = it.optBoolean("muted"),
                         keepPitch = it.optBoolean("keepPitch", true),
                         flipH = it.optBoolean("flipH"),

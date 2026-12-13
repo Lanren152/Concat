@@ -140,7 +140,7 @@ import org.json.JSONObject
 private enum class Panel {
     Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, Animation, Freeze, Keyframes,
     TextNew, TextEdit, CaptionText, Effects, Transitions, TransitionDuration, Aspect, Background,
-    Captions, Speech, Voiceover, Stickers, Presets, Cover, Denoise,
+    Captions, Speech, Voiceover, Stickers, Presets, Cover, Denoise, Blend, Stabilize,
 }
 
 /**
@@ -157,7 +157,7 @@ private const val ORDER_TOOLBAR = 5f
 private val CLIP_PANELS = setOf(
     Panel.Speed, Panel.ClipAudio, Panel.ClipTiming, Panel.Transform, Panel.Crop, Panel.Mask,
     Panel.Cutout, Panel.Animation, Panel.Freeze, Panel.Keyframes, Panel.TextEdit, Panel.CaptionText,
-    Panel.Effects, Panel.Transitions, Panel.TransitionDuration,
+    Panel.Effects, Panel.Transitions, Panel.TransitionDuration, Panel.Blend, Panel.Stabilize,
 )
 
 /** The panels long enough to earn the expand control; the rest stay docked. */
@@ -370,6 +370,8 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     val panelContent: @Composable (Panel?) -> Unit = { which ->
         when (which) {
             Panel.Speed -> selected?.let { clip -> SpeedPanel(clip, { s, k -> model.setSpeed(s, k) }, model::setSpeedCurve, closePanel) }
+            Panel.Blend -> selected?.let { clip -> BlendPanel(clip, model::setBlend, closePanel) }
+            Panel.Stabilize -> selected?.let { clip -> StabilizePanel(clip, model::setStabilize, closePanel) }
             Panel.ClipAudio -> selected?.let { clip ->
                 val speech = model.speechForSound(clip)
                 ClipAudioPanel(
@@ -1385,6 +1387,10 @@ private fun toolsFor(
             }
             add(Tool(ConcatIcons.MaskCircle, "画面蒙版", active = panel == Panel.Mask, onClick = open(Panel.Mask), group = GROUP_PICTURE, hint = "只让画面的一部分露出来。"))
             add(Tool(ConcatIcons.Cutout, "智能抠像", active = panel == Panel.Cutout, onClick = open(Panel.Cutout), group = GROUP_PICTURE, hint = "去掉背景，留下人或物。"))
+            add(Tool(ConcatIcons.Curves, "混合模式", active = panel == Panel.Blend, onClick = open(Panel.Blend), group = GROUP_PICTURE, hint = "让这段画面和下面的画面叠在一起。"))
+            if (selected.kind == ClipKind.Video) {
+                add(Tool(ConcatIcons.Fit, "防抖", active = panel == Panel.Stabilize, onClick = open(Panel.Stabilize), group = GROUP_PICTURE, hint = "导出时把画面抖动压平。"))
+            }
             if (selected.trackId == mainTrackId) {
                 add(Tool(ConcatIcons.Rows, "移到画中画", onClick = { m.toOverlay(selected.id) }, group = GROUP_PICTURE, hint = "挪到上层轨，和主轨叠着放，可在预览里拖动调位置。"))
             } else {

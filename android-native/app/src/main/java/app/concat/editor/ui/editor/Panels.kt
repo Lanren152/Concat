@@ -3,6 +3,7 @@
 
 package app.concat.editor.ui.editor
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -78,6 +80,7 @@ import app.concat.editor.ui.theme.Radii
 import app.concat.editor.ui.theme.Spacing
 import kotlin.math.abs
 import kotlin.math.ln
+import kotlin.math.max
 import kotlin.math.pow
 import org.json.JSONObject
 
@@ -96,6 +99,34 @@ private val SPEED_CURVES = listOf(
     "先快后慢" to listOf(0.0 to 3.0, 0.5 to 1.0, 1.0 to 0.5),
     "慢快慢" to listOf(0.0 to 0.5, 0.25 to 1.0, 0.5 to 2.0, 0.75 to 1.0, 1.0 to 0.5),
 )
+
+/** A still graph of the speed over the clip: no drag, so TalkBack's swipes stay navigation. */
+@Composable
+private fun SpeedCurveGraph(curve: List<Pair<Double, Double>>, speed: Double, name: String) {
+    val points = if (curve.isEmpty()) listOf(0.0 to speed, 1.0 to speed) else curve.sortedBy { it.first }
+    val top = max(2.0, points.maxOf { it.second })
+    Canvas(
+        Modifier.fillMaxWidth().height(64.dp).semantics {
+            contentDescription = "速度曲线：$name。横轴是片段，纵轴是速度。"
+        },
+    ) {
+        val left = 6.dp.toPx()
+        val right = size.width - 6.dp.toPx()
+        val high = 8.dp.toPx()
+        val low = size.height - 8.dp.toPx()
+        fun at(point: Pair<Double, Double>): Offset {
+            val x = left + (point.first.coerceIn(0.0, 1.0) * (right - left)).toFloat()
+            val y = low - ((point.second / top).coerceIn(0.0, 1.0) * (low - high)).toFloat()
+            return Offset(x, y)
+        }
+        val one = low - ((1.0 / top) * (low - high)).toFloat()
+        drawLine(ConcatColors.fgDim.copy(alpha = 0.4f), Offset(left, one), Offset(right, one), 1.dp.toPx())
+        for (i in 0 until points.lastIndex) {
+            drawLine(ConcatColors.accent, at(points[i]), at(points[i + 1]), 2.dp.toPx())
+        }
+        for (point in points) drawCircle(ConcatColors.accent, 2.5.dp.toPx(), at(point))
+    }
+}
 
 /** Speed on a log rail from 0.1x to 10x, with the usual stops as chips and a few speed graphs. */
 @Composable
@@ -138,6 +169,11 @@ fun SpeedPanel(
             label = { it.first },
             onSelect = { (_, curve) -> onCurve(curve) },
         )
+        SpeedCurveGraph(
+            curve = clip.speedCurve,
+            speed = clip.speed,
+            name = SPEED_CURVES.getOrNull(shown)?.first ?: if (clip.speedCurve.isEmpty()) "匀速" else "自定义",
+        )
         if (clip.speedCurve.isNotEmpty()) PanelLabel("改速度会变回匀速。")
         if (clip.kind.hasSound) {
             SectionLabel("音调")
@@ -158,6 +194,39 @@ fun SpeedPanel(
 
 private fun log2(value: Double) = ln(value.coerceAtLeast(1e-3)) / ln(2.0)
 private fun roundSpeed(value: Double) = (value * 100).toInt() / 100.0
+
+/** The blend modes the engine names, in the panel's words. */
+private val BLEND_MODES = listOf(
+    "normal" to "正常",
+    "multiply" to "正片叠底",
+    "screen" to "滤色",
+    "add" to "相加",
+    "lighten" to "变亮",
+    "darken" to "变暗",
+)
+
+/** How this picture's colour meets the picture beneath it. */
+@Composable
+fun BlendPanel(clip: Clip, onPick: (String, String) -> Unit, onClose: () -> Unit) {
+    ToolPanel("混合模式", onClose = onClose) {
+        PanelLabel("这段画面和下面的画面怎么叠。")
+        OptionRow(
+            options = BLEND_MODES,
+            selected = BLEND_MODES.firstOrNull { it.first == clip.blend } ?: BLEND_MODES.first(),
+            label = { it.second },
+            onSelect = { (id, label) -> onPick(id, label) },
+        )
+    }
+}
+
+/** The shake taken out at export. */
+@Composable
+fun StabilizePanel(clip: Clip, onToggle: (Boolean) -> Unit, onClose: () -> Unit) {
+    ToolPanel("防抖", onClose = onClose) {
+        PanelLabel("导出时处理，预览先看原画面。")
+        ToggleChip("防抖", checked = clip.stabilize, onToggle = { onToggle(!clip.stabilize) })
+    }
+}
 
 /** The frame under the playhead held for a chosen length. */
 @Composable

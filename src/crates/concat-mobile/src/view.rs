@@ -49,6 +49,8 @@
 //! | `videoEffects` | the picture chain in order, as `updateClip` takes it; on a transition, its package first, with its knobs |
 //! | `filters` | the sound chain, the same way |
 //! | `scale`, `offsetX`, `offsetY`, `rotation`, `opacity` | the placement as it is without its keys: a factor over the fitted size, shares of the frame's width and height (right and down), clockwise degrees, 0 to 1 |
+//! | `blend` | how its colour meets what is beneath: `normal`, `multiply`, `screen`, `add`, `lighten` or `darken` |
+//! | `stabilize` | true when the shake is taken out at export |
 //! | `muted`, `flipH` | its own sound off; mirrored left to right |
 //! | `keepPitch` | voices kept at their pitch when the speed is not 1 |
 //! | `fadeIn`, `fadeOut` | seconds |
@@ -68,7 +70,7 @@ use concat_api::wire;
 use concat_api::{EditorView, Response};
 use concat_doc::Tick;
 use concat_doc::model::{
-    Animated, Background, BrushTool, Content, Cover, CutoutMode, Ease, Effect, Entry, Item, ItemId, Key, Lane,
+    Animated, Background, Blend, BrushTool, Content, Cover, CutoutMode, Ease, Effect, Entry, Item, ItemId, Key, Lane,
     LaneId, Mask, MaskMode, MaskShape, MaskSource, Media, MediaId, MediaKind, Model, Motion,
     Sequence, SequenceId, Subject, Take, TimeMap,
 };
@@ -309,6 +311,18 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
     put("offsetY", json!(picture.offset_y.value));
     put("rotation", json!(picture.rotation.value));
     put("opacity", json!(picture.opacity.value));
+    put(
+        "blend",
+        json!(match &picture.blend {
+            Blend::Normal | Blend::Unknown(_) => "normal",
+            Blend::Multiply => "multiply",
+            Blend::Screen => "screen",
+            Blend::Add => "add",
+            Blend::Lighten => "lighten",
+            Blend::Darken => "darken",
+        }),
+    );
+    put("stabilize", json!(picture.stabilize.is_some()));
     put("muted", json!(item.sound.muted));
     put("keepPitch", json!(item.sound.keep_pitch));
     put("flipH", json!(picture.flip_h));
