@@ -841,14 +841,19 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     if (imp.name.isNotBlank()) {
                         Text(imp.name, style = ConcatType.label, color = ConcatColors.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text("第 ${minOf(imp.done + 1, imp.total)} 个，共 ${imp.total} 个", style = ConcatType.body, color = ConcatColors.fg)
+                    val fraction = imp.fraction?.coerceIn(0f, 1f)
+                        ?: if (imp.total > 0) imp.done.toFloat() / imp.total else 0f
+                    Text(
+                        if (imp.fraction != null) "压缩中" else "第 ${minOf(imp.done + 1, imp.total)} 个，共 ${imp.total} 个",
+                        style = ConcatType.body, color = ConcatColors.fg,
+                    )
                     LinearProgressIndicator(
-                        progress = { if (imp.total > 0) imp.done.toFloat() / imp.total else 0f },
+                        progress = { fraction },
                         modifier = Modifier.fillMaxWidth(),
                         color = ConcatColors.accent,
                         trackColor = ConcatColors.raised,
                     )
-                    Text("${if (imp.total > 0) imp.done * 100 / imp.total else 0}%", style = ConcatType.label, color = ConcatColors.accent)
+                    Text("${(fraction * 100).toInt()}%", style = ConcatType.label, color = ConcatColors.accent)
                     TextButton(onClick = { model.cancelImport() }) { Text("取消") }
                 }
             }

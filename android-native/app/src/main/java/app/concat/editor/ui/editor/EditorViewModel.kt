@@ -41,6 +41,7 @@ import app.concat.editor.engine.PreviewBridge
 import app.concat.editor.ui.components.ApplyScope
 import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportPreset
+import app.concat.editor.media.ImportRules
 import app.concat.editor.media.Silence
 import app.concat.editor.media.SilenceFound
 import app.concat.editor.models.sizeLabel
@@ -51,6 +52,7 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -73,7 +75,7 @@ import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Importing(val done: Int, val total: Int, val name: String)
+data class Importing(val done: Int, val total: Int, val name: String, val fraction: Float? = null)
 
 data class EditorUi(
     val view: ProjectView? = null,
@@ -1279,29 +1281,28 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     private fun canonical(path: String): String = runCatching { File(path).canonicalPath }.getOrDefault(path)
 
-    /** Re-encodes a big file through the engine's own export at 1080p; null when it fails. */
-    private suspend fun compressVideo(source: File): CompressedVideo? {
-        var width = 1080
-        var height = 1920
+    /** The picture's size as it shows (rotation applied), or null when it cannot be read. */
+    private fun videoShownSize(source: File): Pair<Int, Int>? = try {
+        val retriever = android.media.MediaMetadataRetriever()
         try {
-            val retriever = android.media.MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(source.absolutePath)
-                val w = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                val h = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                val rotation = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                if (w > 0 && h > 0) {
-                    val shownW = if (rotation == 90 || rotation == 270) h else w
-                    val shownH = if (rotation == 90 || rotation == 270) w else h
-                    val scale = minOf(1.0, 1080.0 / minOf(shownW, shownH))
-                    width = ((shownW * scale).toInt() and -2).coerceAtLeast(2)
-                    height = ((shownH * scale).toInt() and -2).coerceAtLeast(2)
-                }
-            } finally {
-                runCatching { retriever.release() }
-            }
-        } catch (_: Exception) {
+            retriever.setDataSource(source.absolutePath)
+            val w = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (w > 0 && h > 0) ImportRules.shownSize(w, h, rotation) else null
+        } finally {
+            runCatching { retriever.release() }
         }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Re-encodes a big file through the engine's own export at 1080p; null
+     * when it fails. [onProgress] hears how far the render is, 0..1.
+     */
+    private suspend fun compressVideo(source: File, size: Pair<Int, Int>, onProgress: (Float) -> Unit): CompressedVideo? {
+        val (width, height) = ImportRules.targetSize(size.first, size.second)
         val stamp = System.currentTimeMillis()
         val folder = File(getApplication<Application>().filesDir, "compress/$stamp").apply { mkdirs() }
         val output = File(getApplication<Application>().filesDir, "media/compressed-$stamp.mp4")
@@ -1313,20 +1314,37 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             val imported = api.import(projectPath, source.absolutePath)
             val mediaId = imported.createdId ?: imported.media.lastOrNull()?.id ?: return null
             api.apply(projectPath, Commands.addClipsInSequence(listOf(mediaId), 0.0))
-            val job = api.exportRun(projectPath, output.absolutePath, width, height, 23, "veryfast")
-            encoder = job
             coroutineScope {
                 val finished = CompletableDeferred<Boolean>()
-                val watcher = launch {
+                var job: String? = null
+                val early = ArrayList<ApiEvent>()
+                fun handle(event: ApiEvent) {
+                    val mine = job ?: return
+                    if (event.job != mine) return
+                    when (event) {
+                        is ApiEvent.Progress -> if (event.total > 0) {
+                            onProgress((event.frame.toFloat() / event.total).coerceIn(0f, 1f))
+                        }
+                        is ApiEvent.Done -> finished.complete(File(event.output).exists())
+                        is ApiEvent.Failed -> finished.complete(false)
+                        else -> Unit
+                    }
+                }
+                // Subscribing before exportRun blocks the caller keeps the
+                // first events, which a short clip can finish inside.
+                val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
                     api.events.collect { event ->
-                        if (event.job != job) return@collect
-                        when (event) {
-                            is ApiEvent.Done -> finished.complete(File(event.output).exists())
-                            is ApiEvent.Failed -> finished.complete(false)
-                            else -> Unit
+                        if (job == null) {
+                            if (early.size < 64) early += event
+                        } else {
+                            handle(event)
                         }
                     }
                 }
+                job = api.exportRun(projectPath, output.absolutePath, width, height, 23, "veryfast")
+                encoder = job
+                early.forEach(::handle)
+                early.clear()
                 val ok = withTimeoutOrNull(30 * 60_000L) { finished.await() } ?: false
                 watcher.cancel()
                 if (ok && output.length() > 0) CompressedVideo(output, width, height) else null
@@ -1347,9 +1365,6 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             runCatching { folder.deleteRecursively() }
         }
     }
-
-    /** Files past this size are re-encoded on import; smaller ones are copied as they are. */
-    private val compressOverBytes = 200L * 1024 * 1024
 
     /** A re-encoded file and the frame it now has. */
     private data class CompressedVideo(val file: File, val width: Int, val height: Int)
@@ -2485,6 +2500,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             // copying got: a cancel mid-copy has placed nothing yet.
             var landed = 0
             var done = 0
+            // Fresh copies the project does not refer to yet: a cancel or a
+            // failure before they are placed takes them back out of the bin.
+            var committed = false
+            val unplaced = ArrayList<File>()
             try {
                 edits.withLock {
                     var view: ProjectView? = null
@@ -2497,23 +2516,43 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         ensureActive()
                         val copy = withContext(Dispatchers.IO) { copyIn(uri) }
                         var file = copy.file
-                        if (!audio && !original && file.length() > compressOverBytes) {
-                            _ui.update { it.copy(importing = Importing(done, uris.size, "过大，压缩到 1080p：${file.name}")) }
-                            val before = file.length()
-                            val small = compressVideo(file)
-                            if (small != null) {
-                                // A reused file belongs to another project as well: the
-                                // compressed copy replaces it here, and the original stays.
-                                if (!copy.reused) runCatching { file.delete() }
-                                savedBytes += (before - small.file.length()).coerceAtLeast(0)
-                                file = small.file
-                                compressed += 1
-                                lastSmall = "${small.width}×${small.height}"
+                        if (!copy.reused) unplaced += file
+                        if (!audio && !original && file.length() > ImportRules.OVER_BYTES) {
+                            // Only a picture larger than 1080p is re-encoded: a
+                            // 1080p file over the size line goes in as it is.
+                            val size = withContext(Dispatchers.IO) { videoShownSize(file) }
+                            if (size != null && ImportRules.needsCompress(file.length(), size.first, size.second)) {
+                                _ui.update {
+                                    it.copy(importing = Importing(done, uris.size, "正在压缩到 1080p：${file.name}", 0f))
+                                }
+                                val before = file.length()
+                                var told = -1f
+                                val small = compressVideo(file, size) { fraction ->
+                                    if (fraction - told >= 0.01f || fraction >= 1f) {
+                                        told = fraction
+                                        _ui.update {
+                                            it.copy(importing = Importing(done, uris.size, "正在压缩到 1080p：${file.name}", fraction))
+                                        }
+                                    }
+                                }
+                                if (small != null) {
+                                    // A reused file belongs to another project as well: the
+                                    // compressed copy replaces it here, and the original stays.
+                                    if (!copy.reused) {
+                                        unplaced.remove(file)
+                                        runCatching { file.delete() }
+                                    }
+                                    savedBytes += (before - small.file.length()).coerceAtLeast(0)
+                                    file = small.file
+                                    unplaced += file
+                                    compressed += 1
+                                    lastSmall = "${small.width}×${small.height}"
+                                }
+                                // The compression may have taken minutes; a
+                                // cancel that arrived while it ran must stop
+                                // here, not import the original anyway.
+                                ensureActive()
                             }
-                            // The compression may have taken minutes; a
-                            // cancel that arrived while it ran must stop
-                            // here, not import the original anyway.
-                            ensureActive()
                         }
                         _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
                         if (audio) {
@@ -2552,6 +2591,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     } else {
                         apply(Commands.addClipsInSequence(ids, start, if (insertAt != null) mainId else null))
                     }
+                    committed = true
+                    unplaced.clear()
                     landed = if (audio) soundFiles.size else ids.size
                     withContext(Dispatchers.IO) { preview?.refresh() }
                     scheduleAutoSave()
@@ -2560,12 +2601,14 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     say("已导入 $landed 个素材$note")
                 }
             } catch (error: CancellationException) {
+                if (!committed) unplaced.forEach { runCatching { it.delete() } }
                 if (landed > 0) scheduleAutoSave()
                 _ui.update { it.copy(importing = null) }
                 say(if (landed > 0) "已取消，已导入 $landed 个" else "已取消，没有导入")
                 throw error
             } catch (error: Exception) {
                 Log.w(TAG, "import failed", error)
+                if (!committed) unplaced.forEach { runCatching { it.delete() } }
                 _ui.update { it.copy(importing = null) }
                 say(error.message ?: "导入未成功。")
             }
