@@ -114,6 +114,9 @@ private val VOICE_NAMES = mapOf(
 /** What the preview answers at a tick: where it is, whether it plays, how it draws, whether a mix is still coming. */
 private data class Tick(val at: Double, val playing: Boolean, val slower: Boolean, val mixing: Boolean)
 
+/** A seek for the preview, marked with the play-turn it was asked in (see [EditorViewModel.seekEpoch]). */
+private data class SeekReq(val seconds: Double, val epoch: Long)
+
 /**
  * The timeline as the editor shows it: global sound layers (denoise) are
  * settings over the whole mix, so their lanes are not tracks and are left
@@ -168,7 +171,14 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private var playAskedAt = 0L
     private var resumedAfterStop = false
     private var uiPositionAt = 0L
-    private val seeks = Channel<Double>(Channel.CONFLATED)
+    private val seeks = Channel<SeekReq>(Channel.CONFLATED)
+    /**
+     * Bumped under [transport] every time playback starts. A seek asked for
+     * before the tap was drawn for a playhead the tap has left behind; one
+     * that lands after the engine started pulls playback to the old place
+     * (0.2.86 log: play at 68.42, a seek from the drag before it drew 71.96).
+     */
+    @Volatile private var seekEpoch = 0L
     /** When a seek last went out, and the one that waits for the drag to rest. */
     private var lastSeekAt = 0L
     private var seekTrail: Job? = null
@@ -295,9 +305,17 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 Log.w(TAG, "shapes.list failed", error)
             }
         }
-        // Scrubs, the latest one only: a drag sends far more than a frame can show.
+        // Scrubs, the latest one only: a drag sends far more than a frame can
+        // show. Each seek answers to the transport lock and carries the
+        // play-turn it was asked in: one asked for before a tap on play is
+        // stale and dropped, and no seek lands in the middle of the engine
+        // being started or stopped.
         viewModelScope.launch(Dispatchers.IO) {
-            for (seconds in seeks) preview?.seek(seconds)
+            for (request in seeks) {
+                transport.withLock {
+                    if (request.epoch == seekEpoch) preview?.seek(request.seconds)
+                }
+            }
         }
         // The playhead, from the engine's clock while it plays.
         viewModelScope.launch {
@@ -468,13 +486,29 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             transport.withLock {
                 val shown = preview ?: return@withLock
                 if (target) {
+                    // Any seek still queued was asked for before this tap:
+                    // the tap starts from the playhead the screen shows, and
+                    // a late seek to where a drag used to be must not follow
+                    // the engine into playback.
+                    seekEpoch++
                     // Play at the end of the edit starts from the top.
                     val end = editEnd()
-                    val at = maxOf(playhead.value, _ui.value.position)
+                    val at = playhead.value
                     if (end > 0.05 && at >= end - 0.05) {
                         runCatching { shown.seek(0.0) }
                         playhead.value = 0.0
                         _ui.update { it.copy(position = 0.0) }
+                    } else {
+                        // Start where the playhead is on screen: the engine can
+                        // lag behind it (a seek just dropped as stale, or a
+                        // drag outran the seek throttle), and starting from
+                        // the engine's older place makes the picture jump the
+                        // moment playback begins.
+                        val here = runCatching { shown.position() }.getOrDefault(at)
+                        if (kotlin.math.abs(here - at) > 0.05) {
+                            note("play starts at $at, preview was at $here")
+                            runCatching { shown.seek(at) }
+                        }
                     }
                 }
                 runCatching { if (target) shown.play() else shown.pause() }
@@ -554,21 +588,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun scrubTo(seconds: Double) = scrubTo(seconds, live = true)
 
     /**
-     * [live] is a finger on the timeline, or a deliberate seek: it stops
-     * playback, as a drag does. The tail of a fling is not live - it lands
-     * right after a tap on play, and stopping the playback that tap began
-     * is exactly what 0.2.84 did (log: play true, "scrub pauses playback"
-     * 4ms later).
+     * A scrub moves the playhead and seeks the preview; playback, when it is
+     * running, goes on from the new place. Moving the playhead never stops
+     * the sound: up to 0.2.86 a drag during playback paused it, and anyone
+     * dragging while listening read that as the video stopping by itself.
+     *
+     * [live] is a finger on the timeline, or a deliberate seek. The tail of a
+     * fling is not live: it lands right after a tap on play, and the tap
+     * outranks it (0.2.84 log: play true, a fling scrub 4ms later).
      */
     fun scrubTo(seconds: Double, live: Boolean) {
         if (!live && _ui.value.playing) return
         val duration = _ui.value.view?.duration ?: 0.0
         val at = seconds.coerceIn(0.0, duration)
         scrubbedAt = SystemClock.uptimeMillis()
-        if (_ui.value.playing) {
-            note("scrub pauses playback at $seconds")
-            pause()
-        }
         playhead.value = at
         uiPositionAt = SystemClock.uptimeMillis()
         // The timeline draws from [playhead] at full rate; the screen-wide
@@ -580,16 +613,19 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         // A dragging finger asks far more often than a picture can decode:
         // at most one ask in 150ms, and the last position goes out once the
         // finger rests, so the preview ends on the frame under the playhead.
+        // Both carry this scrub's epoch, so a tap on play in the meantime
+        // leaves them behind instead of pulling playback back here.
         val now = SystemClock.uptimeMillis()
+        val epoch = seekEpoch
         if (now - lastSeekAt >= 150) {
             lastSeekAt = now
-            seeks.trySend(at)
+            seeks.trySend(SeekReq(at, epoch))
         }
         seekTrail?.cancel()
         seekTrail = viewModelScope.launch {
             delay(110)
             lastSeekAt = SystemClock.uptimeMillis()
-            seeks.trySend(playhead.value)
+            seeks.trySend(SeekReq(playhead.value, epoch))
         }
     }
 
@@ -613,7 +649,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             // A refresh that fails must not take the screen with it; the
             // next seek redraws anyway.
             runCatching { withContext(Dispatchers.IO) { preview?.refresh() } }
-            seeks.trySend(playhead.value)
+            seeks.trySend(SeekReq(playhead.value, seekEpoch))
         }
     }
 
@@ -636,11 +672,14 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                                 position = at,
                             )
                         }
+                        // The playhead follows the screen's copy, so a tap on
+                        // play before the next tick starts from here.
+                        playhead.value = at
                         withContext(Dispatchers.IO) { preview?.refresh() }
                         scheduleAutoSave()
                         if (seekTo != null) {
                             scrubbedAt = SystemClock.uptimeMillis()
-                            seeks.trySend(at)
+                            seeks.trySend(SeekReq(at, seekEpoch))
                         }
                     }
                 } catch (error: CancellationException) {

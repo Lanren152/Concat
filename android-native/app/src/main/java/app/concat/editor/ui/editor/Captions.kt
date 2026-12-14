@@ -534,9 +534,10 @@ fun CaptionsSheet(
     }
     val jump: (Clip) -> Unit = { clip ->
         editor.select(clip.id)
-        // scrubTo pauses whatever was playing; the toggle starts the line.
+        // Moving the playhead no longer stops playback (0.2.87): start the
+        // line only when nothing is playing, or the toggle would pause it.
         editor.scrubTo(clip.start)
-        editor.togglePlay()
+        if (!editor.ui.value.playing) editor.togglePlay()
     }
     val step: (Int) -> Unit = { delta ->
         val target = if (current < 0) 0 else (current + delta).coerceIn(0, lines.lastIndex)

@@ -201,7 +201,7 @@ fun Timeline(
     media: MediaCache,
     playhead: State<Double>,
     selected: String?,
-    /** The preview is playing: a fling still running must not scrub it into a pause. */
+    /** The preview is playing: a fling still running must not move the playhead. */
     playing: Boolean,
     /** [live] is a finger on the timeline; the tail of a fling passes `false`. */
     onScrub: (seconds: Double, live: Boolean) -> Unit,
@@ -265,9 +265,11 @@ fun Timeline(
     // fling keeps scrubbing for a second or more after the finger lifts,
     // and in 0.2.84 one of those scrubs landing just after a tap on play
     // stopped it at once (log: play true, then "scrub pauses playback"
-    // 4ms later). The scrub callback also refuses to pause for a fling,
-    // so nothing stops playback in the frame before this runs; this ends
-    // the fling and the plain drawing with it.
+    // 4ms later). The scrub callback ignores a fling while the preview
+    // plays, so nothing moves the playhead in the frame before this runs;
+    // this ends the fling and the plain drawing with it. A finger drag
+    // during playback still seeks: the playhead moves and the sound goes
+    // on from the new place (0.2.87).
     LaunchedEffect(playing) {
         if (playing) {
             fling?.cancel()
