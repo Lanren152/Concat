@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -109,6 +110,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.flow.collect
 import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipKind
 import app.concat.editor.api.MediaItem
@@ -140,7 +142,7 @@ import org.json.JSONObject
 private enum class Panel {
     Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, Animation, Freeze, Keyframes,
     TextNew, TextEdit, CaptionText, Effects, Transitions, TransitionDuration, Aspect, Background,
-    Captions, Speech, Voiceover, Stickers, Presets, Cover, Denoise, Blend, Stabilize, Markers,
+    Captions, Speech, Voiceover, Stickers, Presets, Cover, Denoise, Blend, Stabilize, Markers, TalkCut,
 }
 
 /**
@@ -164,7 +166,7 @@ private val CLIP_PANELS = setOf(
 /** The panels long enough to earn the expand control; the rest stay docked. */
 private val EXPANDABLE_PANELS = setOf(
     Panel.Captions, Panel.Speech, Panel.TextNew, Panel.TextEdit, Panel.Mask, Panel.Cutout, Panel.Effects,
-    Panel.Markers,
+    Panel.Markers, Panel.TalkCut,
 )
 
 /** One tool of the bottom toolbar. [group] and [hint] sort and explain it in 更多工具. */
@@ -182,7 +184,7 @@ private class Tool(
  * The editor: a top bar, the preview (at most about 42% of
  * the height: the timeline is the product), the transport, the timeline,
  * and a scrollable toolbar whose tools open their options in a panel
- * above it. [startTool] opens a panel at once ("captions", "speech").
+ * above it. [startTool] opens a panel at once ("captions", "speech", "talkcut").
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -196,6 +198,10 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     val captions: CaptionsViewModel = viewModel(
         key = "$path#$session#captions",
         factory = viewModelFactory { initializer { CaptionsViewModel(application, path) } },
+    )
+    val talkcut: TalkCutViewModel = viewModel(
+        key = "$path#$session#talkcut",
+        factory = viewModelFactory { initializer { TalkCutViewModel(application, path) } },
     )
     val speech: SpeechViewModel = viewModel(
         key = "$path#$session#speech",
@@ -214,6 +220,13 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
         factory = viewModelFactory { initializer { CatalogueViewModel(application) } },
     )
     val ui by model.ui.collectAsStateWithLifecycle()
+    // What the editor says (undo, play, pause, import…) reaches the screen
+    // reader in the app itself: invisible on screen, and outside the system
+    // toast that the 屏幕浮窗提示 switch turns off.
+    val localView = LocalView.current
+    LaunchedEffect(model, localView) {
+        model.announcements.collect { message -> localView.announceForAccessibility(message) }
+    }
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var panel by remember {
@@ -221,6 +234,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             when (startTool) {
                 "captions" -> Panel.Captions
                 "speech" -> Panel.Speech
+                "talkcut" -> Panel.TalkCut
                 else -> null
             },
         )
@@ -502,6 +516,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     panel = Panel.Speech
                 },
             )
+            Panel.TalkCut -> TalkCutSheet(talkcut, model, onDismiss = closePanel)
             Panel.Speech -> SpeechSheet(
                 speech,
                 model,
@@ -1218,7 +1233,7 @@ private fun ListSheet(title: String, scope: String, entries: List<SheetEntry>, o
 }
 
 /** Tools beside 返回 that show before 更多 takes the last cell. */
-private const val TOOLBAR_CELLS = 5
+private const val TOOLBAR_CELLS = 6
 
 @Composable
 private fun Toolbar(
@@ -1333,6 +1348,7 @@ private fun toolsFor(
     if (selected == null) {
         return listOf(
             Tool(ConcatIcons.Import, "添加素材", onClick = a.openAddSheet),
+            Tool(ConcatIcons.Razor, "剪口播", active = panel == Panel.TalkCut, onClick = open(Panel.TalkCut), hint = "按停顿、水词和重复词剪口播，不生成字幕。"),
             Tool(ConcatIcons.Rows, "字幕", active = panel == Panel.Captions, onClick = open(Panel.Captions), hint = "识别声音、改字，以及全部字幕的样式。"),
             Tool(ConcatIcons.Mic, "文字朗读", active = panel == Panel.Speech, onClick = { a.openSpeech(null) }),
             Tool(ConcatIcons.Waveform, "降噪", active = panel == Panel.Denoise, onClick = open(Panel.Denoise)),
@@ -1385,6 +1401,9 @@ private fun toolsFor(
     val more = buildList {
         if (selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio) {
             add(Tool(ConcatIcons.SpeedConstant, "变速与曲线", active = panel == Panel.Speed, onClick = open(Panel.Speed), group = GROUP_CUT, hint = "改倍速，或选一条快慢曲线。"))
+        }
+        if (selected.kind == ClipKind.Video && selected.trackId == mainTrackId) {
+            add(Tool(ConcatIcons.Razor, "剪口播", active = panel == Panel.TalkCut, onClick = open(Panel.TalkCut), group = GROUP_CUT, hint = "按停顿、水词和重复词剪这段口播，不生成字幕。"))
         }
         if (selected.kind == ClipKind.Video) {
             add(Tool(ConcatIcons.Pause, "定格画面", active = panel == Panel.Freeze, onClick = open(Panel.Freeze), group = GROUP_CUT, hint = "把预览里现在这一帧做成静止画面。"))

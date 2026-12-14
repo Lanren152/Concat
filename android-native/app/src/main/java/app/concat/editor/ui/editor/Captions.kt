@@ -78,7 +78,6 @@ import app.concat.editor.api.wasCancelled
 import app.concat.editor.concat
 import app.concat.editor.ConcatApplication
 import app.concat.editor.models.SherpaModels
-import app.concat.editor.media.SilenceFound
 import app.concat.editor.ui.Palette
 import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.LocalPanelScope
@@ -449,7 +448,7 @@ fun CaptionsSheet(
     var draft by remember { mutableStateOf("") }
     var replacing by remember { mutableStateOf(false) }
     var runsFor by remember { mutableStateOf<String?>(null) }
-    var silenceOpen by remember { mutableStateOf(false) }
+    var confirmDeleteAll by remember { mutableStateOf(false) }
     var find by remember { mutableStateOf("") }
     var replacement by remember { mutableStateOf("") }
     val context = LocalContext.current
@@ -609,9 +608,6 @@ fun CaptionsSheet(
                             onReplacement = { replacement = it },
                             onResegment = { editor.resegmentCaptions() },
                             onTidy = { editor.tidyCaptions() },
-                            onRemoveFillers = { editor.cutFillerCaptions() },
-                            onCloseGaps = { editor.cutCaptionGaps() },
-                            onCutSilence = { silenceOpen = true },
                             onReplace = { editor.replaceInCaptions(find, replacement) },
                             staleCount = stale.size,
                             onRereadStale = { speech.rereadStale(editor, stale.map { it.id }) },
@@ -667,6 +663,7 @@ fun CaptionsSheet(
                             onRuns = { clip -> runsFor = clip.id },
                             onMerge = { first, second -> editor.mergeCaptions(first.id, second.id) },
                             onCutSpan = { clip -> editor.cutCaptionSpan(clip.id) },
+                            onDeleteAll = { confirmDeleteAll = true },
                         )
                     } else {
                         Column(
@@ -721,10 +718,6 @@ fun CaptionsSheet(
                                 enabled = ui.clipId != null && models.info.transcribers.any { it.id == ui.model && it.downloaded },
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("转写") }
-                            if (lines.isEmpty()) {
-                                SectionLabel("没有字幕也能按声音剪。")
-                                TidyRow("剪掉静音", "按主轨画面自己的声音找停顿，整段剪掉，所有轨一起前移。", { silenceOpen = true })
-                            }
                         }
                     }
                 }
@@ -794,11 +787,19 @@ fun CaptionsSheet(
             )
         }
     }
-    if (silenceOpen) {
-        val lane = view?.let { shown -> shown.tracks.getOrNull(mainTrackIndex(shown))?.id }
-        val picked = view?.clip(editorUi.selected)
-        val onlyClip = picked?.takeIf { it.kind == ClipKind.Video && it.trackId == lane }?.id
-        SilenceDialog(editor, onlyClip, view?.fps ?: 30.0) { silenceOpen = false }
+    if (confirmDeleteAll) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteAll = false },
+            title = { Text("删除全部字幕") },
+            text = { Text("删掉字幕轨上的 ${lines.size} 句字幕？画面和声音不动，删完可以一步撤销。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteAll = false
+                    editor.deleteAllCaptions()
+                }) { Text("删除", color = ConcatColors.danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteAll = false }) { Text("取消") } },
+        )
     }
 }
 
@@ -833,8 +834,22 @@ private fun ColumnScope.CaptionList(
     onRuns: (Clip) -> Unit,
     onMerge: (Clip, Clip) -> Unit,
     onCutSpan: (Clip) -> Unit,
+    onDeleteAll: () -> Unit,
 ) {
-    SectionLabel("点一句从那里播放；共 ${lines.size} 句。")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "点一句从那里播放；共 ${lines.size} 句。",
+            color = Palette.muted,
+            fontSize = 12.sp,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(
+            onClick = onDeleteAll,
+            modifier = Modifier.semantics { contentDescription = "删除全部 ${lines.size} 句字幕" },
+        ) {
+            Text("删除全部字幕", color = ConcatColors.danger, fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {})
+        }
+    }
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         itemsIndexed(lines, key = { _, clip -> clip.id }) { index, clip ->
             val now = index == current
@@ -1218,116 +1233,6 @@ fun CaptionRunDialog(
     )
 }
 
-/** The sensitivity names, and the level each holds a pause under, in decibels. */
-private val SILENCE_LEVELS = listOf("保守" to -35.0, "标准" to -30.0, "激进" to -25.0)
-
-/** How long a pause must last to be worth cutting, in seconds. */
-private val SILENCE_PAUSES = listOf(0.5, 0.8, 1.2)
-
-/**
- * Cuts the film's own quiet stretches: the pauses found from the sound
- * itself rather than from the captions. The search reads the main lane's
- * waveforms; the panel shows what it found before anything is cut, and
- * the cut itself is one undo step.
- */
-@Composable
-private fun SilenceDialog(editor: EditorViewModel, onlyClip: String?, fps: Double, onDismiss: () -> Unit) {
-    var whole by remember { mutableStateOf(onlyClip == null) }
-    var level by remember { mutableIntStateOf(1) }
-    var pause by remember { mutableStateOf(0.8) }
-    var found by remember { mutableStateOf<SilenceFound?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    fun detect() {
-        if (busy) return
-        found = null
-        busy = true
-        scope.launch {
-            val result = try {
-                editor.findSilence(if (whole) null else onlyClip, SILENCE_LEVELS[level].second, pause)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                editor.say("没能读出声音：${error.message ?: "引擎没有回答"}")
-                null
-            }
-            busy = false
-            if (result != null) {
-                found = result
-                if (result.cuts.isEmpty()) editor.say("没有找到够长的静音。")
-            }
-        }
-    }
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("剪掉静音") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionLabel("按主轨画面自己的声音找停顿，不看字幕。")
-                if (onlyClip != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StyleChip("全片", whole) {
-                            whole = true
-                            found = null
-                        }
-                        StyleChip("当前片段", !whole) {
-                            whole = false
-                            found = null
-                        }
-                    }
-                }
-                SectionLabel("灵敏度")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SILENCE_LEVELS.forEachIndexed { index, (name, _) ->
-                        StyleChip(name, level == index) {
-                            level = index
-                            found = null
-                        }
-                    }
-                }
-                SectionLabel("最短停顿")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SILENCE_PAUSES.forEach { seconds ->
-                        StyleChip("%.1f 秒".format(seconds), kotlin.math.abs(pause - seconds) < 1e-6) {
-                            pause = seconds
-                            found = null
-                        }
-                    }
-                }
-                val result = found
-                when {
-                    busy -> SectionLabel("正在听声音…")
-                    result == null -> SectionLabel("先检测，看看找到几段再决定。")
-                    result.cuts.isEmpty() -> SectionLabel("没有找到够长的静音。可以调灵敏度再试。")
-                    else -> {
-                        SectionLabel("找到 ${result.cuts.size} 段静音，共 ${"%.1f".format(result.saved)} 秒。")
-                        result.cuts.maxByOrNull { it.to - it.from }?.let { longest ->
-                            SectionLabel(
-                                "最长一段 ${"%.1f".format(longest.to - longest.from)} 秒，在 ${timecode(longest.from, fps)} 附近。",
-                            )
-                        }
-                        SectionLabel("每段两边各留 0.15 秒呼吸。")
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            val result = found
-            if (result != null && result.cuts.isNotEmpty()) {
-                Button(onClick = {
-                    editor.cutSilence(result)
-                    onDismiss()
-                }) { Text("剪掉") }
-            } else {
-                TextButton(onClick = { detect() }, enabled = !busy) { Text(if (busy) "检测中…" else "检测") }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
-        },
-    )
-}
-
 /**
  * Whole-lane housekeeping: every entry says in one line that it changes
  * every line of the track, so 断句 and 清理 are never mistaken for one
@@ -1343,9 +1248,6 @@ private fun ColumnScope.CaptionTidy(
     onReplacement: (String) -> Unit,
     onResegment: () -> Unit,
     onTidy: () -> Unit,
-    onRemoveFillers: () -> Unit,
-    onCloseGaps: () -> Unit,
-    onCutSilence: () -> Unit,
     onReplace: () -> Unit,
     staleCount: Int,
     onRereadStale: () -> Unit,
@@ -1357,9 +1259,6 @@ private fun ColumnScope.CaptionTidy(
         SectionLabel("以下每一项都作用于全部字幕，不只是当前一句。")
         TidyRow("按标点断句", "一句里含多个句号时拆成多条，时间按字数分摊。", onResegment)
         TidyRow("清理标点", "全角字母数字转半角，补齐中文标点，压缩多余空格。", onTidy)
-        TidyRow("删水词", "整句只有「嗯」「啊」「那个」这类语气词的，连画面一起剪掉。", onRemoveFillers)
-        TidyRow("剪掉空档", "几句字幕之间的停顿一起剪掉，所有轨一起前移。", onCloseGaps)
-        TidyRow("剪掉静音", "按主轨画面自己的声音找停顿，整段剪掉，所有轨一起前移。", onCutSilence)
         if (staleCount > 0) {
             TidyRow(
                 "重读改过的句子（$staleCount）",

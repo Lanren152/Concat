@@ -36,6 +36,7 @@ import app.concat.editor.api.ShapeCard
 import app.concat.editor.api.errorMessage
 import app.concat.editor.api.wasCancelled
 import app.concat.editor.ConcatNative
+import app.concat.editor.EditorPrefs
 import app.concat.editor.concat
 import app.concat.editor.engine.PreviewBridge
 import app.concat.editor.ui.components.ApplyScope
@@ -43,6 +44,7 @@ import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportPreset
 import app.concat.editor.media.ImportRules
 import app.concat.editor.media.Silence
+import app.concat.editor.media.TalkCut
 import app.concat.editor.media.SilenceFound
 import app.concat.editor.models.sizeLabel
 import app.concat.editor.presets.Preset
@@ -60,7 +62,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -165,6 +169,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * playhead and the picture strip, not the whole screen.
      */
     val playhead = mutableStateOf(0.0)
+    /** Messages for the screen reader, said in the app so no toast shows. */
+    private val _announcements = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val announcements: SharedFlow<String> = _announcements
+    /** Where the last play began on the timeline, for "从 X 播放到 Y". */
+    @Volatile private var playStartedAt = 0.0
     /** The last play or pause asked for, until the engine agrees or gives up. */
     @Volatile private var wantedPlay: Boolean? = null
     private var wantedAt = 0L
@@ -369,7 +378,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         _ui.update {
                             it.copy(position = loopAt, playing = false, previewSlower = slower, soundMixing = mixing)
                         }
-                        say("已到结尾，${spokenSeconds(loopAt)}")
+                        say(
+                            if (playStartedAt < loopAt - 0.05) "已到结尾，从 ${spokenSeconds(playStartedAt)} 到 ${spokenSeconds(loopAt)}"
+                            else "已到结尾，${spokenSeconds(loopAt)}",
+                        )
                     } else {
                         if (wantedPlay == true && playing) seenPlay = true
                         // The engine stopped after it had been playing, and no
@@ -513,6 +525,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                             runCatching { shown.seek(at) }
                         }
                     }
+                    playStartedAt = playhead.value
                 }
                 runCatching { if (target) shown.play() else shown.pause() }
                     .onSuccess {
@@ -523,20 +536,25 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                                 // phone whose media stream is muted or at
                                 // zero; say that, or the sound looks lost.
                                 val quiet = mediaVolumeIsZero()
-                                say(
-                                    if (quiet) {
-                                        "从 ${spokenSeconds(playhead.value)} 播放，手机媒体音量是零，按音量键调大"
-                                    } else {
-                                        "从 ${spokenSeconds(playhead.value)} 播放"
-                                    }
-                                )
+                                val start = playStartedAt
+                                val end = editEnd()
+                                val range = if (end - start > 0.05) {
+                                    "从 ${spokenSeconds(start)} 播放到 ${spokenSeconds(end)}"
+                                } else {
+                                    "从 ${spokenSeconds(start)} 播放"
+                                }
+                                say(if (quiet) "$range，手机媒体音量是零，按音量键调大" else range)
                             } else {
                                 // The engine stops a frame or two after the tap:
                                 // speak where it actually stopped, not where it was.
                                 val at = runCatching { shown.position() }.getOrDefault(playhead.value)
                                 playhead.value = at
                                 _ui.update { it.copy(position = at) }
-                                say("已暂停，${spokenSeconds(at)}")
+                                val from = playStartedAt
+                                say(
+                                    if (from <= at - 0.05) "已暂停，从 ${spokenSeconds(from)} 到 ${spokenSeconds(at)}"
+                                    else "已暂停，${spokenSeconds(at)}",
+                                )
                             }
                         }
                     }
@@ -656,7 +674,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    private fun change(label: String, seekTo: Double? = null, body: suspend () -> ProjectView?) {
+    private fun change(label: String, seekTo: Double? = null, pauseAfter: Boolean = false, body: suspend () -> ProjectView?) {
         viewModelScope.launch {
             edits.withLock {
                 _ui.update { it.copy(busy = true) }
@@ -683,6 +701,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         if (seekTo != null) {
                             scrubbedAt = SystemClock.uptimeMillis()
                             seeks.trySend(SeekReq(at, seekEpoch))
+                        }
+                        // The switch in Settings: moving a clip can stop the
+                        // sound where it stands instead of playing on.
+                        if (pauseAfter && _ui.value.playing && !EditorPrefs.continuePlayAfterMove(getApplication<Application>())) {
+                            setPlaying(false)
                         }
                     }
                 } catch (error: CancellationException) {
@@ -845,7 +868,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             }
         }
         if (target is LaneTarget.Existing && target.trackId == clip.trackId && abs(at - clip.start) <= 1e-4) return
-        change("移动") {
+        change("移动", pauseAfter = true) {
             when (target) {
                 is LaneTarget.Existing -> apply(Commands.moveClips(listOf(Triple(clipId, at, target.trackId)), ripple = ripple))
                 LaneTarget.NewTop -> apply(Commands.moveClipsToNewTrack(listOf(clipId to at), bottom = false, ripple = ripple))
@@ -1186,7 +1209,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val target = if (up) index - 1 else index + 1
         if (target !in lane.indices) return
         val reordered = lane.toMutableList().apply { add(target, removeAt(index)) }
-        change("交换位置") {
+        change("交换位置", pauseAfter = true) {
             var at = lane.first().start
             val moves = reordered.map { c ->
                 val start = at
@@ -1212,7 +1235,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
         val soundOnMain = mainId != null && view.clips.any { it.trackId == mainId && it.kind == ClipKind.Audio }
         val ripple = clip.trackId == mainId && !soundOnMain
-        change("移到画中画") {
+        change("移到画中画", pauseAfter = true) {
             val after = apply(Commands.moveClipsToNewTrack(listOf(clip.id to clip.start), bottom = false, ripple = ripple))
             say(
                 if (ripple) "已移到画中画，后面一段已前移补位；可在预览里拖动调位置。"
@@ -1232,7 +1255,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return
         if (clip.trackId == mainId) return
         val at = mainInsertStart(view, clip.start, clip.id)
-        change("放回主轨") {
+        change("放回主轨", pauseAfter = true) {
             val after = apply(Commands.moveClips(listOf(Triple(clip.id, at, mainId)), ripple = true))
             say("已放回主轨，后面的片段已顺延让位。")
             after
@@ -2090,6 +2113,22 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         change("删除字幕") { apply(Commands.removeClips(listOf(clipId), ripple = false)) }
     }
 
+    /** Every caption on every caption lane, gone in one undo step; pictures and sound stay. */
+    fun deleteAllCaptions() {
+        val view = _ui.value.view ?: return
+        val lanes = view.tracks.filter { it.captions != null }.map { it.id }.toSet()
+        val ids = view.clips.filter { it.kind == ClipKind.Text && it.trackId in lanes }.map { it.id }
+        if (ids.isEmpty()) {
+            say("没有字幕可删。")
+            return
+        }
+        change("删除全部字幕") {
+            val after = apply(Commands.removeClips(ids, ripple = false))
+            say("已删除 ${ids.size} 句字幕。")
+            after
+        }
+    }
+
     /**
      * One caption and the picture under it: its span taken out of every
      * lane, what follows pulled onto the cut.
@@ -2210,76 +2249,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
-     * Whole captions that are only breath — 嗯、啊、那个 — taken out of
-     * every lane with the picture under them; one undo step.
-     */
-    fun cutFillerCaptions() {
-        val shown = _ui.value.view ?: return
-        val lanes = shown.tracks.filter { it.captions != null }.map { it.id }.toSet()
-        val fillers = shown.clips
-            .filter { it.kind == ClipKind.Text && it.trackId in lanes && fillerLine(it.text?.optString("content").orEmpty()) }
-            .sortedBy { it.start }
-        if (fillers.isEmpty()) {
-            say("没有整句都是水词的字幕。")
-            return
-        }
-        // Back to front, as each cut moves what follows it left.
-        val spans = merged(fillers.map { it.start to it.end }).sortedByDescending { it.first }
-        val saved = fillers.sumOf { it.end - it.start }
-        change("删水词") {
-            val view = apply(Commands.batch(spans.map { (from, to) -> Commands.cutRange(from, to) }))
-            say("删掉 ${fillers.size} 句水词，片子短了 ${"%.1f".format(saved)} 秒。")
-            view
-        }
-    }
-
-    /**
-     * The pauses between captions, and the ones before the first and after
-     * the last, taken out of every lane; one undo step.
-     */
-    fun cutCaptionGaps() {
-        val shown = _ui.value.view ?: return
-        val content = shown.withoutSoundLayers()
-        val lanes = shown.tracks.filter { it.captions != null }.map { it.id }.toSet()
-        val lines = shown.clips
-            .filter { it.kind == ClipKind.Text && it.trackId in lanes }
-            .sortedBy { it.start }
-        if (lines.isEmpty()) {
-            say("还没有字幕，先识别一句。")
-            return
-        }
-        val gaps = mutableListOf<Pair<Double, Double>>()
-        if (lines.first().start >= GAP) gaps += 0.0 to lines.first().start
-        for (i in 1 until lines.size) {
-            val from = lines[i - 1].end
-            if (lines[i].start - from >= GAP) gaps += from to lines[i].start
-        }
-        if (content.duration - lines.last().end >= GAP) gaps += lines.last().end to content.duration
-        if (gaps.isEmpty()) {
-            say("字幕之间没有够长的空档。")
-            return
-        }
-        val saved = gaps.sumOf { it.second - it.first }
-        // Back to front: each cut moves what follows it left, so a later
-        // span's times would otherwise no longer point at its own gap.
-        val runs = gaps.sortedByDescending { it.first }
-        change("剪掉空档") {
-            val view = apply(Commands.batch(runs.map { (from, to) -> Commands.cutRange(from, to) }))
-            say("剪掉 ${gaps.size} 处空档，片子短了 ${"%.1f".format(saved)} 秒。")
-            view
-        }
-    }
-
-    /**
      * The stretches of the main lane's own sound that are quiet enough to
      * take out, read from the files' waveforms rather than from the
      * captions. [onlyClip] keeps the search to one clip; [decibels] is the
-     * level a stretch must stay under and [minPause] how long it must last,
-     * both as the panel words them. Sound is read from unmuted video clips
-     * only: a muted picture was muted on purpose, and a music lane is not
-     * a pause.
+     * level a stretch must stay under, [minPause] how long it must last and
+     * [keep] the breath left at each side of a cut. Sound is read from
+     * unmuted video clips only: a muted picture was muted on purpose, and a
+     * music lane is not a pause.
      */
-    suspend fun findSilence(onlyClip: String?, decibels: Double, minPause: Double): SilenceFound {
+    suspend fun findSilence(
+        onlyClip: String?,
+        decibels: Double,
+        minPause: Double,
+        keep: Double = TalkCut.DEFAULT_KEEP,
+    ): SilenceFound {
         val view = _ui.value.view ?: return SilenceFound(emptyList())
         val lane = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return SilenceFound(emptyList())
         val sources = view.clips
@@ -2311,16 +2294,19 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 null
             }
         }
-        return SilenceFound(Silence.plan(sources, { outlines[it] }, Silence.amplitude(decibels), minPause))
+        return SilenceFound(Silence.plan(sources, { outlines[it] }, Silence.amplitude(decibels), minPause, keep))
     }
 
-    /** [found]'s stretches taken out of every lane, their pictures with them; one undo step. */
-    fun cutSilence(found: SilenceFound) {
-        if (found.cuts.isEmpty()) return
-        val runs = found.cuts.sortedByDescending { it.from }
-        change("剪掉静音") {
+    /**
+     * [spans] taken out of every lane, their pictures with them, back to
+     * front so each cut's times stay true; one undo step, then [done] said.
+     */
+    fun cutRanges(label: String, spans: List<Pair<Double, Double>>, done: String) {
+        if (spans.isEmpty()) return
+        val runs = merged(spans).sortedByDescending { it.first }
+        change(label) {
             val view = apply(Commands.batch(runs.map { (from, to) -> Commands.cutRange(from, to) }))
-            say("剪掉 ${runs.size} 段静音，片子短了 ${"%.1f".format(found.saved)} 秒。")
+            say(done)
             view
         }
     }
@@ -2920,15 +2906,21 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun announce(message: String) = say(message)
 
     /**
-     * Says what just happened in a system toast: TalkBack announces those
-     * from the system window, where the in-app live region was silent.
+     * Says what just happened. Two channels, each with its own switch in
+     * Settings: the screen reader hears it through the app's invisible
+     * announcement, and a system toast shows it on screen. A message never
+     * throws: a closed screen or a full buffer loses words, not the edit.
      */
     fun say(message: String) {
-        toastHandler.post {
-            shownToast?.cancel()
-            shownToast = Toast
-                .makeText(getApplication(), message, if (message.length > 10) Toast.LENGTH_LONG else Toast.LENGTH_SHORT)
-                .also { it.show() }
+        val context = getApplication<Application>()
+        if (EditorPrefs.announce(context)) _announcements.tryEmit(message)
+        if (EditorPrefs.toastHints(context)) {
+            toastHandler.post {
+                shownToast?.cancel()
+                shownToast = Toast
+                    .makeText(getApplication(), message, if (message.length > 10) Toast.LENGTH_LONG else Toast.LENGTH_SHORT)
+                    .also { it.show() }
+            }
         }
     }
 
@@ -2957,19 +2949,6 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         const val CARD = ".concat-card.json"
         /** The timeline's cover square, painted at this many pixels a side. */
         private const val COVER_SIDE = 160
-        /** The shortest pause between captions worth cutting out. */
-        private const val GAP = 0.4
-        /** A line of nothing but breath. */
-        private val BREATH = Regex("^[嗯呃额啊哎唉哦噢喔呀诶欸唔咦嘿哈]+$")
-        /** Placeholder words that say nothing when a line is only them. */
-        private val FILLERS = setOf("那个", "这个", "就是说", "然后呢", "那什么", "对不对")
-    }
-
-    /** A caption that says nothing: only breaths, or a placeholder word and nothing else. */
-    private fun fillerLine(text: String): Boolean {
-        val said = text.filterNot { it in "，。！？、,.!?…；;：:—-\"'“”‘’（）()" || it.isWhitespace() }
-        if (said.isEmpty() || said.length > 6) return false
-        return BREATH.matches(said) || said in FILLERS
     }
 }
 

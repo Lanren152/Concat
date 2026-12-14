@@ -633,7 +633,7 @@ fun ToolButton(
                 contentDescription = speak ?: label
                 if (active) selected = true
             }
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

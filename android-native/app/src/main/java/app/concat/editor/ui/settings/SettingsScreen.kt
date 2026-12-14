@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -28,6 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,9 +44,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.concat.editor.BuildConfig
+import app.concat.editor.EditorPrefs
 import app.concat.editor.api.ModelInfo
 import app.concat.editor.api.VersionInfo
 import app.concat.editor.concat
@@ -247,6 +254,8 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            item { Heading("编辑与播报") }
+            item { BehaviorSection() }
             item { Heading("字幕模型") }
             items(models.info.transcribers, key = { "t-${it.id}" }) { info ->
                 ModelRow(info, models.downloads[info.id]?.fraction, onDownload = { model.models.download(info) }, onDelete = { deleting = info })
@@ -441,6 +450,68 @@ private fun StorageSection(model: SettingsViewModel) {
                 }) { Text("永久删除", color = ConcatColors.danger) }
             },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text("保留") } },
+        )
+    }
+}
+
+@Composable
+private fun BehaviorSection() {
+    val context = LocalContext.current
+    var continueAfterMove by remember { mutableStateOf(EditorPrefs.continuePlayAfterMove(context)) }
+    var announce by remember { mutableStateOf(EditorPrefs.announce(context)) }
+    var toast by remember { mutableStateOf(EditorPrefs.toastHints(context)) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        SettingSwitch(
+            "移动素材后继续播放",
+            "关掉后，拖动或移动片段后停在当前位置。",
+            continueAfterMove,
+        ) {
+            continueAfterMove = !continueAfterMove
+            EditorPrefs.setContinuePlayAfterMove(context, continueAfterMove)
+        }
+        SettingSwitch(
+            "操作播报（屏幕朗读）",
+            "撤销、还原、播放、暂停、导入等由读屏软件朗读，屏幕上不出现浮窗。",
+            announce,
+        ) {
+            announce = !announce
+            EditorPrefs.setAnnounce(context, announce)
+        }
+        SettingSwitch(
+            "屏幕浮窗提示",
+            "操作结果在屏幕底部显示小浮窗；关掉后只有读屏播报。",
+            toast,
+        ) {
+            toast = !toast
+            EditorPrefs.setToastHints(context, toast)
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, hint: String, checked: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = { onToggle() })
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$title。$hint"
+                stateDescription = if (checked) "已开启" else "已关闭"
+            }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Palette.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(hint, color = Palette.muted, fontSize = 11.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }

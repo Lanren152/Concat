@@ -511,16 +511,42 @@ data class PackageInfo(
 }
 
 /**
+ * One spoken unit of a [CaptionSegment] with its own start and end, seconds
+ * into the clip's sound. The text keeps the space a word's start carries
+ * before an English word, so joining the units' texts spells the line.
+ */
+data class CaptionWord(val start: Double, val end: Double, val text: String) {
+    companion object {
+        fun list(array: JSONArray?): List<CaptionWord> = array?.objects()?.map {
+            CaptionWord(it.optDouble("start"), it.optDouble("end"), it.optString("text"))
+        } ?: emptyList()
+    }
+}
+
+/**
  * One stretch of speech heard in a clip, seconds into the clip's sound.
  * [breaks] are the moments inside it where a word begins, so a line can be
  * cut where the speaker paused rather than in the middle of a word.
+ * [words] carries every spoken unit with its own start and end when the
+ * recogniser gives them; the line-reader (剪口播) cuts by these.
  */
-data class CaptionSegment(val start: Double, val end: Double, val text: String, val breaks: List<Double> = emptyList()) {
+data class CaptionSegment(
+    val start: Double,
+    val end: Double,
+    val text: String,
+    val breaks: List<Double> = emptyList(),
+    val words: List<CaptionWord> = emptyList(),
+) {
     fun toJson(): JSONObject = JSONObject().put("start", start).put("end", end).put("text", text)
 
     companion object {
         fun list(array: JSONArray?): List<CaptionSegment> = array?.objects()?.map {
-            CaptionSegment(it.optDouble("start"), it.optDouble("end"), it.optString("text"))
+            CaptionSegment(
+                it.optDouble("start"),
+                it.optDouble("end"),
+                it.optString("text"),
+                words = CaptionWord.list(it.optJSONArray("words")),
+            )
         } ?: emptyList()
     }
 }
