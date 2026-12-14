@@ -201,7 +201,10 @@ fun Timeline(
     media: MediaCache,
     playhead: State<Double>,
     selected: String?,
-    onScrub: (Double) -> Unit,
+    /** The preview is playing: a fling still running must not scrub it into a pause. */
+    playing: Boolean,
+    /** [live] is a finger on the timeline; the tail of a fling passes `false`. */
+    onScrub: (seconds: Double, live: Boolean) -> Unit,
     onSelect: (String?) -> Unit,
     onMove: (clipId: String, start: Double, target: LaneTarget) -> Unit,
     onTrim: (clipId: String, edge: String, delta: Double) -> Unit,
@@ -233,13 +236,13 @@ fun Timeline(
     // a 60Hz redraw of both: while a drag runs the playhead follows at
     // 30Hz, steadier than frames that each miss their deadline. The last
     // position still lands, and the detail comes back when it rests.
-    fun dragScrub(to: Double) {
+    fun dragScrub(to: Double, live: Boolean = true) {
         quick = true
         dragAt = to
         val now = SystemClock.uptimeMillis()
         if (now - lastScrubAt >= 33) {
             lastScrubAt = now
-            scrub(to)
+            scrub(to, live)
         }
         quickJob?.cancel()
         quickJob = scope.launch {
@@ -253,8 +256,23 @@ fun Timeline(
                 }
                 last = dragAt
                 lastScrubAt = SystemClock.uptimeMillis()
-                scrub(last)
+                scrub(last, live)
             }
+            quick = false
+        }
+    }
+    // Playback starting outranks whatever the timeline was still doing: a
+    // fling keeps scrubbing for a second or more after the finger lifts,
+    // and in 0.2.84 one of those scrubs landing just after a tap on play
+    // stopped it at once (log: play true, then "scrub pauses playback"
+    // 4ms later). The scrub callback also refuses to pause for a fling,
+    // so nothing stops playback in the frame before this runs; this ends
+    // the fling and the plain drawing with it.
+    LaunchedEffect(playing) {
+        if (playing) {
+            fling?.cancel()
+            fling = null
+            quickJob?.cancel()
             quick = false
         }
     }
@@ -507,7 +525,7 @@ fun Timeline(
                                 val end = currentView.duration
                                 fling = scope.launch {
                                     animateDecay(0f, -velocity, FloatExponentialDecaySpec()) { value, _ ->
-                                        dragScrub((from + value / flingScale).coerceIn(0.0, end))
+                                        dragScrub((from + value / flingScale).coerceIn(0.0, end), live = false)
                                     }
                                 }
                             }

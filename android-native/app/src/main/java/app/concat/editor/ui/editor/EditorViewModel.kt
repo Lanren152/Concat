@@ -506,7 +506,17 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /** Moves the playhead to [seconds] at once, the frame as soon as the engine can. */
-    fun scrubTo(seconds: Double) {
+    fun scrubTo(seconds: Double) = scrubTo(seconds, live = true)
+
+    /**
+     * [live] is a finger on the timeline, or a deliberate seek: it stops
+     * playback, as a drag does. The tail of a fling is not live - it lands
+     * right after a tap on play, and stopping the playback that tap began
+     * is exactly what 0.2.84 did (log: play true, "scrub pauses playback"
+     * 4ms later).
+     */
+    fun scrubTo(seconds: Double, live: Boolean) {
+        if (!live && _ui.value.playing) return
         val duration = _ui.value.view?.duration ?: 0.0
         val at = seconds.coerceIn(0.0, duration)
         scrubbedAt = SystemClock.uptimeMillis()
