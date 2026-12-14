@@ -609,6 +609,7 @@ fun TextPanel(
     var size by remember(existing?.id) { mutableFloatStateOf((base?.optDouble("fontSize", 0.07) ?: 0.07).toFloat()) }
     var line by remember(existing?.id) { mutableFloatStateOf((base?.optDouble("lineHeight", 1.2) ?: 1.2).toFloat()) }
     var pickingFont by remember { mutableStateOf(false) }
+    var runsOpen by remember { mutableStateOf(false) }
     var families by remember { mutableStateOf<List<String>>(emptyList()) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(existing?.id) { if (existing == null) focus.requestFocus() }
@@ -738,6 +739,20 @@ fun TextPanel(
             ChoiceChip("右", selected = align == "right", onClick = { put { it.put("align", "right") } })
         }
         ValueSlider("行距", line, 0.8f..2.0f, { "%.1f".format(it) }, onChange = { line = it })
+        if (existing != null) {
+            OutlinedButton(onClick = { runsOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("局部样式") }
+        }
+    }
+    if (runsOpen && existing != null) {
+        CaptionRunDialog(
+            content = content,
+            title = "局部样式",
+            onApply = { runs ->
+                put { it.put("runs", runs) }
+                runsOpen = false
+            },
+            onDismiss = { runsOpen = false },
+        )
     }
 }
 

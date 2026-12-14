@@ -30,6 +30,7 @@ import app.concat.editor.api.Commands
 import app.concat.editor.api.EditLabels
 import app.concat.editor.api.JobTracker
 import app.concat.editor.api.MediaItem
+import app.concat.editor.api.Peaks
 import app.concat.editor.api.ProjectView
 import app.concat.editor.api.ShapeCard
 import app.concat.editor.api.errorMessage
@@ -40,6 +41,8 @@ import app.concat.editor.engine.PreviewBridge
 import app.concat.editor.ui.components.ApplyScope
 import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportPreset
+import app.concat.editor.media.Silence
+import app.concat.editor.media.SilenceFound
 import app.concat.editor.models.sizeLabel
 import app.concat.editor.presets.Preset
 import app.concat.editor.presets.Presets
@@ -2126,6 +2129,61 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         change("剪掉空档") {
             val view = apply(Commands.batch(runs.map { (from, to) -> Commands.cutRange(from, to) }))
             say("剪掉 ${gaps.size} 处空档，片子短了 ${"%.1f".format(saved)} 秒。")
+            view
+        }
+    }
+
+    /**
+     * The stretches of the main lane's own sound that are quiet enough to
+     * take out, read from the files' waveforms rather than from the
+     * captions. [onlyClip] keeps the search to one clip; [decibels] is the
+     * level a stretch must stay under and [minPause] how long it must last,
+     * both as the panel words them. Sound is read from unmuted video clips
+     * only: a muted picture was muted on purpose, and a music lane is not
+     * a pause.
+     */
+    suspend fun findSilence(onlyClip: String?, decibels: Double, minPause: Double): SilenceFound {
+        val view = _ui.value.view ?: return SilenceFound(emptyList())
+        val lane = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return SilenceFound(emptyList())
+        val sources = view.clips
+            .filter { it.trackId == lane && it.kind == ClipKind.Video && !it.muted }
+            .filter { onlyClip == null || it.id == onlyClip }
+            .sortedBy { it.start }
+            .mapNotNull { clip ->
+                val file = view.mediaOf(clip)?.path ?: return@mapNotNull null
+                Silence.Source(
+                    file = file,
+                    start = clip.start,
+                    duration = clip.duration,
+                    sourceStart = clip.sourceStart,
+                    speed = clip.speed.takeIf { it > 0.0 } ?: 1.0,
+                    curved = clip.speedCurve.isNotEmpty(),
+                )
+            }
+        if (sources.isEmpty()) return SilenceFound(emptyList())
+        // One ask a file: the engine keeps the waveform beside the project.
+        val outlines = HashMap<String, Peaks?>()
+        for (source in sources) {
+            if (source.file in outlines) continue
+            outlines[source.file] = try {
+                api.mediaPeaks(path, source.file, perSecond = 20)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // A file with no sound has no silence worth cutting.
+                null
+            }
+        }
+        return SilenceFound(Silence.plan(sources, { outlines[it] }, Silence.amplitude(decibels), minPause))
+    }
+
+    /** [found]'s stretches taken out of every lane, their pictures with them; one undo step. */
+    fun cutSilence(found: SilenceFound) {
+        if (found.cuts.isEmpty()) return
+        val runs = found.cuts.sortedByDescending { it.from }
+        change("剪掉静音") {
+            val view = apply(Commands.batch(runs.map { (from, to) -> Commands.cutRange(from, to) }))
+            say("剪掉 ${runs.size} 段静音，片子短了 ${"%.1f".format(found.saved)} 秒。")
             view
         }
     }
