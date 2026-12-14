@@ -162,6 +162,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /** The last play or pause asked for, until the engine agrees or gives up. */
     @Volatile private var wantedPlay: Boolean? = null
     private var wantedAt = 0L
+    /** The engine has agreed with the latest tap at least once. */
+    @Volatile private var seenPlay = false
+    /** When a play was last asked for, and whether the stop after it was already answered. */
+    private var playAskedAt = 0L
+    private var resumedAfterStop = false
     private var uiPositionAt = 0L
     private val seeks = Channel<Double>(Channel.CONFLATED)
     /** When a seek last went out, and the one that waits for the drag to rest. */
@@ -345,12 +350,47 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         }
                         say("已到结尾，${spokenSeconds(loopAt)}")
                     } else {
+                        if (wantedPlay == true && playing) seenPlay = true
+                        // The engine stopped after it had been playing, and no
+                        // pause of this app's asked for it: not the end, not a
+                        // scrub. Whatever the reason, answering the tap with a
+                        // stop the user never asked for is never right, and
+                        // the engine may be holding a length from an older
+                        // edit: draw the edit again and resume once, so the
+                        // first tap plays. A second stop is said out loud, so
+                        // the next report names the cause and not the symptom.
+                        if (wantedPlay == true && seenPlay && !playing &&
+                            now - playAskedAt < 2500 && at < loopAt - 0.2
+                        ) {
+                            if (!resumedAfterStop) {
+                                resumedAfterStop = true
+                                note("engine stopped ${now - playAskedAt}ms after play at $at of $loopAt; resuming once")
+                                withContext(Dispatchers.IO) {
+                                    runCatching { shown.refresh() }
+                                    runCatching { shown.play() }
+                                }
+                                wantedAt = now
+                                uiPositionAt = now
+                                _ui.update { it.copy(playing = true) }
+                                publishPlayback()
+                            } else {
+                                note("engine stopped again ${now - playAskedAt}ms after play at $at of $loopAt")
+                                say("播放又停了，位置 ${spokenSeconds(at)}，全长 ${spokenSeconds(loopAt)}。")
+                                wantedPlay = null
+                                seenPlay = false
+                                _ui.update { it.copy(playing = false) }
+                                publishPlayback()
+                            }
+                        }
                         // A tap in flight outranks the engine's older answer,
                         // until the engine agrees or the tap has had its
                         // moment. Long enough for a play queued behind the
                         // transport lock to land, short enough that a stopped
                         // engine does not leave the button saying "playing".
-                        val agreeing = wantedPlay == null || wantedPlay == playing || now - wantedAt > 800
+                        // Once the engine has played, a stop it did not
+                        // announce is answered at once: the next tap must mean
+                        // what it says, not the opposite of a lying button.
+                        val agreeing = wantedPlay == null || wantedPlay == playing || seenPlay || now - wantedAt > 800
                         if (agreeing) wantedPlay = null
                         val shownPlaying = if (agreeing) playing else _ui.value.playing
                         // The screen's state at a human rate; the timeline
@@ -416,6 +456,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         transportAt = SystemClock.uptimeMillis()
         wantedPlay = target
         wantedAt = transportAt
+        seenPlay = false
+        if (target) {
+            playAskedAt = transportAt
+            resumedAfterStop = false
+        }
         _ui.update { it.copy(playing = target) }
         if (target) requestAudioFocus() else abandonAudioFocus()
         publishPlayback()
