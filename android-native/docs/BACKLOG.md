@@ -214,6 +214,20 @@ shell  play false
 
 结果（2026-12-14）：只改 Kotlin，引擎仍 0.2.83；APK 261,281,255 bytes（versionName 0.2.86，versionCode 16777814），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.86/Concat-0.2.86.apk`。真机（Redmi 10X）回归：普通播放/暂停正常；远滑后立刻播放 `play at 23.59` 连续 3.7 秒，无 `scrub pauses playback`、无恢复行；结尾按播放从头开始；143.28→148.29 秒自然到结尾只记 `the preview reached the end`，无 `resuming once`/`engine stopped again`，按钮回播放。未测：`resuming once` 分支没有可复现的真实触发。
 
+## 0.2.87 播放中拖动不停播 + 起播位置对齐（2026-12-15）
+
+0.2.86 真机验证（用户要求「用长视频或分割很多段，快速滑动后再按播放暂停」）发现两件事，用户「一起修复」：
+
+- **播放中手指拖时间轴就暂停**：0.2.85 留下的规则（`scrubTo` 里 `if (playing) pause()`），用户播放中一拖画面就停，日志 `scrub pauses playback at <拖到的位置>` → `play false (announce=false)`。
+- **快滑后立刻点播放，起播位置会跳**：点播放前排队/补发的 seek 在 `shown.play()` 之后才到，把刚起的播放拉回几秒前的拖动位置（0.2.86 日志：play 68.42 → pause 71.96；play 78.48 → pause 77.77）。
+
+修法：
+
+- `scrubTo` 不再暂停：拖动只设 playhead / `_ui.position` 并 seek，播放继续；`live=false`（惯性 fling）播放中仍忽略。`Captions.kt` 的跳句改为 `if (!editor.ui.value.playing) editor.togglePlay()`。
+- `seeks` 改 `Channel<SeekReq(seconds, epoch)>`；`setPlaying(true)` 在 transport 锁内 `seekEpoch++`、若引擎位置与 `playhead.value` 差 >0.05 秒先 `shown.seek(at)`（记 `play starts at X, preview was at Y`）再 `play()`；消费 seek 的协程拿 transport 锁并丢弃旧 epoch；`seekTrail` 记发起时 epoch；`change(seekTo)` 同步 `playhead.value`。
+
+结果（2026-12-15）：只改 Kotlin，引擎仍 0.2.83；APK 261,281,415 bytes（versionName 0.2.87，versionCode 16777815），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.87/Concat-0.2.87.apk`。真机（Redmi 10X）：播放中拖时间轴（22-34 后拖；22-38 前拖 +2.5 秒、后拖 −2.86 秒）播放不中断，单一 `play true`→`play false (announce=true)`；6 轮快滑后立刻点播放，引擎滞后 1.5–5.1 秒，每轮对齐后 Δ位置=Δ时间（≤0.02 秒差），无 `resuming once`/`engine stopped again`；结尾起播从头、自然到结尾、播放中 +1 秒正常；工程校验和未变。未测：字幕跳句（工程无字幕轨）、列表滑块、读屏路径。
+
 ## 分批计划（2026-12-07）
 
 ### 批 0：验证闸门（不写代码）

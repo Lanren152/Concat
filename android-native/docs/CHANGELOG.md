@@ -128,3 +128,10 @@
 - 修法：`keyframe_tiles`/`seek_each` 加 `.at_a_glance()`（跳去块滤波与非参考帧）；`Api::close` 成功后 `close_idle(ZERO)` 释放空闲读者。
 - 引擎重编 0.2.83，`.so` 125,218,616；APK 261,251,819（versionCode 16777811），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.83/Concat-0.2.83.apk`。
 - 真机：清缓存后打开 1080p60 工程，窗口解码不再出现 ≥1.5 秒慢日志；先开 1080p60 再切工程，新预览 `seat 1/5` 拿回硬件席位；播放正常。未测：缩略图块状感、桌面端多工程并用。
+
+## 0.2.87 播放中拖动不停播 + 起播位置对齐（2026-12-15）
+- 用户报「播放中一拖时间轴就停」，确认是 0.2.85 留下的规则「播放中手指拖时间轴就暂停」；同时 0.2.86 实测发现的小毛病「快滑后立刻点播放，起播位置会跳一下」一并修（用户：「一起修复」）。
+- **播放中拖动只跳位置、不停播放**：`EditorViewModel.scrubTo` 删掉 `if (playing) { note("scrub pauses playback…"); pause() }`，只更新 playhead / `_ui.position` 并走限流 seek；手指拖动、开头/−1 秒/+1 秒/结尾、跳转框、标记、字幕跳句行为一致。惯性 fling（`live=false`）在播放中仍被忽略，`Timeline` 的 `LaunchedEffect(playing)` 开播仍取消 fling 与补发 scrub。字幕面板跳句 `jump` 改为 `if (!editor.ui.value.playing) editor.togglePlay()`（以前靠 scrubTo 暂停再由 toggle 起播，现在播放中 scrubTo 不停，直接 toggle 会反过来暂停）。
+- **起播位置对齐**：`seeks` 由 `Channel<Double>` 改为 `Channel<SeekReq(seconds, epoch)>`；`@Volatile seekEpoch` 在 `setPlaying(true)` 的 transport 锁内自增（点播放之前排队的 seek / 迟到的 `seekTrail` 全部过时被丢弃）；同锁内把引擎 `seek` 到 `playhead.value`（与 `shown.position()` 差 >0.05 秒时，记 `play starts at X, preview was at Y`）再 `play()`；seek 消费协程拿 transport 锁、只应用 `epoch == seekEpoch` 的请求；`change(seekTo)` 同步 `playhead.value`；起播位置由 `maxOf(playhead, ui.position)` 改为 `playhead.value`。
+- 验证（Redmi 10X，引擎 0.2.83）：22-34 播放中拖时间轴、22-38 播放中前拖 +2.5 秒 / 后拖 −2.86 秒，均为单一 `play true`→`play false (announce=true)`，无 `scrub pauses playback`；6 轮快滑后立刻点播放（引擎滞后 1.5–5.1 秒），每轮 `play starts at … preview was at …` 对齐，起播后 Δ位置=Δ时间（误差 ≤0.02 秒），无 `resuming once`；结尾起播从头、近结尾自然到结尾、播放中 +1 秒都正常。未测：字幕跳句（工程无字幕轨）、列表滑块。
+- APK 261,281,415 bytes（versionName 0.2.87，versionCode 16777815），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.87/Concat-0.2.87.apk`。
