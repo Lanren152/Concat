@@ -117,6 +117,7 @@ fn the_parts_of_another_edit_are_not_taken_up() {
             start: at(0.5),
             lane: Some(track_id),
         }],
+        ripple: false,
     });
     let spec = ExportSpec {
         output: output.to_string_lossy().into_owned(),

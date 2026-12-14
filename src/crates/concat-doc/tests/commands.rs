@@ -893,6 +893,7 @@ fn moves_land_together_and_one_on_another_goes_up() {
                     lane: Some(l[2]),
                 },
             ],
+            ripple: false,
         },
     );
     assert_eq!(item(&h, one).start, secs(10.0));
@@ -905,6 +906,7 @@ fn moves_land_together_and_one_on_another_goes_up() {
                 start: secs(2.0),
                 lane: Some(l[2]),
             }],
+            ripple: false,
         },
     );
     assert_eq!(
@@ -928,6 +930,7 @@ fn moves_onto_a_new_lane() {
                 lane: None,
             }],
             bottom: true,
+            ripple: false,
         },
     ));
     assert_eq!(lanes(&h)[0], lane);
@@ -942,9 +945,194 @@ fn moves_onto_a_new_lane() {
                 lane: None,
             }],
             bottom: false,
+            ripple: false,
         },
     );
     assert_eq!(h.current().revision(), rev, "nothing lands: no lane");
+}
+
+#[test]
+fn moving_a_clip_to_a_new_lane_with_ripple_closes_the_main_lane() {
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 2.0));
+    let first = clip_at(&mut h, a, 0.0);
+    let middle = clip_at(&mut h, a, 2.0);
+    let last = clip_at(&mut h, a, 4.0);
+    let main = item(&h, first).lane;
+    assert_eq!(item(&h, middle).lane, main);
+    assert_eq!(item(&h, last).lane, main);
+    let out = exec(
+        &mut h,
+        Command::MoveClipsToNewTrack {
+            moves: vec![ClipMove {
+                item: middle,
+                start: secs(2.0),
+                lane: None,
+            }],
+            bottom: false,
+            ripple: true,
+        },
+    );
+    let lane: LaneId = created(&out);
+    assert_eq!(item(&h, middle).lane, lane);
+    assert_eq!(item(&h, middle).start, secs(2.0), "the clip keeps its time");
+    assert_eq!(item(&h, first).start, Tick::ZERO, "what was before stays");
+    assert_eq!(item(&h, last).start, secs(2.0), "the main lane closed up");
+    assert_eq!(lanes(&h).last(), Some(&lane), "a lane on top");
+}
+
+#[test]
+fn moving_a_clip_to_a_new_lane_without_ripple_leaves_the_gap() {
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 2.0));
+    let first = clip_at(&mut h, a, 0.0);
+    let middle = clip_at(&mut h, a, 2.0);
+    let last = clip_at(&mut h, a, 4.0);
+    exec(
+        &mut h,
+        Command::MoveClipsToNewTrack {
+            moves: vec![ClipMove {
+                item: middle,
+                start: secs(2.0),
+                lane: None,
+            }],
+            bottom: false,
+            ripple: false,
+        },
+    );
+    assert_eq!(item(&h, first).start, Tick::ZERO);
+    assert_eq!(item(&h, last).start, secs(4.0));
+}
+
+#[test]
+fn a_clip_moved_onto_the_main_lane_with_ripple_makes_room() {
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 2.0));
+    let b = add_media(&mut h, video("b", 1.0));
+    let c = add_media(&mut h, video("c", 1.0));
+    let first = clip_at(&mut h, a, 0.0);
+    let last = clip_at(&mut h, a, 2.0);
+    let main = item(&h, first).lane;
+    let side = lanes(&h)[1];
+    let overlay: ItemId = created(&exec(
+        &mut h,
+        Command::AddClip {
+            media: b,
+            lane: side,
+            start: secs(3.0),
+            ripple: false,
+        },
+    ));
+    let after: ItemId = created(&exec(
+        &mut h,
+        Command::AddClip {
+            media: c,
+            lane: side,
+            start: secs(4.0),
+            ripple: false,
+        },
+    ));
+    exec(
+        &mut h,
+        Command::MoveClips {
+            moves: vec![ClipMove {
+                item: overlay,
+                start: secs(2.0),
+                lane: Some(main),
+            }],
+            ripple: true,
+        },
+    );
+    assert_eq!(item(&h, overlay).lane, main, "it lands on the main lane");
+    assert_eq!(item(&h, overlay).start, secs(2.0));
+    assert_eq!(item(&h, first).start, Tick::ZERO, "what was before stays");
+    assert_eq!(item(&h, last).start, secs(3.0), "the main lane made room");
+    assert_eq!(item(&h, after).start, secs(4.0), "another lane stays put");
+}
+
+#[test]
+fn the_main_lane_is_the_lowest_one_with_pictures_even_under_empty_lanes() {
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 2.0));
+    let first = clip_at(&mut h, a, 0.0);
+    let middle = clip_at(&mut h, a, 2.0);
+    let last = clip_at(&mut h, a, 4.0);
+    let pictures = item(&h, first).lane;
+    let under: LaneId = created(&exec(&mut h, Command::AddTrack { bottom: true }));
+    assert_ne!(under, pictures);
+    assert_eq!(lanes(&h)[0], under, "the empty lane sits under the pictures");
+    let side = lanes(&h).into_iter().find(|l| *l != under && *l != pictures).expect("a lane above");
+    exec(
+        &mut h,
+        Command::MoveClipsToNewTrack {
+            moves: vec![ClipMove {
+                item: middle,
+                start: secs(2.0),
+                lane: None,
+            }],
+            bottom: false,
+            ripple: true,
+        },
+    );
+    assert_eq!(item(&h, first).start, Tick::ZERO);
+    assert_eq!(item(&h, last).start, secs(2.0), "the picture lane closed up behind it");
+    let overlay: ItemId = created(&exec(
+        &mut h,
+        Command::AddClip {
+            media: a,
+            lane: side,
+            start: secs(6.0),
+            ripple: false,
+        },
+    ));
+    exec(
+        &mut h,
+        Command::MoveClips {
+            moves: vec![ClipMove {
+                item: overlay,
+                start: secs(2.0),
+                lane: Some(pictures),
+            }],
+            ripple: true,
+        },
+    );
+    assert_eq!(item(&h, overlay).lane, pictures);
+    assert_eq!(item(&h, last).start, secs(4.0), "a picture dropped here pushes the pictures along");
+}
+
+#[test]
+fn a_clip_moved_off_the_main_lane_with_ripple_closes_up_behind_it() {
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 2.0));
+    let first = clip_at(&mut h, a, 0.0);
+    let middle = clip_at(&mut h, a, 2.0);
+    let last = clip_at(&mut h, a, 4.0);
+    let side = lanes(&h)[1];
+    let beside: ItemId = created(&exec(
+        &mut h,
+        Command::AddClip {
+            media: a,
+            lane: side,
+            start: secs(5.0),
+            ripple: false,
+        },
+    ));
+    exec(
+        &mut h,
+        Command::MoveClips {
+            moves: vec![ClipMove {
+                item: middle,
+                start: secs(2.0),
+                lane: Some(side),
+            }],
+            ripple: true,
+        },
+    );
+    assert_eq!(item(&h, middle).lane, side);
+    assert_eq!(item(&h, middle).start, secs(2.0));
+    assert_eq!(item(&h, first).start, Tick::ZERO, "what was before stays");
+    assert_eq!(item(&h, last).start, secs(2.0), "the main lane closed up");
+    assert_eq!(item(&h, beside).start, secs(5.0), "a lane that is not the main one keeps its gaps");
 }
 
 #[test]

@@ -664,19 +664,27 @@ pub enum Command {
     },
 
     // ----- Moving and cutting -----
-    /// `moveClips`: a drag of a selection, as one edit.
+    /// `moveClips`: a drag of a selection, as one edit. With `ripple`, a
+    /// clip that comes onto the main lane makes room the way a new clip
+    /// added there does, and the main lane closes up behind a clip that
+    /// leaves it.
     MoveClips {
         /// Where each goes.
         moves: Vec<ClipMove>,
+        /// Make room on the main lane / close it up behind what leaves it.
+        ripple: bool,
     },
     /// `moveClipsToNewTrack`: clips onto a lane made for them, on top or
     /// under every other. A move that lands nothing makes no lane.
-    /// Answers with the lane.
+    /// Answers with the lane. With `ripple`, the main lane closes up
+    /// behind the clips taken off it.
     MoveClipsToNewTrack {
         /// Where each goes in time; the lanes are not read.
         moves: Vec<ClipMove>,
         /// Under every other lane.
         bottom: bool,
+        /// Close the main lane up behind the clips that left it.
+        ripple: bool,
     },
     /// `trimClip`: one edge dragged. The head moves the window with it;
     /// either edge stops at [`MIN_LEN`], at the ends of the source, and,
@@ -1457,8 +1465,12 @@ impl Ed<'_> {
             C::ClearMarkers { item } => self.clear_markers(*item),
             C::SetClipVoice { item, voice } => self.set_voice(*item, voice.as_ref()),
             C::AddCutoutStroke { item, stroke } => self.add_stroke(*item, stroke),
-            C::MoveClips { moves } => self.move_clips(moves),
-            C::MoveClipsToNewTrack { moves, bottom } => self.move_to_new_lane(moves, *bottom),
+            C::MoveClips { moves, ripple } => self.move_clips(moves, *ripple),
+            C::MoveClipsToNewTrack {
+                moves,
+                bottom,
+                ripple,
+            } => self.move_to_new_lane(moves, *bottom, *ripple),
             C::TrimClip {
                 item,
                 edge,

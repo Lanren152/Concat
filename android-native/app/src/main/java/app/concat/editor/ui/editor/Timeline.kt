@@ -77,11 +77,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Where a dragged clip lands: a lane that exists, or a new one above or below them all. */
+/**
+ * Where a dragged clip lands: a lane that exists, or a new one in front of
+ * every other (made on top of the stack; drawn as the bottom row on screen).
+ */
 sealed interface LaneTarget {
     data class Existing(val trackId: String) : LaneTarget
     data object NewTop : LaneTarget
-    data object NewBottom : LaneTarget
 }
 
 /** What a finger is doing to a clip right now, drawn over the edit until it lifts. */
@@ -89,7 +91,7 @@ private data class DragPreview(
     val clipId: String,
     val start: Double,
     val duration: Double,
-    /** Display row: -1 above the lanes (a new top lane), `rows` below them. */
+    /** Display row; `rows` for a new lane below the last one (in front of all). */
     val row: Int,
     val snappedAt: Double?,
 )
@@ -101,15 +103,22 @@ private class LaneRow(val trackIndex: Int, val trackId: String, val top: Float, 
 }
 
 /**
- * The lanes, top first, over the document's tracks, which are stored
- * bottom first. The main track is the lowest lane holding pictures (the
- * first when none does): 56dp and filmstripped; the lanes above it are
- * overlays at 32dp; an empty lane is a thin 20dp slot to drop into.
+ * The lanes on screen, main first. The document stores its tracks bottom
+ * first (the last drawn in front of the others); on screen the main track
+ * is pinned at the top and the others follow below it in that stored
+ * order, so the further down a row, the further in front its picture. The
+ * main track is 56dp and filmstripped; the other picture lanes are
+ * overlays at 32dp, sound lanes 40dp, and an empty lane a thin 20dp slot
+ * to drop into. [scrollLimit] is how far the rows below the main one can
+ * slide under it when there are more than fit.
  */
-private class LaneLayout(val rows: List<LaneRow>, val gap: Float) {
+private class LaneLayout(val rows: List<LaneRow>, val gap: Float, val scrollLimit: Float = 0f) {
     val top get() = rows.firstOrNull()?.top ?: 0f
     val bottom get() = rows.lastOrNull()?.bottom ?: 0f
     val main get() = rows.firstOrNull { it.main }
+
+    /** Top of the area the rows below the main one draw in: they scroll under it. */
+    val restTop get() = (main?.bottom ?: top) + gap / 2f
 
     /** The row under [y]: -1 above them all, `rows.size` below. */
     fun rowAt(y: Float): Int {
@@ -136,6 +145,45 @@ fun mainLane(view: ProjectView): List<Clip> {
     return view.clips
         .filter { it.trackId == mainId && (it.kind == ClipKind.Video || it.kind == ClipKind.Image) }
         .sortedBy { it.start }
+}
+
+/** The main lane's pictures in time order, leaving out the clip [except]. */
+fun mainPictures(view: ProjectView, except: String? = null): List<Clip> {
+    val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return emptyList()
+    return view.clips
+        .filter {
+            it.trackId == mainId && it.id != except && (it.kind == ClipKind.Video || it.kind == ClipKind.Image)
+        }
+        .sortedBy { it.start }
+}
+
+/**
+ * Where a main-lane picture has to sit when it is dragged along its lane:
+ * the free span its neighbours leave for it. The main lane stays packed,
+ * so a clip with no gap around it keeps its slot; an older project's gap
+ * under the clip is the only room it has.
+ */
+fun mainFreeStart(view: ProjectView, clip: Clip, want: Double): Double {
+    val others = mainPictures(view, except = clip.id)
+    val low = others.filter { it.end <= clip.start + 1e-6 }.maxOfOrNull { it.end } ?: 0.0
+    val high = others.filter { it.start >= clip.end - 1e-6 }.minOfOrNull { it.start - clip.duration } ?: low
+    return want.coerceIn(low, max(low, high))
+}
+
+/**
+ * Where a picture dropped on the main lane is inserted: the nearest cut
+ * between what is already there, or the start or the end. What starts
+ * there moves right to make room, as when a new clip is added at that
+ * time.
+ */
+fun mainInsertStart(view: ProjectView, want: Double, except: String? = null): Double {
+    val boundaries = ArrayList<Double>()
+    boundaries += 0.0
+    for (clip in mainPictures(view, except)) {
+        boundaries += clip.start
+        boundaries += clip.end
+    }
+    return boundaries.minByOrNull { abs(it - want) } ?: 0.0
 }
 
 /**
@@ -457,6 +505,9 @@ fun Timeline(
                             var row = layout.rowOfTrack(hit.trackId)
                             var lastSnap: Double? = null
                             drag = DragPreview(hit.id, start, hit.duration, row, null)
+                            val mainTrack = layout.main?.trackId
+                            val picture = hit.kind == ClipKind.Video || hit.kind == ClipKind.Image
+                            val onMain = picture && hit.trackId == mainTrack
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -464,20 +515,30 @@ fun Timeline(
                                 change.consume()
                                 val wanted = max(0.0, timeAt(change.position.x) - grab)
                                 val snapped = snap(listOf(wanted, wanted + hit.duration), hit.id, scale, from)
-                                if (snapped != null && snapped.first != lastSnap) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                lastSnap = snapped?.first
-                                start = when {
+                                val rowNow = layout.rowAt(change.position.y).coerceIn(0, layout.rows.size)
+                                val ontoMain = rowNow < layout.rows.size && layout.rows[rowNow].main
+                                // The main lane stays packed: a clip on it keeps its slot
+                                // between its neighbours, and a picture dropped onto it goes
+                                // to the nearest cut, pushing what follows along.
+                                val packed = (onMain && ontoMain) || (picture && ontoMain && !onMain)
+                                var at = when {
                                     snapped == null -> wanted
                                     snapped.second == 0 -> snapped.first
                                     else -> snapped.first - hit.duration
                                 }.coerceAtLeast(0.0)
-                                row = layout.rowAt(change.position.y).coerceIn(-1, layout.rows.size)
-                                drag = DragPreview(hit.id, start, hit.duration, row, snapped?.first)
+                                if (onMain && ontoMain) at = mainFreeStart(view, hit, at)
+                                else if (picture && ontoMain) at = mainInsertStart(view, at, hit.id)
+                                if (snapped != null && !packed && snapped.first != lastSnap) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                lastSnap = snapped?.first
+                                start = at
+                                row = rowNow
+                                drag = DragPreview(hit.id, start, hit.duration, row, snapped?.first?.takeIf { !packed })
                             }
                             drag = null
                             val target = when {
-                                row < 0 -> LaneTarget.NewTop
-                                row >= layout.rows.size -> LaneTarget.NewBottom
+                                row >= layout.rows.size -> LaneTarget.NewTop
                                 else -> LaneTarget.Existing(layout.rows[row].trackId)
                             }
                             val sameLane = target is LaneTarget.Existing && target.trackId == hit.trackId
@@ -486,14 +547,13 @@ fun Timeline(
                         }
 
                         if (vertical) {
-                            // Lanes taller than the space: scroll them.
-                            val overflow = max(0f, layout.bottom - layout.top - (size.height - RULER.toPx() - 16.dp.toPx()))
-                            var offset = scrollY ?: autoScroll(layout, size.height.toFloat(), this)
+                            // Lanes taller than the space: scroll them, under the pinned main lane.
+                            var offset = scrollY ?: 0f
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) break
-                                offset = (offset - (change.position.y - change.previousPosition.y)).coerceIn(0f, overflow)
+                                offset = (offset - (change.position.y - change.previousPosition.y)).coerceIn(0f, layout.scrollLimit)
                                 scrollY = offset
                                 change.consume()
                             }
@@ -554,16 +614,16 @@ fun Timeline(
         val moving = drag
 
         clipRect(top = RULER.toPx()) {
-            // Lanes, then their clips.
-            for (row in layout.rows) {
+            // Lanes, then their clips. The main lane is pinned at the top;
+            // the lanes below it scroll under it, clipped so they never draw
+            // over it.
+            fun drawLane(row: LaneRow) {
                 drawRoundRect(
                     if (row.main) ConcatColors.well else ConcatColors.launchPanel.copy(alpha = 0.6f),
                     Offset(0f, row.top),
                     Size(size.width, row.height),
                     CornerRadius(0f),
                 )
-            }
-            for (row in layout.rows) {
                 for (clip in view.clips) {
                     if (clip.trackId != row.trackId) continue
                     val beingMoved = moving?.clipId == clip.id
@@ -574,7 +634,11 @@ fun Timeline(
                     )
                 }
             }
+            for (row in layout.rows) if (row.main) drawLane(row)
             if (main != null) drawMainExtras(measurer, glyphs, media, view, main, selected, cover, ::x)
+            clipRect(top = layout.restTop, bottom = size.height) {
+                for (row in layout.rows) if (!row.main) drawLane(row)
+            }
 
             // The selection: a thick lime frame and chunky white handles.
             val chosen = view.clip(selected)
@@ -628,51 +692,50 @@ private val RULER = Dimens.ruler
 private val SOUND_LANE = 40.dp
 private val HANDLE = 14.dp
 private val LANE_GAP = 6.dp
+/** Space kept under the last lane to drop a clip into a new lane (the front-most one). */
+private val DROP_STRIP = 44.dp
 
 private enum class Outcome { Tap, Pan, LongPress }
 
-/** The lanes laid out in [height], following the main track unless scrolled. */
+/**
+ * The lanes laid out in [height]. The main track is pinned at the top;
+ * the others follow it in stored order (bottom first, so the further down
+ * a row, the further in front its picture) and scroll under it by
+ * [scrollY] when they do not all fit.
+ */
 private fun layoutLanes(view: ProjectView, height: Float, scrollY: Float?, density: androidx.compose.ui.unit.Density): LaneLayout =
     with(density) {
         val mainIndex = mainTrackIndex(view)
         val gap = LANE_GAP.toPx()
-        val heights = view.tracks.indices.reversed().map { index ->
+        fun heightOf(index: Int): Float {
             val track = view.tracks[index]
             val used = view.clips.any { it.trackId == track.id }
             val sound = view.clips.any { it.trackId == track.id && it.kind == ClipKind.Audio }
-            index to when {
+            return when {
                 index == mainIndex -> Dimens.mainTrack.toPx()
                 sound -> SOUND_LANE.toPx()
                 used -> Dimens.overlayLane.toPx()
                 else -> Dimens.emptyLane.toPx()
             }
         }
-        val total = heights.sumOf { it.second.toDouble() }.toFloat() + gap * max(0, heights.size - 1)
-        val available = height - RULER.toPx() - 16.dp.toPx()
-        var y = RULER.toPx() + 10.dp.toPx()
-        if (total <= available) {
-            // Room for all: the block sits a little above the middle.
-            y += (available - total) * 0.3f
-        } else {
-            val probe = LaneLayout(rowsFrom(view, heights, y, gap, mainIndex), gap)
-            y -= scrollY ?: autoScroll(probe, height, density)
+        val head = RULER.toPx() + 10.dp.toPx()
+        val mainHeight = heightOf(mainIndex)
+        val below = view.tracks.indices.filter { it != mainIndex }.map { it to heightOf(it) }
+        val restTotal = below.sumOf { it.second.toDouble() }.toFloat() + gap * max(0, below.size - 1)
+        val total = mainHeight + if (below.isEmpty()) 0f else gap + restTotal
+        // A strip under the rows is kept free to drop a new lane into.
+        val room = height - head - DROP_STRIP.toPx()
+        val limit = max(0f, total - room)
+        val offset = (scrollY ?: 0f).coerceIn(0f, limit)
+        var restY = head + mainHeight + if (below.isEmpty()) 0f else gap - offset
+        val rows = ArrayList<LaneRow>(1 + below.size)
+        rows += LaneRow(mainIndex, view.tracks[mainIndex].id, head, mainHeight, true)
+        for ((index, h) in below) {
+            rows += LaneRow(index, view.tracks[index].id, restY, h, false)
+            restY += h + gap
         }
-        LaneLayout(rowsFrom(view, heights, y, gap, mainIndex), gap)
+        LaneLayout(rows, gap, limit)
     }
-
-private fun rowsFrom(view: ProjectView, heights: List<Pair<Int, Float>>, startY: Float, gap: Float, mainIndex: Int): List<LaneRow> {
-    var y = startY
-    return heights.map { (index, h) ->
-        LaneRow(index, view.tracks[index].id, y, h, index == mainIndex).also { y += h + gap }
-    }
-}
-
-/** How far to scroll overflowing lanes so the main track sits about halfway down. */
-private fun autoScroll(layout: LaneLayout, height: Float, density: androidx.compose.ui.unit.Density): Float = with(density) {
-    val main = layout.main ?: return 0f
-    val overflow = max(0f, layout.bottom - layout.top - (height - RULER.toPx() - 16.dp.toPx()))
-    (main.centre - height * 0.55f).coerceIn(0f, overflow)
-}
 
 /** A tappable mark on the timeline that is not a clip. */
 private sealed interface TimelineButton {

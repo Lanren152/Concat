@@ -281,11 +281,35 @@ impl Ed<'_> {
         Ok(())
     }
 
+    /// Closes a lane up behind spans taken out of it: what starts after a
+    /// span moves left by its length, nothing before it moves. The same
+    /// closing `removeClips` with ripple makes.
+    fn close_up(&mut self, lane: LaneId, spans: &[(Tick, TickDur)]) -> Result<(), CommandError> {
+        let on: Vec<(ItemId, Tick, Tick)> = self.d.items.index().on_lane(lane).collect();
+        for (id, start, _) in on {
+            let by = spans
+                .iter()
+                .filter(|(s, _)| *s < start)
+                .fold(TickDur::ZERO, |sum, (_, len)| sum + *len);
+            if by > TickDur::ZERO {
+                self.update(id, |item| item.start = floor_zero(start - by))?;
+            }
+        }
+        Ok(())
+    }
+
     /// `moveClips`: each clip to its place; one that would land on
     /// another goes to the first lane above that is free there, or a new
-    /// one on top.
-    pub(crate) fn move_clips(&mut self, moves: &[ClipMove]) -> Result<(), CommandError> {
+    /// one on top. With `ripple`, a clip coming onto the main lane from
+    /// another lane makes room like a new clip added there (what starts at
+    /// or after its start moves right by its length on the main lane,
+    /// other lanes stay put), and the main lane closes up behind a clip
+    /// that leaves it.
+    pub(crate) fn move_clips(&mut self, moves: &[ClipMove], ripple: bool) -> Result<(), CommandError> {
         let mut moved = Vec::new();
+        let mut onto_main = Vec::new();
+        let mut left: Vec<(Tick, TickDur)> = Vec::new();
+        let mut main_lane = None;
         for step in moves {
             let Some(item) = self.d.items.get(step.item).cloned() else {
                 continue;
@@ -296,11 +320,32 @@ impl Ed<'_> {
                 .filter(|lane| self.d.lanes.get(*lane).is_some_and(|l| l.sequence == home))
                 .unwrap_or(item.lane);
             let start = floor_zero(step.start);
+            if ripple && lane != item.lane {
+                let main = self.main_lane(home);
+                main_lane = main;
+                if Some(lane) == main {
+                    onto_main.push(step.item);
+                } else if Some(item.lane) == main {
+                    left.push((item.start, item.len.dur()));
+                }
+            }
             self.update(step.item, |item| {
                 item.lane = lane;
                 item.start = start;
             })?;
             moved.push(step.item);
+        }
+        if ripple {
+            for id in onto_main {
+                let item = self.item(id)?;
+                self.ripple(item.lane, item.start, item.len.dur(), false, &[id])?;
+            }
+            if let Some(lane) = main_lane.filter(|_| !left.is_empty()) {
+                self.close_up(lane, &left)?;
+                for sequence in self.sequences_of(&moved) {
+                    self.sweep_transitions(sequence)?;
+                }
+            }
         }
         for id in moved {
             let item = self.item(id)?;
@@ -312,11 +357,13 @@ impl Ed<'_> {
         Ok(())
     }
 
-    /// `moveClipsToNewTrack`.
+    /// `moveClipsToNewTrack`. With `ripple`, the main lane closes up
+    /// behind the clips taken off it.
     pub(crate) fn move_to_new_lane(
         &mut self,
         moves: &[ClipMove],
         bottom: bool,
+        ripple: bool,
     ) -> Result<(), CommandError> {
         let mut home = None;
         let mut landing: Vec<(ItemId, Tick, Tick)> = Vec::new();
@@ -338,6 +385,18 @@ impl Ed<'_> {
         let Some(sequence) = home.filter(|_| !landing.is_empty()) else {
             return Ok(());
         };
+        // Read before the lane is made: the main lane is the one the app
+        // pins, which an older project may not have at the bottom.
+        let main = self.main_lane(sequence);
+        let mut left: Vec<(Tick, TickDur)> = Vec::new();
+        if ripple {
+            for (id, _, _) in &landing {
+                let item = self.item(*id)?;
+                if Some(item.lane) == main {
+                    left.push((item.start, item.len.dur()));
+                }
+            }
+        }
         let lane = self.new_lane(sequence, if bottom { Stack::Bottom } else { Stack::Top })?;
         for (id, start, _) in landing {
             self.update(id, |item| {
@@ -346,6 +405,10 @@ impl Ed<'_> {
             })?;
         }
         self.out.created = Some(lane.any());
+        if let Some(main) = main.filter(|_| !left.is_empty()) {
+            self.close_up(main, &left)?;
+            self.sweep_transitions(sequence)?;
+        }
         Ok(())
     }
 

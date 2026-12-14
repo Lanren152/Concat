@@ -2171,7 +2171,7 @@ fn command_words(command: &Command) -> String {
         | Command::ClearMaskKey { at, .. } => {
             format!("{kind} {:.2} s into the clip's content", secs(at))
         }
-        Command::MoveClips { moves } | Command::MoveClipsToNewTrack { moves, .. } => {
+        Command::MoveClips { moves, .. } | Command::MoveClipsToNewTrack { moves, .. } => {
             format!("{kind} {}", clips_of(moves.len()))
         }
         Command::TrimClip {

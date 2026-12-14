@@ -147,6 +147,7 @@ fn command(m: &Model, op: &Op) -> Option<Command> {
             title: None,
         },
         Op::Move(item, at, lane) => Command::MoveClips {
+            ripple: false,
             moves: vec![ClipMove {
                 item: pick(&items(m), item)?,
                 start: q(*at),

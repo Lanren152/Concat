@@ -69,6 +69,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -807,18 +808,45 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /**
      * A clip dragged to [start] on [target]: `moveClips`, or onto a new lane
      * `moveClipsToNewTrack`, which makes the lane and moves the clip in one
-     * undo step.
+     * undo step. The main lane stays packed: a picture dragged along it keeps
+     * its slot between its neighbours, a picture dropped onto it goes to the
+     * nearest cut and what follows there moves right to make room, and a
+     * picture leaving it closes the gap behind. All one undo step.
      */
     fun move(clipId: String, start: Double, target: LaneTarget) {
-        val at = start.coerceAtLeast(0.0)
         val view = _ui.value.view
         val clip = view?.clip(clipId) ?: return
-        if (view != null && !laneAllows(view, clip, target)) return
+        if (!laneAllows(view, clip, target)) return
+        var at = start.coerceAtLeast(0.0)
+        val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
+        val picture = clip.kind == ClipKind.Video || clip.kind == ClipKind.Image
+        val onMain = picture && mainId != null && clip.trackId == mainId
+        val toMain = target is LaneTarget.Existing && mainId != null && target.trackId == mainId
+        // Ripple moves every clip after the cut on the lane; an older
+        // project's sound there must not be dragged along.
+        val soundOnMain = mainId != null && view.clips.any {
+            it.trackId == mainId && it.kind == ClipKind.Audio
+        }
+        var ripple = false
+        if (mainId != null) {
+            if (toMain) {
+                if (onMain) {
+                    val free = mainFreeStart(view, clip, at)
+                    if (abs(free - at) > 1e-4) say("主轨上的片段必须紧挨着；要调顺序可用「换前一个 / 换后一个」，或先移到画中画。")
+                    at = free
+                } else if (picture) {
+                    ripple = true
+                    at = mainInsertStart(view, at, clip.id)
+                }
+            } else if (onMain) {
+                ripple = !soundOnMain
+            }
+        }
+        if (target is LaneTarget.Existing && target.trackId == clip.trackId && abs(at - clip.start) <= 1e-4) return
         change("移动") {
             when (target) {
-                is LaneTarget.Existing -> apply(Commands.moveClips(listOf(Triple(clipId, at, target.trackId))))
-                LaneTarget.NewTop, LaneTarget.NewBottom ->
-                    apply(Commands.moveClipsToNewTrack(listOf(clipId to at), bottom = target == LaneTarget.NewBottom))
+                is LaneTarget.Existing -> apply(Commands.moveClips(listOf(Triple(clipId, at, target.trackId)), ripple = ripple))
+                LaneTarget.NewTop -> apply(Commands.moveClipsToNewTrack(listOf(clipId to at), bottom = false, ripple = ripple))
             }
         }
     }
@@ -833,17 +861,6 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val sound = clip.kind == ClipKind.Audio
         when (target) {
             LaneTarget.NewTop -> {
-                if (caption) {
-                    say("字幕不能拖出字幕轨。")
-                    return false
-                }
-                return true
-            }
-            LaneTarget.NewBottom -> {
-                if (sound) {
-                    say("音频只能放在画面之上的音频轨。")
-                    return false
-                }
                 if (caption) {
                     say("字幕不能拖出字幕轨。")
                     return false
@@ -1183,28 +1200,39 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
-     * A picture onto a lane of its own above the main one, at the instant it
-     * already holds: the move that used to mean dragging it up a lane first.
+     * A picture onto a lane of its own, at the instant it already holds: the
+     * move that used to mean dragging it up a lane first. Taken off the main
+     * lane, the clips after it close up behind it like a cut removed.
      */
     fun toOverlay(clipId: String) {
         val view = _ui.value.view ?: return
         val clip = view.clip(clipId) ?: return
+        val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
+        val soundOnMain = mainId != null && view.clips.any { it.trackId == mainId && it.kind == ClipKind.Audio }
+        val ripple = clip.trackId == mainId && !soundOnMain
         change("移到画中画") {
-            val after = apply(Commands.moveClipsToNewTrack(listOf(clip.id to clip.start), bottom = false))
-            say("已移到画中画，直接在预览里拖动调位置。")
+            val after = apply(Commands.moveClipsToNewTrack(listOf(clip.id to clip.start), bottom = false, ripple = ripple))
+            say(
+                if (ripple) "已移到画中画，后面一段已前移补位；可在预览里拖动调位置。"
+                else "已移到画中画，直接在预览里拖动调位置。",
+            )
             after
         }
     }
 
-    /** A picture back on the main lane at the instant it holds. */
+    /**
+     * A picture back on the main lane: it goes in at the nearest cut to
+     * where it sits now, and what starts there moves right to make room.
+     */
     fun toMainTrack(clipId: String) {
         val view = _ui.value.view ?: return
         val clip = view.clip(clipId) ?: return
         val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return
         if (clip.trackId == mainId) return
+        val at = mainInsertStart(view, clip.start, clip.id)
         change("放回主轨") {
-            val after = apply(Commands.moveClips(listOf(Triple(clip.id, clip.start, mainId))))
-            say("已放回主轨。")
+            val after = apply(Commands.moveClips(listOf(Triple(clip.id, at, mainId)), ripple = true))
+            say("已放回主轨，后面的片段已顺延让位。")
             after
         }
     }

@@ -155,11 +155,13 @@ fun AccessibleTimeline(
         val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
         val ordered = remember(view) {
             val all = view.tracks.map { track -> track to view.clips.filter { it.trackId == track.id }.sortedBy { it.start } }
-            val topFirst = all.filter { it.first.id == mainId } + all.filter { it.first.id != mainId }.sortedByDescending { view.tracks.indexOf(it.first) }
+            // Same order as the canvas: main first, then the others in
+            // stored order (bottom first), so a lower row is further in front.
+            val screenOrder = all.filter { it.first.id == mainId } + all.filter { it.first.id != mainId }.sortedBy { view.tracks.indexOf(it.first) }
             // Numbers count every lane, shown or not, so a lane keeps its
-            // name when the empty ones above it come and go.
+            // name when the empty ones come and go.
             val counters = mutableMapOf<LaneKind, Int>()
-            topFirst.map { (track, clips) ->
+            screenOrder.map { (track, clips) ->
                 val kind = laneKindOf(view, track, clips)
                 val number = if (kind == LaneKind.Main) 0 else (counters[kind] ?: 0) + 1
                 if (kind != LaneKind.Main) counters[kind] = number
@@ -482,10 +484,13 @@ fun ClipTimingPanel(
         }
         .sortedBy { view.tracks.indexOf(it) }
     val index = sameKind.indexOfFirst { it.id == clip.trackId }
-    val above = sameKind.getOrNull(index + 1)
-    val below = sameKind.getOrNull(index - 1)
+    // Screen order has the main lane on top and the others below it in
+    // stored order: a lower lane on screen is a further-in-front lane.
+    val above = sameKind.getOrNull(index - 1)
+    val below = sameKind.getOrNull(index + 1)
     // Sound an old project left on the picture lane: its way out is a
-    // sound lane above, or a new top lane when there is none yet.
+    // sound lane below the main row, or a new lane in front of all when
+    // there is none yet.
     val legacySound = sound && laneKind == LaneKind.Main && clip.trackId == mainId
     fun moveTo(track: Track?) = track?.let { onMove(clip.id, clip.start, LaneTarget.Existing(it.id)) }
     ToolPanel(title, onClose = onClose) {
@@ -530,12 +535,12 @@ fun ClipTimingPanel(
                 onMove(clip.id, clip.start + step, LaneTarget.Existing(clip.trackId))
             }
             if (allowLaneMove) {
-                ActionButton("上轨", speak = "移到上一轨道", icon = ConcatIcons.ChevronUp, modifier = Modifier.weight(1f), enabled = above != null || legacySound) {
-                    val track = above
-                    if (track != null) onMove(clip.id, clip.start, LaneTarget.Existing(track.id))
-                    else onMove(clip.id, clip.start, LaneTarget.NewTop)
+                ActionButton("上轨", speak = "移到上一轨道", icon = ConcatIcons.ChevronUp, modifier = Modifier.weight(1f), enabled = above != null) { moveTo(above) }
+                ActionButton("下轨", speak = "移到下一轨道", icon = ConcatIcons.ChevronDown, modifier = Modifier.weight(1f), enabled = below != null || legacySound) {
+                    val track = below
+                    if (track != null) moveTo(track)
+                    else if (legacySound) onMove(clip.id, clip.start, LaneTarget.NewTop)
                 }
-                ActionButton("下轨", speak = "移到下一轨道", icon = ConcatIcons.ChevronDown, modifier = Modifier.weight(1f), enabled = below != null && !legacySound) { moveTo(below) }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {

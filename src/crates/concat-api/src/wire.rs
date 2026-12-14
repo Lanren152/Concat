@@ -1835,11 +1835,15 @@ pub enum Command {
     },
     MoveClips {
         moves: Vec<ClipMove>,
+        #[serde(default)]
+        ripple: bool,
     },
     MoveClipsToNewTrack {
         moves: Vec<ClipMove>,
         #[serde(default)]
         bottom: bool,
+        #[serde(default)]
+        ripple: bool,
     },
     TrimClip {
         clip_id: String,
@@ -2780,10 +2784,18 @@ pub fn to_doc(model: &Model, command: &Command) -> Result<doc::Command, String> 
             item: id(clip_id)?,
             stroke: stroke(s)?,
         },
-        W::MoveClips { moves: m } => D::MoveClips { moves: moves(m)? },
-        W::MoveClipsToNewTrack { moves: m, bottom } => D::MoveClipsToNewTrack {
+        W::MoveClips { moves: m, ripple } => D::MoveClips {
+            moves: moves(m)?,
+            ripple: *ripple,
+        },
+        W::MoveClipsToNewTrack {
+            moves: m,
+            bottom,
+            ripple,
+        } => D::MoveClipsToNewTrack {
             moves: moves(m)?,
             bottom: *bottom,
+            ripple: *ripple,
         },
         W::TrimClip {
             clip_id,

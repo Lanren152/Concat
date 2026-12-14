@@ -528,19 +528,26 @@ object Commands {
     fun setTimelineBackground(timelineId: String, background: JSONObject) =
         op("setTimelineBackground").put("timelineId", timelineId).put("background", background)
 
-    /** Clips to new starts and lanes in one undo step: `{"op":"moveClips","moves":[{clipId,start,trackId}]}`. */
-    fun moveClips(moves: List<Triple<String, Double, String>>) = op("moveClips").put(
+    /**
+     * Clips to new starts and lanes in one undo step: `{"op":"moveClips","moves":[{clipId,start,trackId}]}`.
+     * With [ripple], a clip coming onto the main lane makes room for itself (what follows
+     * moves right, every lane with it) and the main lane closes up behind a clip leaving it.
+     */
+    fun moveClips(moves: List<Triple<String, Double, String>>, ripple: Boolean = false) = op("moveClips").put(
+        "ripple", ripple,
+    ).put(
         "moves",
         JSONArray().apply {
             moves.forEach { (clip, start, track) -> put(JSONObject().put("clipId", clip).put("start", start).put("trackId", track)) }
         },
     )
 
-    /** Clips onto a lane made for them, on top unless [bottom]: the lane and the move are one undo step. */
-    fun moveClipsToNewTrack(moves: List<Pair<String, Double>>, bottom: Boolean) = op("moveClipsToNewTrack").put(
-        "moves",
-        JSONArray().apply { moves.forEach { (clip, start) -> put(JSONObject().put("clipId", clip).put("start", start)) } },
-    ).put("bottom", bottom)
+    /** Clips onto a lane made for them, on top unless [bottom]: the lane and the move are one undo step; [ripple] closes the main lane up behind them. */
+    fun moveClipsToNewTrack(moves: List<Pair<String, Double>>, bottom: Boolean, ripple: Boolean = false) =
+        op("moveClipsToNewTrack").put(
+            "moves",
+            JSONArray().apply { moves.forEach { (clip, start) -> put(JSONObject().put("clipId", clip).put("start", start)) } },
+        ).put("bottom", bottom).put("ripple", ripple)
 
     /** A new lane, on top of the others unless [bottom]. */
     fun addTrack(bottom: Boolean) = op("addTrack").put("bottom", bottom)

@@ -250,6 +250,7 @@ pub(super) fn shape_copy(
             start,
             lane: Some(lane),
         }],
+        ripple: false,
     });
     edits.extend(match_commands(source, laid_id, offset - source.offset));
     edits
@@ -272,6 +273,7 @@ pub(super) fn move_copy(
             start,
             lane: Some(lane),
         }],
+        ripple: false,
     }];
     if doc_view::title(source).is_none() {
         edits.push(Command::UpdateClip {
@@ -1177,6 +1179,7 @@ mod tests {
                 start: doc_view::tick(10.0),
                 lane: None,
             }],
+            ripple: false,
         };
         assert!(bench.try_apply(&away).is_err(), "the move alone is refused");
         let swept = doc_view::sweep_strays(&bench.document, away, &[clip]);

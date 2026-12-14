@@ -1223,6 +1223,7 @@ fn fades_and_wipes_reach_the_picture() {
             start: at(2.0),
             lane: Some(track),
         }],
+        ripple: false,
     });
     let with = |studio: &mut Studio, kind: &str| {
         studio.apply(Command::UpdateClip {
@@ -1614,6 +1615,7 @@ fn every_edit_still_exports() {
             start: at(2.0),
             lane: Some(track),
         }],
+        ripple: false,
     });
     let exported = studio.export("moved");
     exported.expect_second(2.25, 2);
@@ -1739,6 +1741,7 @@ fn every_edit_still_exports() {
             start: at(piece_end),
             lane: Some(track),
         }],
+        ripple: false,
     });
     studio.apply(Command::TrimClip {
         item: cam_clip,

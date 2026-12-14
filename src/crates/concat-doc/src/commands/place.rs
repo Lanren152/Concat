@@ -172,6 +172,22 @@ impl Ed<'_> {
         Ok(id)
     }
 
+    /// The lane the app calls the main one: the lowest lane that holds a
+    /// picture, else the lowest lane. The same rule the client's main
+    /// track follows, so an older project with empty lanes under its
+    /// pictures still has the pictures' lane treated as the main lane.
+    pub(crate) fn main_lane(&self, sequence: SequenceId) -> Option<LaneId> {
+        let all = lanes(self.d, sequence);
+        let pictures = all.iter().copied().find(|lane| {
+            self.d
+                .items
+                .index()
+                .on_lane(*lane)
+                .any(|(id, _, _)| self.d.items.get(id).is_some_and(|item| is_picture(self.d, item)))
+        });
+        pictures.or_else(|| all.first().copied())
+    }
+
     /// The lowest lane free over a span, or a new one on top.
     pub(crate) fn first_free(
         &mut self,

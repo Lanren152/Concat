@@ -190,6 +190,7 @@ mod tests {
                 start,
                 lane: Some(other),
             }],
+            ripple: false,
         });
         assert_eq!(
             targets(bench.doc(), &ids, |lane| lane == main),

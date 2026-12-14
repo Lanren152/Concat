@@ -863,7 +863,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     addSheet = false
                     addToMain()
                 },
-                SheetEntry("画中画素材", "放到当前位置的上层轨") {
+                SheetEntry("画中画素材", "放到当前位置的画中画轨，叠在主轨画面上") {
                     addSheet = false
                     insertAt = ui.position
                     pickingOverlay = true
@@ -1413,9 +1413,9 @@ private fun toolsFor(
                 add(Tool(ConcatIcons.Fit, "防抖", active = panel == Panel.Stabilize, onClick = open(Panel.Stabilize), group = GROUP_PICTURE, hint = "导出时把画面抖动压平。"))
             }
             if (selected.trackId == mainTrackId) {
-                add(Tool(ConcatIcons.Rows, "移到画中画", onClick = { m.toOverlay(selected.id) }, group = GROUP_PICTURE, hint = "挪到上层轨，和主轨叠着放，可在预览里拖动调位置。"))
+                add(Tool(ConcatIcons.Rows, "移到画中画", onClick = { m.toOverlay(selected.id) }, group = GROUP_PICTURE, hint = "抽到主轨下方的画中画轨，主轨后面的片段前移补位；可在预览里拖动调位置。"))
             } else {
-                add(Tool(ConcatIcons.Rows, "放回主轨", onClick = { m.toMainTrack(selected.id) }, group = GROUP_PICTURE, hint = "把这段挪回主轨，时间不变。"))
+                add(Tool(ConcatIcons.Rows, "放回主轨", onClick = { m.toMainTrack(selected.id) }, group = GROUP_PICTURE, hint = "插回主轨离它最近的接缝，后面的片段顺延让位。"))
             }
         }
         if (picture || selected.kind == ClipKind.Audio) {

@@ -758,6 +758,29 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                 val known = tracks.objectsList().map { it.getString("id") }.toSet()
                 val moves = command.getJSONArray("moves").objectsList()
                 val moving = moves.map { it.getString("clipId") }.toSet()
+                val ripple = command.optBoolean("ripple")
+                // The main lane: the lowest lane holding a picture, else the lowest lane.
+                val main = tracks.objectsList().map { it.getString("id") }
+                    .firstOrNull { t -> clipList().any { it.getString("trackId") == t && (it.optString("kind") == "video" || it.optString("kind") == "image") } }
+                    ?: tracks.objectsList().firstOrNull()?.getString("id")
+                data class Step(val id: String, val from: String, val to: String, val start: Double, val duration: Double, val want: Double)
+                val steps = moves.mapNotNull { move ->
+                    val clip = clip(move.getString("clipId")) ?: return@mapNotNull null
+                    val track = move.optString("trackId").takeIf { it in known } ?: clip.getString("trackId")
+                    Step(clip.getString("id"), clip.getString("trackId"), track, clip.getDouble("start"), clip.getDouble("duration"), max(0.0, move.getDouble("start")))
+                }
+                if (ripple) {
+                    // Onto the main lane from another lane makes room like a new clip added there.
+                    for (step in steps) {
+                        if (step.to != main || step.from == main) continue
+                        for (other in clipList()) {
+                            if (other.getString("id") in moving) continue
+                            if (other.getString("trackId") == main && other.getDouble("start") >= step.want - 1e-6) {
+                                other.put("start", other.getDouble("start") + step.duration)
+                            }
+                        }
+                    }
+                }
                 for (move in moves) {
                     val clip = clip(move.getString("clipId")) ?: continue
                     val track = move.optString("trackId").takeIf { it in known } ?: clip.getString("trackId")
@@ -773,6 +796,18 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                     }
                     clip.put("start", start).put("trackId", track)
                 }
+                if (ripple) {
+                    // The main lane closes up behind what left it.
+                    for (step in steps) {
+                        if (step.from != main || step.to == main) continue
+                        for (other in clipList()) {
+                            if (other.getString("id") == step.id) continue
+                            if (other.getString("trackId") == main && other.getDouble("start") >= step.start + step.duration - 1e-6) {
+                                other.put("start", max(0.0, other.getDouble("start") - step.duration))
+                            }
+                        }
+                    }
+                }
                 null
             }
             "moveClipsToNewTrack" -> {
@@ -780,8 +815,23 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                 val moves = command.getJSONArray("moves").objectsList().filter { clip(it.getString("clipId")) != null }
                 if (moves.isEmpty()) null
                 else {
+                    val ripple = command.optBoolean("ripple")
+                    val main = tracks.objectsList().map { it.getString("id") }
+                        .firstOrNull { t -> clipList().any { it.getString("trackId") == t && (it.optString("kind") == "video" || it.optString("kind") == "image") } }
+                        ?: tracks.objectsList().firstOrNull()?.getString("id")
+                    val left = if (ripple) moves.mapNotNull { move ->
+                        val clip = clip(move.getString("clipId")) ?: return@mapNotNull null
+                        if (clip.getString("trackId") == main) clip.getDouble("start") to clip.getDouble("duration") else null
+                    } else emptyList()
                     val lane = addTrack(session, top = !command.optBoolean("bottom"))
                     for (move in moves) clip(move.getString("clipId"))?.put("start", max(0.0, move.getDouble("start")))?.put("trackId", lane)
+                    for ((start, duration) in left) {
+                        for (other in clipList()) {
+                            if (other.getString("trackId") == main && other.getDouble("start") >= start + duration - 1e-6) {
+                                other.put("start", max(0.0, other.getDouble("start") - duration))
+                            }
+                        }
+                    }
                     lane
                 }
             }
