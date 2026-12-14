@@ -1,0 +1,124 @@
+# Concat 版本流水
+
+> 2026-12-14 从 `~/.claude/projects/C--Users---/memory/project_concat_android.md` 迁出。这里保留 0.2.69 以后的历史；当前构建、音源、ASR、抠像、时间轴契约留在记忆里。
+
+## 0.2.69 内置素材：纯色 / 彩条 / 电视雪花 / 音效（2026-12-12）
+- 用户要「纯黑、纯白、纯绿幕这种素材图 + 电视噪音嘀嘟」，确认组合素材要同时带声音。入口：添加素材 → 内置素材（Panel.Presets，`PresetsPanel.kt`）。
+- 架构：`assets/presets/` 五个媒体文件（彩条 82KB、雪花 5.8MB、三条 m4a 共 0.2MB），首次使用解包到 `files/presets/`，`media.import` 按绝对路径引用，各工程只引用不复制；纯色按工程画布尺寸在 Kotlin 里生成 PNG（约 10KB），绿幕 #20C040 与引擎 chroma-key 默认一致。合计 APK 约 +6MB。
+- 落轨：画面 `api.import` + `addClipsInSequence(ids, playhead, mainId)`（ripple 插入，后面片段顺延、新片段选中）；声音 `sound.placeFiles`（音频轨播放头、按名称命名）。
+- **ffmpeg 坑**：`geq=lum=...` 作用在 `format=gray` 输入上会把色度搞坏，整屏变绿；必须先 `format=yuv420p` 并在 geq 里写 `cb=128:cr=128`。雪花可行参数：320×180 噪声 → 4×4 点阵放大 720p + 扫描线 + 滚动亮带，24fps 6 秒 H.264 CRF28 ≈5.8MB；1080p 逐像素噪声 CRF24 会到 142MB，不可入包。
+- **adb 坑**：`adb shell input text '#FF6600'` 在中文输入法下打进的是全角＃（U+FF03），正则不认；已在 `Presets.normalizeHex` 做全角→半角（U+FF01..FF5E 减 0xFEE0），并且 # 可省略。Textarea 弹出键盘后 ToolPanel 会 imePadding 上移，dump 坐标要重取。
+- 测试收尾：三份工程文件（project.concat/.prev/.opened.concat）都要 push 回备份，光恢复 project.concat 不够稳。
+- 未验：纯白/蓝幕与两条独立音效只核了文件生成；耳听音色；竖屏工程纯色满屏。
+
+## 0.2.70 九项整改：双读、范围、提取音频、变声（2026-12-12）
+- 读屏双读根因：合并语义节点同时带 `contentDescription` 和未 `clearAndSetSemantics` 的子 `Text`。新写面板行必须清子文本。检测法：`uiautomator dump` 后用脚本找同时有非空 `content-desc` 与非空 `text` 的节点，正常应为 0。
+- `selectAtPlayhead` 旧实现有 `minByOrNull { abs(it.start - at) }` 就近回退，播放头在空档会跳上一段；已改成只选包含播放头的片段，否则播报「播放头这里没有片段」。
+- 提取音频走引擎已有的 `detachAudio`（wire 字段 `clipId`，映射到 `DetachAudio{item}`）；新音频片段 `createdId` 自动选中，原视频静音，一步撤销。
+- 降噪按范围：图层是 SoundLayer，`toggleDenoise` 只增删与范围重叠的层；面板状态不能通过函数参数读取（Compose 会跳过），改传 `Map<ApplyScope, Boolean/Int>` 才会刷新。
+- 变声复用音频滤镜包：`concat.chipmunk/deep/robot/telephone/radio/pitch`，选新预设时先把这些 id 从链里去掉再 `AppliedEffect.fresh`，其他音频效果保留。
+- 测试坑：面板关闭图标附近有第三方悬浮放大镜，adb tap 可能落到它上面打开别的应用；批量点击前先截图确认面板已关。
+
+## 0.2.71 去掉「播放头」术语（2026-12-12）
+- 用户明确听不懂「播放头」。界面文案一律不用该词：定格说「预览里现在显示的这一帧」，其余位置说明用「播放位置」或「当前位置」。
+- 规则：面向用户的文案优先用界面上已有控件名（如「播放位置」滑块），不要引入用户没见过的剪辑术语。
+- 0.2.72：该按钮再改名为「选中预览片段」，读屏「选中预览里正在显示的片段」；无片段时播「预览这里没有片段」。
+
+## 0.2.73 提示走 Toast + 撤销标签 + 朗读换配音（2026-12-12）
+- 编辑期提示从页内 liveRegion 条改为系统 Toast：`EditorViewModel.say()` 主线程 Handler，新 Toast 先 cancel 旧的，>10 字 LENGTH_LONG。`EditorUi.message/messageStamp/dismissMessage` 已删，别再往页内加提示条。长任务开始/结束（朗读、降噪）都走 Toast，不进通知栏。
+- 撤销标签：引擎 `Command::label` 细化 `updateClip`（按 patch 字段给音量/静音/改名/透明度/淡入淡出/文字/效果/遮罩/裁剪/翻转/音轨/变调/转场/动画等）和 `setTrackFlag` 开关两向；`EditorView` 加 `undo_label/redo_label` → `concat-mobile/view.rs` 输出 `undoLabel/redoLabel` → `Model.kt ProjectView` → `EditLabels` 中文映射。撤销播「已撤销：X」，右上「重做」改名「还原」播「已还原：X」。新加命令标签时同步补 `EditLabels`。
+- 朗读音频反查：`SpeechLinks.byAudio(project, audioId)` 扫 SharedPreferences；自由文本朗读起键 `audio:<片段id>`；`placeSpeechFree(...)` 放置并记链接；片段声音面板用 `speechForSound(clip)`（链接优先，旧音频按名字 朗读/微软语音/云端语音/微软离线 兜底）显示「文字朗读 / 更换配音」，打开朗读面板 `replaceSound=true`，生成时原位替换、起点不动、结尾随音频伸缩。
+- 面板说明新规则：一个面板最多一句提示，≤20 字，只在结果反直觉时保留。
+
+## 0.2.74 口播/字幕/TTS 联动（2026-12-13）
+- 字幕行内「朗读/重读」：有链接按原音源音色无界面重读（`SpeechViewModel.rereadOne/speechFile`，支持嵌入式/Edge/MiMo），原位替换；系统语音走朗读面板 `autoStart` 自动开始并在完成后自动关闭。
+- 改字态「保存并重读」；「全部字幕整理」新增「重读改过的句子（N）」（`rereadStale`），按链接旧文本与当前文字比对，系统语音跳过，云端计费提示；行内陈旧标记「朗读还是旧文字」。
+- 字幕行「剪视频」移入展开时间行，改名「连同画面剪掉这一句」；朗读面板补系统语音说明与 MiMo 字数。
+- 只改 Kotlin，Rust 引擎与 .so 未重编；版本号仍要升，About 页引擎版本会比 App 低一档。
+
+## 0.2.75 评审可做项（2026-12-13）
+- 计划表在 `android-native/docs/BACKLOG.md` 的「0.2.75 计划」：做/暂缓逐项与理由；暂缓的是人声分离、节拍、画质增强、多音轨、双语/卡拉OK、HDR、素材缩略图、轨道折叠、标记点、语音包按需下载、真机回归。
+- `concat-mobile/view.rs` 新增 `blend`（normal/multiply/screen/add/lighten/darken）与 `stabilize` 布尔回显；Kotlin 画面「更多工具」加混合六档与防抖开关。`setClipStabilize` 默认 smoothness 0.5、maxZoom 1.2；导出 stage `stabilize` 由 `ExportManager.stageName` 映射「稳定画面」。
+- VTT 在 App 侧转 SRT（`SubtitleText.kt`，4 个单测：header/NOTE/STYLE/cue 设置/BOM/往返）；引擎仍只收发 SRT。
+- 画面时间轴选中片段顶部画关键帧菱形（拖拽/惯性省略）；变速面板画静态速度曲线（不做拖拽）。
+- RNNoise 六份 `.rnnn` 移到 `android-native/retired-assets/rnnoise`（未跟踪），删启动复制并清理旧副本；0.2.75 APK 261.2MB，包内无 rnnoise。
+- 版本 0.2.75 引擎重编 9m26s；`.so` 125,123,936 bytes；`.so` 内版本字符串已是 0.2.75。未真机验证。
+
+## 0.2.76 多音轨/标记/折叠/HDR（2026-12-13）
+- 计划表在 `android-native/docs/BACKLOG.md` 的「0.2.76 还账计划」；四项代码完成。
+- 多音轨：`view.rs` 素材吐 `audioTracks`（index/channels/sampleRate/codec/language/title），片段吐 `audioStream`；`ClipPatch.audioStream` 走 `double` 反序列化，JSON null = 文件第一轨；片段声音面板 >1 轨时列「音轨」。
+- 标记：`concat-doc` 新增 `AddMarker{at:TickDur,len:Option<TickLen>,name}` / `RemoveMarker{item,marker:MarkerId}` / `ClearMarkers`；`Marker.at` 是内容时间，`add_marker` 用 `item.offset + at`，`at > item.len` 拒绝；`view.rs` 吐 `markers`，`at` 换成片段内秒数。App 面板在「更多工具 → 画面 → 标记」，时间轴选中片段底部画白刻度。Rust 测试 `markers_added_removed_and_cleared`。
+- 折叠：`AccessibleTimeline` 的 `collapsed` map，非主轨标题加「收起/展开」，收起时 LazyColumn 跳过 `strip-` item。
+- HDR：`ExportOptions.hdr: Boolean?`，null = 引擎默认（HDR 工程保持 HDR），false = 强制 SDR；H.264 强制 false，面板选项置灰。
+- 版本 0.2.76 引擎重编 10m37s；`.so` 125,154,736 bytes；APK 261,239,099 bytes（`D:/rain/concat/Concat剪辑-0.2.76.apk`）。真机只到安装、打开工程、选中片段、更多工具见「标记」；HAPI 伴侣反复抢前台，其余未测，工程文件校验和未变。
+- 审计后补：标记行点击跳转（`scrubTo`）；`ProjectView` 解析 `video.colorSpace`（sdr/hlg/pq），只有 HDR 工程显示 HDR 开关，开=true 关=false；轨道收起状态写 `track-names` 偏好（键 `项目路径=collapse:轨道id`）。
+- 交互复查（2026-12-13 晚）：标记播放位置在片段外时 Toast「把播放位置停在片段里再加标记。」（`EditorViewModel.addMarker` 判 `0..duration`，1ms 容差，不再静默贴边）；`ChoiceChip` 新增 `speak` 参数，标记删除按钮视觉「删除」、读屏「删除标记 N」；音轨标签统一「音轨 N，标题，声道」，已选音轨再点不发空命令；收起含当前选中片段的轨道会 `onSelect(null)` 并关片段面板；HDR 关掉时显示「关掉会按普通画面导出。」。APK 重打 261,239,703 bytes，已装真机。真机已验标记新增、行跳转（12.3s→0）、逐个删除、读屏名；工程 JSON 仅 id 计数 +1。折叠清选中、多音轨、HDR、越界提示因测试工程单轨/单音轨/SDR/单满长片段未测。
+
+## 0.2.77 左右平衡（2026-12-13）
+- 用户问声音能否偏左/偏右/居中，确认做。`Sound.pan` 默认 0，-1 全左到 1 全右；`updateClip.pan` 夹范围；撤销标签 `Balance sound` → 「调整左右平衡」；`view.rs` 片段吐 `pan`。
+- 导出：`ExportClip.pan` → `AudioClip.pan`，混音图在用户滤镜、音量、淡入淡出之后插 `aformat=channel_layouts=stereo,pan=stereo|c0=<L>*c0|c1=<R>*c1`。
+- **FFmpeg 坑**：`pan` 的增益语法是 `[gain*]channel`，必须写 `1.0*c0`；写成 `c0*1.0` 会报 `Syntax error near "*1.0000"`，整段预览解码失败并弹「有一段音频没能读出来」。源码在 `src/vendor/ffmpeg/src/ffmpeg-8.1/libavfilter/af_pan.c` 的 `sscanf(arg, "%lf%n *%n", ...)`。
+- 预览：`ClipSpec.pan` 进实时混音，左右声道各乘增益；解码链保持不带 pan，避免双重偏声；声场图层预混走 `AudioClip.pan`。
+- 手机：片段声音面板「音量」下加「左右平衡」5% 步进滑条与「居中」（读屏「回到居中」）；范围沿用当前/本轨/全片；`Batch` 撤销标签在多条同类命令时复用首个标签。
+- 验证（2026-12-13）：引擎 12m29s，`.so` 125,159,424；APK 261,244,259（`D:/rain/concat/Concat剪辑-0.2.77.apk`）。真机：面板/5% 步进/居中/本轨 Toast/撤销「调整左右平衡」/重装后 pan 保留；居中后 JSON 无 pan，与备份仅差 mint。真机导出 1080p H.264 109.9 秒，主机 ffmpeg 量左 RMS −18.29 dB、右 −24.14 dB（峰值差 7.3 dB），与偏左 60% 的右增益 0.4 一致。
+- 主机测试限制：本机无 FFmpeg 开发库（`libavutil.pc` 缺失），`concat-media`/`concat-host` 的滤镜图测试在 Windows 编译不了；`concat-api` 另因 `ort-sys` 无 `x86_64-pc-windows-gnu` 预编译包。`concat-doc` 全量 308 项通过。
+- 设备坑：HAPI 伴侣会反复抢前台，MIUI 还会把 Concat 标成 disabled（`pm list packages -d` 可见），`pm enable app.concat.editor` 后 `am start` 恢复；抓界面/点按要压进单条 `adb shell`，减少被抢窗口。
+
+## 0.2.78 缩略图不抢硬件解码（2026-12-14）
+- 用户报 0.2.73（Xiaomi 24031PN0DC，Android 17/API 37）播放卡顿、缩略图经常消失、移动或编辑后点播放没反应。手机日志关键行：`3 readers already decode on MediaCodec; more decode in software`。
+- 根因：`concat-media::hardware::MEDIACODEC_READERS = 3`；预览、缩略图、封面同时占席位，第 4 个读取器转软件解码，预览也跟着掉到软件，CPU 打满，播放/缩略图/编辑后刷新一起排队。
+- 修法：`concat-host::media` 的 `read_through`、`keyframe_tiles`、`seek_each` 三条缩略图解码路径全部加 `.in_software()`；缩略图只有几十像素高，软件解码够用，3 个硬件席位留给预览与导出。`card_still` 本来就走软件 keyframe。
+- 第二个原因：`EditorViewModel` 的焦点监听在 `AUDIOFOCUS_LOSS_TRANSIENT` 也暂停；TalkBack 读 App 自己的 Toast「从 0 秒 播放」抢走瞬时焦点，播放立即停，用户再点又重复。改为只在 `AUDIOFOCUS_LOSS` 永久丢失时暂停。
+- 0.2.78 引擎重编 10m15s，`.so` 125,159,016 bytes；APK 262,329,713 bytes（`D:/rain/concat/Concat剪辑-0.2.78.apk`）。测试机 0.2.78 日志不再出现「3 readers already decode...」，预览走 `h264_mediacodec`，播放 0→3.6 秒正常。测试工程视频是黑画面，缩略条内容无法肉眼核对。焦点修复待用户手机 TalkBack 验证。
+
+## 0.2.79 海报/封面也让出硬件解码（2026-12-14）
+- 0.2.78 在备用机仍复现「3 readers already decode...」（16:55:29 预览已拿硬件，16:55:45 第 4 个请求）。第 4 个不是缩略图（已软件），是海报/封面：`poster_frame`、`picture_cover` 还用 `still_at` 硬件解首帧。
+- 修法：`poster_frame` 与 `picture_cover` 改 `card_still`（软件 keyframe 480px）；`still_at`、`keyframe_still` 全部 `.in_software()`；所有缩略图/海报/封面解码加 `.threaded(2)`，8 核留给预览。硬件席位只留预览/导出。
+- 0.2.79 已构建：引擎增量重编 44s（前一次后台构建因工具链环境缺失失败，依赖已编完），`.so` 125,162,456 bytes；APK 261,245,419 bytes（0.2.79 / 16777807，`D:/rain/concat/Concat剪辑-0.2.79.apk`）。用户要求不动设备，等备用机接回自己装包验证。
+## 0.2.80 播放瞬间停与诊断（2026-12-14）
+- 用户装 0.2.79 后：暂停屏幕阅读器仍会「播一下又停」，拖动预览缩略图仍消失。日志（备用机 0.2.79，17:39:01 起）只到启动 23 秒：`3 readers already decode...` 在 17:39:24.617 仍在（线程 13，合成器建好前）。
+- 席位结论：缩略图/海报/封面 0.2.79 已软件，占席位的是预览自己的读者池（`READERS_PER_KEY=3`，一个片段最多 3 个读者），第 4 个（常是播放用）掉软件。
+- 「播一下又停」根因：渲染线程 `duration` 被 `Msg::Playing` 覆盖成播放时读到的值；编辑后 `refresh()` 排在 API 锁后，旧时长比片段短，渲染线程一到 `at >= duration` 就 `playback.pause()`。修法：`Msg::Edit` 带 `showing_end()`，`Msg::Playing` 不再带时长。
+- 0.2.80 其余：MediaCodec 席位 3→5，每次占/缺席位记文件；`ConcatNative.note` 把 Kotlin 焦点/播放/暂停/结尾/拖动写进可分享日志；缩略图内存 32→64MB（邻近 8→16MB），>1.5s 或失败写日志；播放乐观窗口 3s→800ms。
+- 0.2.80 已构建：`.so` 125,215,288 bytes；APK 261,252,087 bytes（0.2.80 / 16777808，`D:/rain/concat/Concat剪辑-0.2.80.apk`）。待验：真机日志里的 `shell:` 行与 `MediaCodec seat` 行。
+- 仍待做（用户 2026-12-14 方向）：① `call_with` 无状态快路径（filmstrip/peaks 不拿 Api 锁）；② 缩略条 stale-while-revalidate；③ 降噪按源片段缓存 PCM（`decode_key` 把时间轴位置算进 bus key，`playback.rs:1378`；`set_clips` 已当场 `queue_missing`）；④ AAudio 重建频率限制（supervisor 每秒轮询 `failed`，`playback.rs:1735`）。
+
+## 0.2.81 缩略图按源时间窗口缓存（2026-12-14）
+- 用户问为什么剪映缩略图怎么拖都不丢、连点播放都响应；答：剪映按源时间预生成金字塔，键与片段无关；Concat 的 `StripKey` 绑片段源区间，一裁一移一缩放就失效。
+- 0.2.81（只改 Kotlin，引擎仍 0.2.80）：`StripKey` 改成「文件 + 6 秒对齐窗口 + 高度」，窗口加载后裁剪/移动/变速/缩放都复用；时间轴按可见格子的源时间取窗口，缺窗口用同文件最近一张条带顶着（边缘重复）；每窗口每秒 2 格（6 秒 12 格，最多 60）；图片仍 0..0 单格；内存 64MB；磁盘键加 v2。
+- APK 261,251,755 bytes（0.2.81 / 16777809，`D:/rain/concat/Concat剪辑-0.2.81.apk`）。未真机验证。
+
+## 构建产物发布到 GitHub（2026-12-14）
+- 公开仓库 `Lanren152/concat-builds` 只放 Release 附件；`scripts/publish-apk.sh <apk>` 上传后默认删本地副本（`--keep` 保留），版本号从文件名取，令牌读 `~/.config/github/pat.txt`。
+- 本地仓库 remote 是 `jub0t/Concat`，Lanren152 对它只有读权限（API `push:false`），源码推不上去；APK 走 releases 仓库。
+- 已发布 0.2.79/0.2.80/0.2.81，链接形如 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.81/Concat-0.2.81.apk`（无鉴权 200）。本地副本（仓库根与 `D:/rain/龙虾/_share`）已删。
+- `.gitignore` 忽略 `/Concat*.apk`；`.gitattributes` 强制 `*.sh eol=lf`。
+
+## 0.2.82 拖动缩略图与三处引擎优化（2026-12-14）
+- 备用机实测 0.2.81：播放正常（连点 8 次逐次响应、14.4 秒无中途停），拖动时缩略条整条变纯色块。根因是 `Timeline.kt` 的 `quick` 模式（0.2.62 为省重绘）：拖拽/惯性期间片段只画纯色块，0.2.81 的窗口缓存没机会显示。
+- 修法：`MediaCache.peek()` 只取已缓存条带不发请求；`drawFilmstrip` 加 `peekOnly`；`quick` 分支照常画缩略条。
+- 引擎：`concat_api::media_alone`（filmstrip/peaks 不拿 Api 锁）；`supervise_stream` 秒挂退避 1→30 秒、`wake` 可打断；`decode_key` bus 分支改相对位置（毫秒取整），移动带降噪层片段复用混音，不再重跑 DFN3。
+- 引擎重编 0.2.82，`.so` 125,218,200；APK 261,253,947（versionCode 16777810），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.82/Concat-0.2.82.apk`。
+- 真机（Redmi 10X）：慢拖/快甩后缩略条立即有图；播放 4.46 秒起播持续；连点 8 次逐次响应；无「3 readers」「no MediaCodec seat」。未测：降噪缓存与音频退避无可复现场景；mix 键单测留给 CI。
+- 构建坑：`build-rust.sh` 后台跑完前别 TaskStop，残留 cargo/rustc 占 target 锁会让下一次链接报 `STATUS_DLL_INIT_FAILED`（0xc0000142）；先 taskkill 掉 5 个进程再重跑即可。
+
+## 0.2.84 剪掉静音与文字局部样式（2026-12-14）
+- 只改 Kotlin，引擎仍 0.2.83（版本号照常升，About 里引擎版本低一档）。
+- **剪掉静音**：`media/Silence.kt` 纯函数（`quiet()`/`plan()`，单测 `SilenceTest` 7 项），`EditorViewModel.findSilence/cutSilence`。读数走 `api.mediaPeaks(path,file,perSecond=20)`（波形 [-1,1]，1000 桶/秒缓存后降采样），阈值振幅 `10^(dB/20)`；−35/−30/−25 三档 × 0.5/0.8/1.2 秒。规则：只读主轨未静音视频片段；整段安静的片段跳过（保画面）；`speedCurve` 片段跳过；朝说话侧留 0.15 秒呼吸、贴片段边不留；跨片段相邻静音合并；`Commands.batch(cutRange)` 倒序，一步撤销，标签「剪掉静音」。入口：字幕面板「全部字幕整理」+ 无字幕时「识别与导入」页底部；有主轨视频选中时多「当前片段」范围。
+- **文字局部样式**：`CaptionRunDialog` 改公用（参数由 Clip 换成 content，`title` 可传），`Panels.kt` TextPanel 底部加「局部样式」，写本地 style 随保存落 `text.runs`。
+- 验证（Redmi 10X）：77.6 秒口播标准档 8 段 5.6 秒；01:50→01:44 后一步撤销回 01:50；HELLO 五字黄色加粗，工程 `runs` 正确。测试前把工程目录 `cp -r` 到 `/sdcard/concat-backup-0.2.84-1/`，测完 `cp` 三份工程文件还原（shell 对 Android/data 可读可写）；空字幕轨会残留 `t24` 之类空轨，还原文档后消失。
+- APK 262,386,484 bytes（versionCode 16777812），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.84/Concat-0.2.84.apk`。
+
+## 0.2.85 惯性滑动不再停掉刚起的播放（2026-12-14）
+- 现象：时间轴滑很远后点播放，第一下播一下就停，第二下仍停，第三下才正常；日志（0.2.84）`play true` → `engine playing` → 4ms 后 `scrub pauses playback` → `play false`。
+- 根因：横向拖动的惯性（`Timeline.kt` 的 `animateDecay` fling）在手指抬起后继续 `dragScrub` 一秒以上；用户点播放后，一次惯性 scrub 落到 `scrubTo` 的「播放中滑动即暂停」规则上。
+- 修法：`Timeline.onScrub` 改为 `(seconds, live)`，手指 true、惯性 false；`EditorViewModel.scrubTo(seconds, live)` 在 `!live && playing` 时直接返回（不暂停也不 seek）；`Timeline` 收 `playing`，`LaunchedEffect(playing)` 开播即取消 fling 与补发 scrub。单参 `scrubTo` 语义不变。
+- 验证（Redmi 10X）：远滑后立刻点播放，日志无 `scrub pauses playback`，连续播放 4.6 秒；播放中手指拖动仍暂停；随后点播放正常。
+- APK 261,278,915 bytes（versionCode 16777813），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.85/Concat-0.2.85.apk`。
+
+## 0.2.83 缩略图提速与换工程席位回收（2026-12-14）
+
+- 烟测发现：1080p60 每 6 秒缩略窗口解码 3.4 秒；换工程后新预览出现 `no MediaCodec seat left ... decodes in software`（旧工程读者池占满 5 席）。
+- 修法：`keyframe_tiles`/`seek_each` 加 `.at_a_glance()`（跳去块滤波与非参考帧）；`Api::close` 成功后 `close_idle(ZERO)` 释放空闲读者。
+- 引擎重编 0.2.83，`.so` 125,218,616；APK 261,251,819（versionCode 16777811），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.83/Concat-0.2.83.apk`。
+- 真机：清缓存后打开 1080p60 工程，窗口解码不再出现 ≥1.5 秒慢日志；先开 1080p60 再切工程，新预览 `seat 1/5` 拿回硬件席位；播放正常。未测：缩略图块状感、桌面端多工程并用。

@@ -175,6 +175,28 @@
 
 结果（2026-12-14）：`SilenceTest` 7 项通过；debug APK 262,386,484 bytes（versionName 0.2.84，versionCode 16777812），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.84/Concat-0.2.84.apk`。真机（Redmi 10X）：77.6 秒口播标准档 8 段 5.6 秒，最长 1.3 秒在 01:01；剪后 01:50→01:44，一步撤销回 01:50；当前片段/全片结果一致；有字幕时整理页入口正常；HELLO 五字改黄加粗，工程文件 `runs` 正确。未测：多片段跨片段合并、变速片段、无声音文件、真实带音乐的灵敏度听感。测试后已用备份还原工程文件（mint 7）。
 
+## 0.2.85 惯性滑动不再停掉刚起的播放（2026-12-14）
+
+用户报：时间轴滑很远后点播放，第一下播放瞬间暂停，第二下还是停，第三下才正常，第四下暂停。真机日志（0.2.84）复现：
+
+```
+shell  play true
+preview play at 19.64 s of 148.28 s
+shell  engine playing
+shell  scrub pauses playback at 19.994…   ← 4ms 后
+shell  play false
+```
+
+根因：时间轴横向拖动后的惯性（`animateDecay`）在手指抬起后还会继续 `dragScrub` 一秒以上。用户这时点播放，惯性的一次 scrub 落到 `scrubTo` 的「播放中滑动就暂停」规则上，把刚起的播放停掉；第二下同样被惯性停掉，等惯性跑完才正常。
+
+修法：
+
+- `Timeline` 的 `onScrub` 改为 `(seconds, live)`：手指拖动、滑块的 `live=true`；惯性 `fling` 传 `false`。`EditorViewModel.scrubTo(seconds, live)` 在 `!live && 正在播放` 时直接返回，既不暂停也不 seek。
+- `Timeline` 收 `playing`，`LaunchedEffect(playing)` 在开播时取消 `fling` 与补发 scrub、退出 quick 绘制，惯性不再空转。
+- 单参 `scrubTo(seconds)` 保留原语义（手指/显式 seek 会暂停），其他调用方不动。
+
+结果（2026-12-14）：只改 Kotlin，引擎仍 0.2.83；APK 261,278,915 bytes（versionName 0.2.85，versionCode 16777813）。真机（Redmi 10X）：远滑后立刻点播放，日志只有 `play true`/`engine playing`，连续播放 4.6 秒直到手动暂停；播放中用手指拖动仍会暂停（`scrub pauses playback`）；之后点播放正常。未测：惯性中连点两次播放、列表时间轴滑块路径（那条路径没有惯性）。
+
 ## 分批计划（2026-12-07）
 
 ### 批 0：验证闸门（不写代码）
