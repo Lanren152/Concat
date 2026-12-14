@@ -116,6 +116,12 @@
 - 验证（Redmi 10X）：远滑后立刻点播放，日志无 `scrub pauses playback`，连续播放 4.6 秒；播放中手指拖动仍暂停；随后点播放正常。
 - APK 261,278,915 bytes（versionCode 16777813），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.85/Concat-0.2.85.apk`。
 
+## 0.2.86 引擎自停不再让播放按钮说谎（2026-12-14）
+- 用户追问第二下仍停、且进度条早已停下，排除惯性。第二机制：渲染线程 `at >= duration` 直接 `playback.pause()`，不经过 Kotlin 的暂停函数；界面 `playing` 不立即变，加上点播放后的 800ms 乐观窗口，按钮一直说「播放中」，下一次点击被当成暂停。
+- 修法（只改 Kotlin，引擎仍 0.2.83）：新增 `seenPlay`，引擎确认播放过后 `agreeing` 直接成立，一停就信引擎、按钮当场回「播放」；`playAskedAt` 记播放起点，2.5 秒内、未到结尾（`at < loopAt - 0.2`）的自停 `refresh()+play()` 恢复一次（记 `resuming once`）；再停则播报「播放又停了，位置 X，全长 Y」并记 `engine stopped again`。正常到结尾不触发恢复。
+- 验证（Redmi 10X）：普通播放/暂停正常；远滑后播放 3.7 秒无 `scrub pauses playback`；结尾播放从头开始；143.28→148.29 秒自然到结尾只有 `the preview reached the end`，无恢复行。
+- APK 261,281,255 bytes（versionCode 16777814），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.86/Concat-0.2.86.apk`。
+
 ## 0.2.83 缩略图提速与换工程席位回收（2026-12-14）
 
 - 烟测发现：1080p60 每 6 秒缩略窗口解码 3.4 秒；换工程后新预览出现 `no MediaCodec seat left ... decodes in software`（旧工程读者池占满 5 席）。

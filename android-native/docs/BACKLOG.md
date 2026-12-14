@@ -197,6 +197,23 @@ shell  play false
 
 结果（2026-12-14）：只改 Kotlin，引擎仍 0.2.83；APK 261,278,915 bytes（versionName 0.2.85，versionCode 16777813）。真机（Redmi 10X）：远滑后立刻点播放，日志只有 `play true`/`engine playing`，连续播放 4.6 秒直到手动暂停；播放中用手指拖动仍会暂停（`scrub pauses playback`）；之后点播放正常。未测：惯性中连点两次播放、列表时间轴滑块路径（那条路径没有惯性）。
 
+## 0.2.86 引擎自停不再让播放按钮说谎（2026-12-14）
+
+用户追问「确定是这个吗？还有没有其他的原因？第二下点还是存在这个问题，这时候进度条已经停下来了呀」——这句话否定了「惯性」能解释第二下：惯性早跑完了。第二个机制是引擎自停：
+
+- 渲染线程发现 `at >= duration` 会直接 `playback.pause()`，这条路径不经过 Kotlin 的任何暂停函数，`playing` 不会立即变，界面继续显示「播放中」。
+- 点播放后乐观窗口最长 800ms（`wantedPlay` 在这段时间内压住引擎的回报），所以按钮可能在引擎已停的情况下仍说「播放中」；下一次点击因此被当成暂停——第二下、甚至第三下才恢复。
+- 0.2.80 修过一次「`duration` 陈旧导致自停」，但自停本身只要是静默的，症状就会重演。
+
+修法：
+
+- **立即同步**：新增 `seenPlay`，引擎确认播放过之后，轮询 `agreeing` 直接成立，一律信引擎的 `isPlaying`，引擎一停按钮当场变「播放」。
+- **自停恢复一次**：`playAskedAt` 记这次播放的起点；播放后 2.5 秒内、位置未到结尾（`at < loopAt - 0.2`）却停了，说明既不是用户暂停也不是正常到结尾，`refresh()` 重画编辑、`play()` 再播一次，记 `engine stopped ... resuming once`。
+- **再停就说原因**：第二次自停不再重试，播报「播放又停了，位置 X，全长 Y」并记 `engine stopped again`，下次复现用户能直接说出位置和时长。
+- 正常到结尾不触发恢复（`at >= loopAt - 0.2` 排除），仍由界面「已到结尾」分支处理。
+
+结果（2026-12-14）：只改 Kotlin，引擎仍 0.2.83；APK 261,281,255 bytes（versionName 0.2.86，versionCode 16777814），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.86/Concat-0.2.86.apk`。真机（Redmi 10X）回归：普通播放/暂停正常；远滑后立刻播放 `play at 23.59` 连续 3.7 秒，无 `scrub pauses playback`、无恢复行；结尾按播放从头开始；143.28→148.29 秒自然到结尾只记 `the preview reached the end`，无 `resuming once`/`engine stopped again`，按钮回播放。未测：`resuming once` 分支没有可复现的真实触发。
+
 ## 分批计划（2026-12-07）
 
 ### 批 0：验证闸门（不写代码）
