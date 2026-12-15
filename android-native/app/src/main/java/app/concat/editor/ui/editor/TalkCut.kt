@@ -65,7 +65,6 @@ import app.concat.editor.ui.components.LocalPanelScope
 import app.concat.editor.ui.components.ToggleChip
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.theme.ConcatColors
-import app.concat.editor.ui.shortTimecode
 import app.concat.editor.ui.timecode
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -379,11 +378,15 @@ class TalkCutViewModel(application: Application, private val path: String) : And
 }
 
 @Composable
-fun TalkCutSheet(talk: TalkCutViewModel, editor: EditorViewModel, onDismiss: () -> Unit) {
+fun TalkCutSheet(talk: TalkCutViewModel, editor: EditorViewModel, onDismiss: () -> Unit, onExpand: () -> Unit = {}) {
     val ui by talk.ui.collectAsStateWithLifecycle()
     val editorUi by editor.ui.collectAsStateWithLifecycle()
     val store = editor.models
     val models by store.state.collectAsStateWithLifecycle()
+    // Results landing (a transcript or the detected pauses) take the tall panel on their own:
+    // picking words and pauses is what this sheet is for.
+    val hasResults = (ui.mode == 0 && !ui.soundCuts.isNullOrEmpty()) || (ui.mode == 1 && ui.step == TalkStep.Ready)
+    LaunchedEffect(hasResults) { if (hasResults) onExpand() }
     val view = editorUi.view?.withoutSoundLayers()
     val fps = view?.fps ?: 30.0
     val mainId = view?.let { v -> v.tracks.getOrNull(mainTrackIndex(v))?.id }
@@ -643,7 +646,7 @@ private fun ColumnScope.TranscriptMode(
                             Modifier.fillMaxWidth().heightIn(min = 44.dp)
                                 .toggleable(value = allMarked, role = Role.Checkbox) { talk.toggleLine(line) }
                                 .semantics(mergeDescendants = true) {
-                                    contentDescription = "第 ${lineIndex + 1} 句，${shortTimecode(line.start)}，整句：$sentence"
+                                    contentDescription = "第 ${lineIndex + 1} 句：$sentence"
                                     stateDescription = if (allMarked) "已勾选剪掉" else "保留"
                                 },
                             verticalAlignment = Alignment.CenterVertically,

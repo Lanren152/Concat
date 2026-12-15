@@ -516,7 +516,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     panel = Panel.Speech
                 },
             )
-            Panel.TalkCut -> TalkCutSheet(talkcut, model, onDismiss = closePanel)
+            Panel.TalkCut -> TalkCutSheet(talkcut, model, onDismiss = closePanel, onExpand = { panelExpanded = true })
             Panel.Speech -> SpeechSheet(
                 speech,
                 model,
