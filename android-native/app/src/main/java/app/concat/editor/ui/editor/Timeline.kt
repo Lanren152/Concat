@@ -500,7 +500,7 @@ fun Timeline(
                         }
 
                         if (outcome == Outcome.Tap) {
-                            val tapped = buttonAt(view, layout, down.position, ::xOf, this)
+                            val tapped = buttonAt(view, layout, down.position, currentSelected, ::xOf, this)
                             when (tapped) {
                                 is TimelineButton.Add -> addMedia()
                                 is TimelineButton.Cut -> transition(tapped.nextClipId)
@@ -772,6 +772,7 @@ private fun buttonAt(
     view: ProjectView,
     layout: LaneLayout,
     at: Offset,
+    selected: String?,
     x: (Double) -> Float,
     density: androidx.compose.ui.unit.Density,
 ): TimelineButton? = with(density) {
@@ -781,13 +782,13 @@ private fun buttonAt(
     // Cuts and the add tile belong to the pictures; an older project's
     // sound on this lane is not part of the picture run.
     val pictures = clips.filter { it.kind == ClipKind.Video || it.kind == ClipKind.Image }
-    // The transition buttons sit on the cuts, half over each clip.
+    // The transition buttons sit on the cuts, half over each clip. Only the
+    // cuts that draw a button take the tap.
     if (abs(at.y - main.centre) < CUT_BUTTON.toPx() / 2 + reach) {
+        val minWidth = CUT_ROOM.toPx()
         for (i in 0 until pictures.size - 1) {
-            val a = pictures[i]
-            val b = pictures[i + 1]
-            if (abs(a.end - b.start) > 1e-3) continue
-            if (abs(at.x - x(b.start)) < CUT_BUTTON.toPx() / 2 + reach / 2) return TimelineButton.Cut(b.id)
+            val cx = cutButtonX(pictures, i, selected, x, minWidth) ?: continue
+            if (abs(at.x - cx) < CUT_BUTTON.toPx() / 2 + reach / 2) return TimelineButton.Cut(pictures[i + 1].id)
         }
     }
     if (at.y < main.top - reach || at.y > main.bottom + reach) return null
@@ -807,6 +808,31 @@ private fun buttonAt(
 
 private val CUT_BUTTON = 22.dp
 private val PLUS = 40.dp
+
+/** Each clip beside a cut needs at least this much room on screen for the cut's transition button to show and take taps. */
+private val CUT_ROOM = 44.dp
+
+/**
+ * The x of the transition button on the cut before `pictures[i + 1]`, or
+ * null when that cut gets none: the clips do not touch, either is
+ * selected, or either is narrower than [minWidth] on screen. Drawing and
+ * hit testing both ask here, so a button that is not drawn is not hit.
+ */
+private fun cutButtonX(
+    pictures: List<Clip>,
+    i: Int,
+    selected: String?,
+    x: (Double) -> Float,
+    minWidth: Float,
+): Float? {
+    val a = pictures[i]
+    val b = pictures[i + 1]
+    if (abs(a.end - b.start) > 1e-3) return null
+    if (a.id == selected || b.id == selected) return null
+    val cx = x(b.start)
+    if (cx - x(a.start) < minWidth || x(b.end) - cx < minWidth) return null
+    return cx
+}
 
 /**
  * The preview of a trim drag: the clip's end moved by [delta]. On the main
@@ -1211,15 +1237,13 @@ private fun DrawScope.drawMainExtras(
         }
     }
 
-    // A transition button on every cut between two clips that touch.
+    // A transition button on every cut between two clips that touch, when both are wide enough to hold it.
     val transitions = view.clips.filter { it.kind == ClipKind.Transition }
+    val minWidth = CUT_ROOM.toPx()
     for (i in 0 until pictures.size - 1) {
-        val a = pictures[i]
-        val b = pictures[i + 1]
-        if (abs(a.end - b.start) > 1e-3) continue
-        if (a.id == selected || b.id == selected) continue
-        val cx = x(b.start)
+        val cx = cutButtonX(pictures, i, selected, x, minWidth) ?: continue
         if (cx < -20 || cx > size.width + 20) continue
+        val b = pictures[i + 1]
         val s = CUT_BUTTON.toPx()
         val has = transitions.any { it.start <= b.start + 1e-3 && it.end >= b.start - 1e-3 }
         drawRoundRect(

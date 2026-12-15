@@ -13,6 +13,9 @@ data class TalkWord(val start: Double, val end: Double, val text: String)
  */
 data class PauseMark(val after: Int, val gap: Double, val from: Double, val to: Double)
 
+/** A cut span being assembled; [padLeft]/[padRight] mark edges that came from a word and may stretch into the quiet. */
+private data class CutPiece(val from: Double, val to: Double, val padLeft: Boolean, val padRight: Boolean)
+
 /**
  * The rules behind 剪口播 (the line-reader): which words are breath, which
  * are said twice by a stumble, which pauses are long enough to trim, and
@@ -37,6 +40,9 @@ object TalkCut {
 
     /** Quiet around a word, in seconds, that makes it stand alone. */
     private const val ISOLATED = 0.12
+
+    /** How far a word-edge cut reaches into the quiet beside it to cover a breath the timestamps missed. */
+    private const val WORD_PAD = 0.06
 
     const val DEFAULT_MIN_PAUSE = 0.8
     const val DEFAULT_KEEP = 0.3
@@ -167,18 +173,69 @@ object TalkCut {
 
     /**
      * The spans to cut for the chosen [marked] units and [markedPauses],
-     * in time order, the ones that touch joined into one cut.
+     * in time order.
+     *
+     * Each chosen word is cut at its own start and end, each chosen pause
+     * at the margins already trimmed into it. Two cuts whose gap holds no
+     * kept speech are joined across the quiet between them, so the gap
+     * does not survive as a clip of its own; a kept word in the gap keeps
+     * them apart. A word edge is then stretched [WORD_PAD] into the quiet
+     * beside it (never into a kept word) to cover the breath around a
+     * word the timestamps leave outside it. A pause edge keeps its margin
+     * and is not stretched.
      */
     fun spans(words: List<TalkWord>, marked: Set<Int>, pauses: List<PauseMark>, markedPauses: Set<Int>): List<Pair<Double, Double>> {
-        val raw = mutableListOf<Pair<Double, Double>>()
+        val pieces = mutableListOf<CutPiece>()
         for (i in marked) {
             val word = words.getOrNull(i) ?: continue
-            if (word.end > word.start) raw += word.start to word.end
+            if (word.end > word.start) pieces += CutPiece(word.start, word.end, padLeft = true, padRight = true)
         }
         for (p in markedPauses) {
-            pauses.getOrNull(p)?.let { raw += it.from to it.to }
+            val pause = pauses.getOrNull(p) ?: continue
+            if (pause.to > pause.from) pieces += CutPiece(pause.from, pause.to, padLeft = false, padRight = false)
         }
-        return merge(raw)
+        if (pieces.isEmpty()) return emptyList()
+        // Speech nobody chose to cut: it bounds the bridges and the padding.
+        val kept = words.indices
+            .filter { i -> i !in marked && words[i].end > words[i].start && normalized(words[i].text).isNotEmpty() }
+            .map { words[it].start to words[it].end }
+        val joined = mutableListOf<CutPiece>()
+        for (piece in pieces.sortedBy { it.from }) {
+            val last = joined.lastOrNull()
+            if (last == null) {
+                joined += piece
+                continue
+            }
+            val gap = piece.from - last.to
+            val silentGap = kept.none { (start, end) -> end > last.to + 1e-9 && start < piece.from - 1e-9 }
+            if (gap <= 0.02 || silentGap) {
+                joined[joined.lastIndex] = CutPiece(
+                    last.from,
+                    maxOf(last.to, piece.to),
+                    last.padLeft,
+                    if (piece.to >= last.to) piece.padRight else last.padRight,
+                )
+            } else {
+                joined += piece
+            }
+        }
+        return joined.map { piece ->
+            val from = if (piece.padLeft) {
+                val bound = kept.filter { it.first < piece.from - 1e-9 }
+                    .maxOfOrNull { minOf(it.second, piece.from) } ?: 0.0
+                maxOf(0.0, piece.from - WORD_PAD, bound).coerceAtMost(piece.from)
+            } else {
+                piece.from
+            }
+            val to = if (piece.padRight) {
+                val bound = kept.filter { it.second > piece.to + 1e-9 }
+                    .minOfOrNull { maxOf(it.first, piece.to) }
+                if (bound == null) piece.to + WORD_PAD else minOf(piece.to + WORD_PAD, bound)
+            } else {
+                piece.to
+            }
+            from to to
+        }
     }
 
     /** Spans in order, the ones that touch or overlap joined into one. */

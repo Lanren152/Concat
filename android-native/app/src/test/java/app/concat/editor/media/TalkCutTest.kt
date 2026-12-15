@@ -70,11 +70,70 @@ class TalkCutTest {
         assertEquals(emptyList<PauseMark>(), TalkCut.pauses(eaten, minPause = 0.5, keep = 0.5))
     }
 
-    @Test fun spansJoinTouchingWordsAndKeepSeparateFromATrimmedPause() {
+    @Test fun spansJoinTouchingWordsAndBridgeTheQuietBeforeAPause() {
         val words = line("嗯" to 0.0, "我" to 0.4, end = 1.0) + listOf(TalkWord(2.0, 2.5, "好"))
         val pauses = listOf(PauseMark(after = 1, gap = 1.0, from = 1.3, to = 1.7))
         val spans = TalkCut.spans(words, marked = setOf(0, 1), pauses = pauses, markedPauses = setOf(0))
-        assertEquals(listOf(0.0 to 1.0, 1.3 to 1.7), spans)
+        // The marked words and the pause are joined across the quiet at 1.0-1.3; the pause's far
+        // margin stays because the pause edge is not stretched.
+        assertEquals(listOf(0.0 to 1.7), spans)
+    }
+
+    @Test fun spansBridgeABreathClusterAndPadItsWordEdges() {
+        val words = listOf(TalkWord(0.0, 0.2, "嗯"), TalkWord(0.5, 0.7, "呃"), TalkWord(1.0, 1.3, "我"))
+        val spans = TalkCut.spans(words, marked = setOf(0, 1), pauses = emptyList(), markedPauses = emptySet())
+        // The 0.3s of quiet between the two breaths goes with the cut; the word edges stretch 0.06s each,
+        // clamped to 0 and to the kept word at 1.0.
+        assertEquals(1, spans.size)
+        assertEquals(0.0, spans[0].first, 1e-9)
+        assertEquals(0.76, spans[0].second, 1e-9)
+    }
+
+    @Test fun spansKeepKeptWordsBetweenCutsAndStopPaddingAtThem() {
+        val words = listOf(
+            TalkWord(0.0, 0.2, "嗯"), TalkWord(0.3, 0.5, "我"),
+            TalkWord(0.7, 0.9, "呃"), TalkWord(1.2, 1.4, "好"),
+        )
+        val spans = TalkCut.spans(words, marked = setOf(0, 2), pauses = emptyList(), markedPauses = emptySet())
+        assertEquals(2, spans.size)
+        assertEquals(0.0, spans[0].first, 1e-9)
+        assertEquals(0.26, spans[0].second, 1e-9)
+        assertEquals(0.64, spans[1].first, 1e-9)
+        assertEquals(0.96, spans[1].second, 1e-9)
+    }
+
+    @Test fun spansBridgeAPauseToANearbyWordCutButKeepTheOuterMargin() {
+        val words = listOf(TalkWord(0.0, 0.5, "好"), TalkWord(1.4, 1.6, "嗯"), TalkWord(2.0, 2.5, "在"))
+        val pauses = listOf(PauseMark(after = 0, gap = 0.9, from = 0.8, to = 1.1))
+        val spans = TalkCut.spans(words, marked = setOf(1), pauses = pauses, markedPauses = setOf(0))
+        // The pause and the marked word are one cut; the left pause margin (0.8) stays and the
+        // word edge stretches 0.06s toward the kept word at 2.0.
+        assertEquals(1, spans.size)
+        assertEquals(0.8, spans[0].first, 1e-9)
+        assertEquals(1.66, spans[0].second, 1e-9)
+    }
+
+    @Test fun spansLeaveAPauseWithKeptWordsOnBothSidesAtItsMargins() {
+        val words = listOf(TalkWord(0.0, 0.5, "好"), TalkWord(2.0, 2.5, "在"))
+        val pauses = TalkCut.pauses(words, minPause = 0.8, keep = 0.3)
+        val spans = TalkCut.spans(words, marked = emptySet(), pauses = pauses, markedPauses = setOf(0))
+        assertEquals(listOf(0.8 to 1.7), spans)
+    }
+
+    @Test fun spansPaddingStopsAtTheNextKeptWord() {
+        val words = listOf(TalkWord(0.0, 0.2, "嗯"), TalkWord(0.24, 0.6, "我"))
+        val spans = TalkCut.spans(words, marked = setOf(0), pauses = emptyList(), markedPauses = emptySet())
+        assertEquals(1, spans.size)
+        assertEquals(0.0, spans[0].first, 1e-9)
+        assertEquals(0.24, spans[0].second, 1e-9)
+    }
+
+    @Test fun punctuationInAGapDoesNotBlockBridging() {
+        val words = listOf(TalkWord(0.0, 0.2, "嗯"), TalkWord(0.3, 0.3, "，"), TalkWord(0.4, 0.6, "呃"))
+        val spans = TalkCut.spans(words, marked = setOf(0, 2), pauses = emptyList(), markedPauses = emptySet())
+        assertEquals(1, spans.size)
+        assertEquals(0.0, spans[0].first, 1e-9)
+        assertEquals(0.66, spans[0].second, 1e-9)
     }
 
     @Test fun aSentenceReadsItsWordsJoinedWithoutSpacesBetweenChinese() {
