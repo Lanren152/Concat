@@ -287,6 +287,11 @@ shell  play false
 - 已做：句首整行合并一个焦点，念「第 N 句，mm:ss，整句：…」；词只念自身；停顿念「停顿 X 秒」；状态统一走 `stateDescription`（保留 / 已勾选剪掉）；按声音剪停顿的行同步去掉重复提示。新增 `TalkCut.lineText` 与 2 个单测。详见 `CHANGELOG.md` 0.2.93。
 - 验证：单测 50 项；真机转写、点词/点整句翻转、剪掉 2 段、按声音模式节点树核对。`stateDescription` 实际发音未耳听。
 
+## 0.2.94 剪口播出结果自动展开 + 整句读屏简化（2026-12-15）
+- 需求（用户真机反馈）：转写/检测出结果后剪口播面板应自动展开，省得每次手动点；整句读屏去掉时间与「整句」，只念「第 N 句：<整句文字>」（状态仍由 `stateDescription` 报「保留 / 已勾选剪掉」）。
+- 已做：`TalkCutSheet(onExpand)` + `EditorScreen` 的 `panelExpanded = true`，转写 Ready 或检测到停顿即展开；整句 `contentDescription` 改 `"第 N 句：$sentence"`。
+- 验证：单测 50 项；真机转写后与检测停顿后均自动展开、节点文案核对；测试工程已删。详见 `CHANGELOG.md` 0.2.94。
+
 ## 分批计划（2026-12-07）
 
 ### 批 0：验证闸门（不写代码）

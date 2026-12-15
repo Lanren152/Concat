@@ -191,3 +191,10 @@
 - 读屏顺序：第 1 句整句 → 该句各词、停顿逐个 → 第 2 句整句 → …。`media/TalkCut.kt` 新增 `lineText`，`TalkCutTest` 新增 2 个单测（中文拼接、英文补空格）。
 - 只改 Kotlin，Rust 引擎与 `.so` 未重编（沿用 0.2.92，125,224,472 bytes）。`gradlew testDebugUnitTest` 50 项全过；真机 Redmi 10X（临时工程 + 3 句 TTS 测试视频 `talkcut-a11y.mp4`，SenseVoice 转写出 2 句 10 个单字 + 2 处停顿）：`uiautomator` 核对整句节点「第 1 句，00:00，整句：你好这室内置语音测试」、词节点只念单字（「你」「好」…）、停顿节点「停顿 1.6 秒」，顺序为整句→词→停顿→下一句；点词与点整句行 `checked` 正确翻转、汇总行变「已勾选 3 段，将剪掉 4.1 秒。」；点「剪掉 2 段」后 9.3 秒→7.2 秒分三段；按声音模式 `CutRow` 文案「第 1 段停顿，00:02.07 起，长 1.0 秒」。**未耳听核对 `stateDescription` 的实际发音**（`uiautomator` 不导出该属性），节点 `content-desc` 与 `checked` 已核对。测试工程已删（首页回 6 个）；`/sdcard/Download/talkcut-a11y.mp4` 留在测试机（guard 拦截删除命令）。
 - APK 261,379,251 bytes（versionName 0.2.93，versionCode 16777821），尚未发 GitHub Release。
+
+## 0.2.94 剪口播出结果自动展开看板，整句读屏去掉时间和「整句」（2026-12-15）
+- 用户反馈（真机截图 + 读屏）：① 转写完成后剪口播面板还停在折叠高度，结果列表被挤没，要手动点展开，应自动展开；② 整句朗读「第 1 句，00:01，整句：呢不仅仅是一天的结束还是第二天最好的投资」太啰嗦，改成「第 1 句：呢不仅仅是一天的结束还是第二天最好的投资」（状态「保留 / 已勾选剪掉」不变）。
+- 自动展开：`TalkCutSheet` 新增 `onExpand` 参数，`hasResults = (mode==0 && 检测到停顿) || (mode==1 && step==Ready)`，`LaunchedEffect(hasResults)` 为真时回调；`EditorScreen` 传 `onExpand = { panelExpanded = true }`，面板切到 620dp 展开高度（转写完成、重新打开有结果的面板、按声音剪停顿检测出停顿都会展开）。
+- 读屏：整句 `contentDescription` 改为 `"第 N 句：$sentence"`，去掉 `shortTimecode` 时间和「整句」二字（`shortTimecode` 导入已删）；视觉上的序号与时间码不变。
+- 只改 Kotlin（`ui/editor/TalkCut.kt`、`EditorScreen.kt`），引擎与 `.so` 未重编。`gradlew testDebugUnitTest` 50 项全过；真机 Redmi 10X（临时工程 + `talkcut-a11y.mp4`）：转写完成后自动变展开高度（顶栏按钮变「还原面板高度」、预览收起、三句列表可见），节点文案「第 1 句：你好这室内置语音测试」；按声音剪停顿模式先折叠再点「检测停顿」，出结果后同样自动展开，行文案「第 1 段停顿，00:02.07 起，长 1.0 秒」「第 2 段停顿，00:05.26 起，长 1.1 秒」。测试工程已删（首页回 6 个）。
+- APK 261,380,167 bytes（versionName 0.2.94，versionCode 16777822），尚未发 GitHub Release。
