@@ -1383,10 +1383,13 @@ private fun toolsFor(
     val placeable = selected.placeable
     val core = buildList {
         add(back)
+        // Fixed slots across types: 1 the type's first edit (split, or the
+        // words for text), 2 timing, 3 the type's own tool, 4 delete.
         if (selected.kind == ClipKind.Text) {
             add(Tool(ConcatIcons.TextMark, "改字与样式", active = panel == Panel.TextEdit, onClick = open(Panel.TextEdit)))
+        } else {
+            add(Tool(ConcatIcons.Split, "分割片段", onClick = a.split))
         }
-        add(Tool(ConcatIcons.Split, "分割片段", onClick = a.split))
         add(Tool(ConcatIcons.Magnet, "位置与时长", active = panel == Panel.ClipTiming, onClick = open(Panel.ClipTiming)))
         when {
             sound -> add(Tool(ConcatIcons.Volume, "片段声音", active = panel == Panel.ClipAudio, onClick = open(Panel.ClipAudio)))
@@ -1399,6 +1402,9 @@ private fun toolsFor(
     }
 
     val more = buildList {
+        if (selected.kind == ClipKind.Text) {
+            add(Tool(ConcatIcons.Split, "分割片段", onClick = a.split, group = GROUP_CUT, hint = "在播放位置把这段文字切成两段。"))
+        }
         if (selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio) {
             add(Tool(ConcatIcons.SpeedConstant, "变速与曲线", active = panel == Panel.Speed, onClick = open(Panel.Speed), group = GROUP_CUT, hint = "改倍速，或选一条快慢曲线。"))
         }

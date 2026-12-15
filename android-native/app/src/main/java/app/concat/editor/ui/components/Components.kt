@@ -103,13 +103,17 @@ fun IconAction(
     tint: Color = ConcatColors.fg,
     size: Dp = 22.dp,
     box: Dp = 40.dp,
+    state: String? = null,
 ) {
     Box(
         modifier
             .size(box)
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label }
+            .semantics {
+                contentDescription = label
+                if (state != null) stateDescription = state
+            }
             .alpha(if (enabled) 1f else 0.35f),
         contentAlignment = Alignment.Center,
     ) { ConcatIcon(icon, tint = tint, size = size, label = null) }
@@ -517,6 +521,7 @@ fun ToolPanel(
     modifier: Modifier = Modifier,
     onConfirm: (() -> Unit)? = null,
     onCancel: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
     scroll: Boolean = true,
     padding: PaddingValues = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.xs),
@@ -547,6 +552,9 @@ fun ToolPanel(
             Modifier.fillMaxWidth().height(44.dp).padding(horizontal = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onBack != null) {
+                IconAction(ConcatIcons.ChevronLeft, "返回上一级", onBack, size = 20.dp, box = 36.dp)
+            }
             Text(
                 title,
                 style = ConcatType.heading,
@@ -568,6 +576,7 @@ fun ToolPanel(
                     { chrome.onToggle?.invoke() },
                     size = 20.dp,
                     box = 36.dp,
+                    state = if (chrome.expanded) "已展开" else "标准高度",
                 )
             }
             if (onCancel != null) {

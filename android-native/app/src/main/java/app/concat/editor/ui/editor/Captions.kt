@@ -4,6 +4,7 @@
 package app.concat.editor.ui.editor
 
 import android.app.Application
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -59,6 +61,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -80,13 +83,16 @@ import app.concat.editor.ConcatApplication
 import app.concat.editor.models.SherpaModels
 import app.concat.editor.ui.Palette
 import app.concat.editor.ui.components.ChoiceChip
+import app.concat.editor.ui.components.IconAction
 import app.concat.editor.ui.components.LocalPanelScope
 import app.concat.editor.ui.components.OptionRow
 import app.concat.editor.ui.components.PanelLabel
 import app.concat.editor.ui.components.StepAdjustButton
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
+import app.concat.editor.ui.icons.ConcatIcons
 import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.theme.ConcatType
 import app.concat.editor.ui.timecode
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -440,9 +446,10 @@ fun CaptionsSheet(
     }
     val at = editorUi.position
     val current = lines.indexOfLast { it.start <= at + 1e-3 }
-    var showNew by remember { mutableStateOf(false) }
-    var showStyle by remember { mutableStateOf(false) }
-    var showTidy by remember { mutableStateOf(false) }
+    // The panel opens on the sentence list; 整轨 is the sub-page for the whole track
+    // (identify/import, style, tidy), reached from the list and left with 返回.
+    var wholeTrack by remember { mutableStateOf(false) }
+    var trackTab by remember { mutableStateOf("style") }
     var editing by remember { mutableStateOf<String?>(null) }
     var timingFor by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf("") }
@@ -559,8 +566,17 @@ fun CaptionsSheet(
         if (ui.language != null && (picked?.languageHint == false || ui.language !in allowed)) captions.chooseLanguage(null)
     }
 
+    val subpage = lines.isNotEmpty() && wholeTrack && ui.step == CaptionsStep.Setup
+    BackHandler(enabled = subpage) { wholeTrack = false }
+
     CompositionLocalProvider(LocalPanelScope provides "字幕轨上的 ${lines.size} 句") {
-    ToolPanel("字幕", onClose = onDismiss, scroll = false, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+    ToolPanel(
+        if (subpage) "整轨" else "字幕",
+        onClose = onDismiss,
+        onBack = if (subpage) ({ wholeTrack = false }) else null,
+        scroll = false,
+        padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+    ) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -570,35 +586,25 @@ fun CaptionsSheet(
             }
             when (ui.step) {
                 CaptionsStep.Setup -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (lines.isNotEmpty()) {
+                    val wholeTrackPage = lines.isNotEmpty() && wholeTrack
+                    val lane = lines.firstOrNull()?.let { first -> view?.tracks?.firstOrNull { it.id == first.trackId } }
+                    val showStyle = wholeTrackPage && trackTab == "style"
+                    val showTidy = wholeTrackPage && trackTab == "tidy"
+                    val showList = lines.isNotEmpty() && !wholeTrackPage
+                    if (wholeTrackPage) {
                         ChoiceChips(
-                            listOf("list", "new", "style", "tidy"),
-                            when {
-                                showStyle -> "style"
-                                showNew -> "new"
-                                showTidy -> "tidy"
-                                else -> "list"
-                            },
-                            {
-                                when (it) {
-                                    "list" -> "字幕句子（${lines.size}）"
-                                    "new" -> "识别与导入"
-                                    "style" -> "全部字幕样式"
-                                    else -> "全部字幕整理"
-                                }
-                            },
+                            listOf("new", "style", "tidy"),
+                            trackTab,
+                            { when (it) { "new" -> "识别与导入"; "style" -> "全部字幕样式"; else -> "全部字幕整理" } },
                             { mode ->
-                                showStyle = mode == "style"
-                                showNew = mode == "new"
-                                showTidy = mode == "tidy"
-                                if (mode != "list") timingFor = null
+                                trackTab = mode
+                                timingFor = null
                             },
                         )
                     }
-                    if (showStyle && lines.isNotEmpty()) {
-                        val lane = view?.tracks?.firstOrNull { it.id == lines.first().trackId }
+                    if (showStyle) {
                         if (lane != null) CaptionStyleEditor(lane, editor)
-                    } else if (showTidy && lines.isNotEmpty()) {
+                    } else if (showTidy) {
                         CaptionTidy(
                             replacing = replacing,
                             onReplacing = { replacing = it },
@@ -612,7 +618,7 @@ fun CaptionsSheet(
                             staleCount = stale.size,
                             onRereadStale = { speech.rereadStale(editor, stale.map { it.id }) },
                         )
-                    } else if (!showNew && lines.isNotEmpty()) {
+                    } else if (showList) {
                         CaptionList(
                             lines = lines,
                             current = current,
@@ -664,6 +670,7 @@ fun CaptionsSheet(
                             onMerge = { first, second -> editor.mergeCaptions(first.id, second.id) },
                             onCutSpan = { clip -> editor.cutCaptionSpan(clip.id) },
                             onDeleteAll = { confirmDeleteAll = true },
+                            onWholeTrack = { trackTab = "style"; wholeTrack = true },
                         )
                     } else {
                         Column(
@@ -835,6 +842,7 @@ private fun ColumnScope.CaptionList(
     onMerge: (Clip, Clip) -> Unit,
     onCutSpan: (Clip) -> Unit,
     onDeleteAll: () -> Unit,
+    onWholeTrack: () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -843,6 +851,12 @@ private fun ColumnScope.CaptionList(
             fontSize = 12.sp,
             modifier = Modifier.weight(1f),
         )
+        TextButton(
+            onClick = onWholeTrack,
+            modifier = Modifier.semantics { contentDescription = "整轨：全部字幕的样式、整理与识别导入" },
+        ) {
+            Text("整轨", fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics {})
+        }
         TextButton(
             onClick = onDeleteAll,
             modifier = Modifier.semantics { contentDescription = "删除全部 ${lines.size} 句字幕" },
@@ -1307,13 +1321,28 @@ private fun TidyRow(title: String, hint: String, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FontPickerDialog(families: List<String>, selected: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        title = { Text("字体") },
-        text = {
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = ConcatColors.launchPanel,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().fillMaxHeight(0.72f).verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp).padding(bottom = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "字体",
+                    style = ConcatType.heading,
+                    color = ConcatColors.fg,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                IconAction(ConcatIcons.Check, "完成", onDismiss, size = 20.dp, box = 40.dp)
+            }
             if (families.isEmpty()) {
                 Text("正在读取字体…", color = Palette.muted, fontSize = 13.sp)
             } else {
@@ -1327,6 +1356,6 @@ fun FontPickerDialog(families: List<String>, selected: String, onPick: (String) 
                     )
                 }
             }
-        },
-    )
+        }
+    }
 }
