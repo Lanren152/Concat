@@ -184,3 +184,10 @@
 - 测试：`concat-doc` 新增 `a_cut_a_hair_inside_a_clip_edge_splits_cleanly`（切点距接缝 5ms 的起点侧与终点侧各一例，断言切后片段区间），`cargo test -p concat-doc` 全过（lib 84、commands 71、model_rules 24 等）。`gradlew testDebugUnitTest` 48 项全过。
 - 真机（Redmi 10X，新工程导入 1:20 测试视频，在 40 秒处分割；推入 48 字节 SRT `00:00:40,005 --> 00:00:41,500` 并在字幕面板导入，得到起点 40.005 秒的字幕一句；点该句「连同视频剪掉」）：0.2.92 剪掉成功、无报错，全长 1:20→1:18.5，素材一 [0, 40] 40 秒、素材二 [40, 1:18.5] 38.5 秒（40.005 起点与 40 接缝间 5ms 边角随剪段去掉）。随后画布手柄右拉回拉正常（素材一 40→40.9 秒、素材二 38.5→37.6 秒，总长 1:18.5 不变）。测试工程已用 App 内菜单删除；测试机 `/sdcard/Download/boundary.srt`（48 字节）未清；用户工程未动。
 - APK 261,378,527 bytes（versionName 0.2.92，versionCode 16777820），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.92/Concat-0.2.92.apk`。未测：用户那些工程里下一次剪口播（复现得靠与接缝只差几毫秒的随机剪点，真机用 5ms SRT 构造验证）。
+
+## 0.2.93 剪口播转写列表读屏：整句一个焦点，词和停顿只念自己（2026-12-15）
+- 用户反馈：剪口播转写后每个字都是一个焦点（这点接受），但每个字还重复念同一段提示（「保留，点按剪掉 / 已勾选剪掉，点按保留」，再叠加复选框状态）；要求去掉重复提示，每一段（整句）做成第一层焦点，段内每个字是第二层焦点。
+- 改 `ui/editor/TalkCut.kt`：句首整行（序号 + 时间 + 「整句」胶囊）合并为一个 `toggleable` 焦点，`contentDescription = "第 N 句，mm:ss，整句：<整句文字>"`（时间用 `shortTimecode`，文字走新 `TalkCut.lineText(words, first, last)`：中文词直接拼接，相邻英文/数字之间补空格）；`WordPiece` 只念词本身（`word.text.trim()`，标点仍不占焦点）；`PauseChip` 念「停顿 X 秒」；三处状态改 `stateDescription`（「保留」/「已勾选剪掉」），去掉「点按剪掉 / 点按保留」与词上的「第 N 句」前缀。按声音剪停顿模式的 `CutRow` 同样去掉重复提示并改 `stateDescription`。
+- 读屏顺序：第 1 句整句 → 该句各词、停顿逐个 → 第 2 句整句 → …。`media/TalkCut.kt` 新增 `lineText`，`TalkCutTest` 新增 2 个单测（中文拼接、英文补空格）。
+- 只改 Kotlin，Rust 引擎与 `.so` 未重编（沿用 0.2.92，125,224,472 bytes）。`gradlew testDebugUnitTest` 50 项全过；真机 Redmi 10X（临时工程 + 3 句 TTS 测试视频 `talkcut-a11y.mp4`，SenseVoice 转写出 2 句 10 个单字 + 2 处停顿）：`uiautomator` 核对整句节点「第 1 句，00:00，整句：你好这室内置语音测试」、词节点只念单字（「你」「好」…）、停顿节点「停顿 1.6 秒」，顺序为整句→词→停顿→下一句；点词与点整句行 `checked` 正确翻转、汇总行变「已勾选 3 段，将剪掉 4.1 秒。」；点「剪掉 2 段」后 9.3 秒→7.2 秒分三段；按声音模式 `CutRow` 文案「第 1 段停顿，00:02.07 起，长 1.0 秒」。**未耳听核对 `stateDescription` 的实际发音**（`uiautomator` 不导出该属性），节点 `content-desc` 与 `checked` 已核对。测试工程已删（首页回 6 个）；`/sdcard/Download/talkcut-a11y.mp4` 留在测试机（guard 拦截删除命令）。
+- APK 261,379,251 bytes（versionName 0.2.93，versionCode 16777821），尚未发 GitHub Release。
