@@ -271,6 +271,17 @@ shell  play false
 6. 未做：变速曲线/倒放/其他轨的回拉，拖动到源边界手感的实机验证（单测覆盖），真 TalkBack 朗读拖动预览。
 7. 真机与发布记录见 `CHANGELOG.md` 0.2.91。
 
+## 0.2.92 剪段端点落在片段接缝 1/60 秒内不再报 Overlap（2026-12-15）
+
+用户截图：编辑中弹出 `That edit would leave the project broken: c116: Overlap { with: c184 }.`；与 0.2.91 回拉无关，来自 `cutRange`（剪口播两模式 / 字幕「连同视频剪掉」）。
+
+1. ✅ 引擎 `cut_range`：切分余量 `MIN_LEN`→0，任何严格在片段内的刻度都切开；切点离边缘不足 `MIN_LEN` 的边角头片/尾片随剪段丢掉，跨边界片段不再与左移后的片段重叠。
+2. ✅ `concat-doc` 新增 `a_cut_a_hair_inside_a_clip_edge_splits_cleanly`（接缝后 5ms / 接缝前 5ms 两侧），`cargo test -p concat-doc` 全过；4000 组随机 trim 批量无 Overlap（临时测试已删）。
+3. ✅ 引擎重建（build-rust.sh release arm64，10 分钟），`libconcat_mobile.so` 更新；Kotlin 无改动，版本 0.2.92。
+4. ✅ 真机：40 秒分割 + 40.005 秒 SRT 字幕「连同视频剪掉」→ 成功，1:20→1:18.5，素材一 40 秒、素材二 38.5 秒；回拉正常；测试工程已删。
+5. 未测：用户工程下次剪口播（用 5ms SRT 构造等价边界场景验证）。
+6. 真机与发布记录见 `CHANGELOG.md` 0.2.92。
+
 ## 分批计划（2026-12-07）
 
 ### 批 0：验证闸门（不写代码）

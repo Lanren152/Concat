@@ -177,3 +177,10 @@
   - 退出工程重开，回拉结果已保存（39.5 / 40.5）。
   - 测试工程已用 App 内菜单删除；用户工程未打开未改动。
 - APK 261,376,555 bytes（versionName 0.2.91，versionCode 16777819），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.91/Concat-0.2.91.apk`。未测：拖到素材源边界/邻段 1/60 秒地板时的实机手感（单测覆盖）；变速曲线/倒放片段在真机不回拉；其他轨不回拉；真 TalkBack 下拖动预览朗读。
+
+## 0.2.92 剪段端点落在片段接缝 1/60 秒内不再报 Overlap（2026-12-15）
+- 用户反馈（截图）：编辑中弹出英文提示 `That edit would leave the project broken: c116: Overlap { with: c184 }.`。根因：`cutRange`（剪口播的两种模式、字幕「连同视频剪掉」都走它，`EditorViewModel.cutRanges` / `cutCaption`）把剪段转成整条批处理时，若 `from`/`to` 落在任一轨某片段起点或终点 ±1/60 秒以内，引擎 `cut_range` 里的 `split_one(id, at, MIN_LEN.dur())` 因 `MIN_LEN` 余量拒绝切开，原片段仍跨着边界；随后 `to` 之后的片段整体左移 `span`，与未切开的片段重叠，提交校验报 Overlap 并把整次剪段撤销。剪口播面板点「剪掉 N 段」后立即关闭并清掉勾选，所以失败只表现为回到主界面弹一条英文提示。与 0.2.91 的回拉无关（4000 组随机 trim 批量验证无 Overlap）。
+- 修复（引擎 `src/crates/concat-doc/src/commands/clips.rs` `cut_range`）：切分改用零余量 `TickDur::ZERO`，任何严格在片段内部的刻度都能切开；切点离片段边缘不足 `MIN_LEN` 的边角小片同时丢掉（`from` 左侧产生的头片、`to` 右侧产生的尾片），不留碎屑也不产生重叠；其余取走中间、左移后续的逻辑不变。只改引擎，Kotlin 无改动（`src/Cargo.toml` / `Cargo.lock` 版本号 0.2.92）；引擎用 `./build-rust.sh release aarch64-linux-android` 重建（10 分钟），`libconcat_mobile.so` 125,224,472 bytes（原 0.2.88 的 125,225,256）。
+- 测试：`concat-doc` 新增 `a_cut_a_hair_inside_a_clip_edge_splits_cleanly`（切点距接缝 5ms 的起点侧与终点侧各一例，断言切后片段区间），`cargo test -p concat-doc` 全过（lib 84、commands 71、model_rules 24 等）。`gradlew testDebugUnitTest` 48 项全过。
+- 真机（Redmi 10X，新工程导入 1:20 测试视频，在 40 秒处分割；推入 48 字节 SRT `00:00:40,005 --> 00:00:41,500` 并在字幕面板导入，得到起点 40.005 秒的字幕一句；点该句「连同视频剪掉」）：0.2.92 剪掉成功、无报错，全长 1:20→1:18.5，素材一 [0, 40] 40 秒、素材二 [40, 1:18.5] 38.5 秒（40.005 起点与 40 接缝间 5ms 边角随剪段去掉）。随后画布手柄右拉回拉正常（素材一 40→40.9 秒、素材二 38.5→37.6 秒，总长 1:18.5 不变）。测试工程已用 App 内菜单删除；测试机 `/sdcard/Download/boundary.srt`（48 字节）未清；用户工程未动。
+- APK 261,378,527 bytes（versionName 0.2.92，versionCode 16777820），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.92/Concat-0.2.92.apk`。未测：用户那些工程里下一次剪口播（复现得靠与接缝只差几毫秒的随机剪点，真机用 5ms SRT 构造验证）。
