@@ -930,19 +930,19 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
-     * One end of a clip dragged by [delta] seconds: `trimClip`, the lane
-     * left as it is. On the main lane a pull past the neighbour rolls the
-     * cut (the neighbour yields the same amount, total unchanged) when the
-     * source still holds what the clip would gain, one undo for both trims.
+     * One end of a clip dragged by [delta] seconds: `trimClip`. On the main
+     * lane the trim ripples — the clip keeps its start, and what starts at
+     * or after its old end moves by the same amount, so a split clip can be
+     * lengthened from its own source spare without shortening or covering
+     * the clip beside it. Elsewhere the trim stops at the neighbour.
      */
     fun trim(clipId: String, edge: String, delta: Double) {
         change("裁剪") {
             val view = _ui.value.view ?: return@change null
             val clip = view.clip(clipId) ?: return@change null
-            val steps = MainTrim.plan(view, clip, edge).steps(clip, edge, delta)
-            if (steps.isEmpty()) return@change null
-            val ops = steps.map { Commands.trimClip(it.clipId, it.edge, it.delta, ripple = false) }
-            apply(if (ops.size == 1) ops[0] else Commands.batch(ops))
+            val plan = MainTrim.plan(view, clip, edge)
+            val step = plan.steps(clip, edge, delta).firstOrNull() ?: return@change null
+            apply(Commands.trimClip(step.clipId, step.edge, step.delta, ripple = plan.ripple))
         }
     }
 

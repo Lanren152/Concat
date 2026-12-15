@@ -94,10 +94,11 @@ private data class DragPreview(
     /** Display row; `rows` for a new lane below the last one (in front of all). */
     val row: Int,
     val snappedAt: Double?,
-    /** While a trim rolls the cut on the main lane: the neighbour yielding its edge, where it now sits. */
-    val partnerId: String? = null,
-    val partnerStart: Double = 0.0,
-    val partnerDuration: Double = 0.0,
+    /** Where the preview strip's source starts, when a head trim moves it. */
+    val sourceStart: Double? = null,
+    /** With a ripple trim: every clip starting at or after this time moves by [shiftBy]. */
+    val shiftFrom: Double? = null,
+    val shiftBy: Double = 0.0,
 )
 
 /** One lane on screen: which track, where, how tall, and whether it is the main one. */
@@ -447,11 +448,25 @@ fun Timeline(
                                 val limited = wanted != raw
                                 if (limited && !atLimit) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 atLimit = limited
-                                val moving = if (edge == "start") chosen.start + raw else chosen.end + raw
+                                // A ripple trim keeps the clip's start and moves its end:
+                                // the tail follows the finger, the head's drag grows or
+                                // shrinks the end the opposite way.
+                                val moving = when {
+                                    !plan.ripple -> if (edge == "start") chosen.start + raw else chosen.end + raw
+                                    edge == "end" -> chosen.end + raw
+                                    else -> chosen.end - raw
+                                }
                                 val snapped = snap(listOf(moving), chosen.id, scale, from)
                                 if (snapped != null && snapped.first != lastSnap) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 lastSnap = snapped?.first
-                                delta = snapped?.let { (point, _) -> (point - if (edge == "start") chosen.start else chosen.end).coerceIn(low, high) } ?: raw
+                                delta = snapped?.let { (point, _) ->
+                                    val d = when {
+                                        !plan.ripple -> point - if (edge == "start") chosen.start else chosen.end
+                                        edge == "end" -> point - chosen.end
+                                        else -> chosen.end - point
+                                    }
+                                    d.coerceIn(low, high)
+                                } ?: raw
                                 drag = trimPreview(chosen, edge, delta, plan, row, snapped?.first)
                             }
                             drag = null
@@ -626,9 +641,12 @@ fun Timeline(
                 )
                 for (clip in view.clips) {
                     if (clip.trackId != row.trackId) continue
-                    val beingMoved = moving?.clipId == clip.id || moving?.partnerId == clip.id
+                    val moving = moving
+                    val shifted = moving?.shiftFrom?.takeIf { clip.id != moving.clipId && abs(moving.shiftBy) > 1e-4 && clip.start >= it - 1e-4 }
+                    val start = clip.start + (if (shifted != null) moving.shiftBy else 0.0)
+                    val beingMoved = moving?.clipId == clip.id
                     drawClip(
-                        measurer, glyphs, media, projectPath, view, clip, x(clip.start), x(clip.end), row,
+                        measurer, glyphs, media, projectPath, view, clip, x(start), x(start + clip.duration), row,
                         alpha = if (beingMoved) 0.3f else 1f,
                         quick = quickNow,
                     )
@@ -667,21 +685,13 @@ fun Timeline(
                     }
                     val left = x(moving.start)
                     val right = x(moving.start + moving.duration)
-                    drawClip(measurer, glyphs, media, projectPath, view, clip, left, right, row, alpha = 0.92f, quick = quickNow)
+                    val shown = clip.copy(
+                        start = moving.start,
+                        duration = moving.duration,
+                        sourceStart = moving.sourceStart ?: clip.sourceStart,
+                    )
+                    drawClip(measurer, glyphs, media, projectPath, view, shown, left, right, row, alpha = 0.92f, quick = quickNow)
                     drawSelection(measurer, clip.copy(start = moving.start, duration = moving.duration), left, right, row, 1f, quickNow)
-                    moving.partnerId?.let { partnerId ->
-                        view.clip(partnerId)?.let { partner ->
-                            // A roll previews the neighbour at its trimmed size too,
-                            // its strip starting where its head now starts.
-                            val head = max(0.0, moving.partnerStart - partner.start) * partner.speed
-                            val trimmed = if (head > 1e-4) partner.copy(sourceStart = partner.sourceStart + head) else partner
-                            drawClip(
-                                measurer, glyphs, media, projectPath, view, trimmed,
-                                x(moving.partnerStart), x(moving.partnerStart + moving.partnerDuration), row,
-                                alpha = 0.92f, quick = quickNow,
-                            )
-                        }
-                    }
                 }
                 moving.snappedAt?.let { at ->
                     drawLine(ConcatColors.accent, Offset(x(at), RULER.toPx()), Offset(x(at), size.height), strokeWidth = 1.dp.toPx())
@@ -799,30 +809,30 @@ private val CUT_BUTTON = 22.dp
 private val PLUS = 40.dp
 
 /**
- * The preview of a trim drag: the clip's end moved by [delta], and while
- * the drag rolls the cut on the main lane the neighbour yielding its edge.
+ * The preview of a trim drag: the clip's end moved by [delta]. On the main
+ * lane the clip keeps its start, a head trim moves the source window
+ * instead, and everything starting at or after the clip's old end shifts
+ * by the same amount as the end (the lane ripples behind the trim).
  */
 private fun trimPreview(chosen: Clip, edge: String, delta: Double, plan: TrimPlan, row: Int, snappedAt: Double?): DragPreview {
-    val roll = plan.partner
-    val extending = if (edge == "start") delta < 0 else delta > 0
-    if (roll == null || !extending || abs(delta) <= plan.gap + 1e-4) {
-        return if (edge == "start") {
-            DragPreview(chosen.id, chosen.start + delta, chosen.duration - delta, row, snappedAt)
-        } else {
-            DragPreview(chosen.id, chosen.start, chosen.duration + delta, row, snappedAt)
-        }
+    if (plan.ripple) {
+        val speed = chosen.speed.coerceAtLeast(1e-6)
+        val shift = if (edge == "end") delta else -delta
+        return DragPreview(
+            chosen.id,
+            chosen.start,
+            if (edge == "start") chosen.duration - delta else chosen.duration + delta,
+            row,
+            snappedAt,
+            sourceStart = if (edge == "start") chosen.sourceStart + delta * speed else null,
+            shiftFrom = chosen.end,
+            shiftBy = shift,
+        )
     }
-    val extra = abs(delta) - plan.gap
     return if (edge == "start") {
-        DragPreview(
-            chosen.id, chosen.start + delta, chosen.duration - delta, row, snappedAt,
-            partnerId = roll.id, partnerStart = roll.start, partnerDuration = roll.duration - extra,
-        )
+        DragPreview(chosen.id, chosen.start + delta, chosen.duration - delta, row, snappedAt)
     } else {
-        DragPreview(
-            chosen.id, chosen.start, chosen.duration + delta, row, snappedAt,
-            partnerId = roll.id, partnerStart = roll.start + extra, partnerDuration = roll.duration - extra,
-        )
+        DragPreview(chosen.id, chosen.start, chosen.duration + delta, row, snappedAt)
     }
 }
 

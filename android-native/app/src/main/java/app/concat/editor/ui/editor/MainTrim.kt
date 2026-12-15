@@ -17,56 +17,36 @@ internal const val MIN_CLIP_LENGTH = 1.0 / 60
 data class TrimStep(val clipId: String, val edge: String, val delta: Double)
 
 /**
- * A trim drag on one end of a clip: how far the handle may go, and the
- * neighbour that gives way once the drag rolls the cut on the main lane.
+ * A trim drag on one end of a clip: how far the handle may go, and whether
+ * the main lane ripples behind it.
  *
- * The main lane stays packed (0.2.88), so a split clip can be lengthened
- * again: pulling its head left, or the clip before it tail right, first
- * fills any gap and then moves the cut itself — the neighbour shortens by
- * the same amount and the total stays put. The source limits are the
- * engine's own: a constant forward pace has [Clip.sourceStart] seconds
- * before it and the rest of the file after it; without that spare the
- * handle stops at the neighbour.
+ * On the main lane the trim ripples: lengthening a clip by δ — its tail
+ * pulled right or its head pulled left — moves everything that starts at or
+ * after the clip's old end later by δ, and shortening it pulls them earlier
+ * to stay packed. The clip keeps its own timeline start, so a head pulled
+ * left shows earlier source and grows the end; the clip before never
+ * changes and no gap is needed. The source limits are the engine's own: a
+ * constant forward pace has [Clip.sourceStart] seconds before it and the
+ * rest of the file after it. Off the main lane the trim stops at the
+ * neighbour.
  */
 data class TrimPlan(
     /** Signed seconds the handle may move: negative left, positive right. */
     val low: Double,
     val high: Double,
-    /** Room to the neighbour before the cut itself moves, ≥ 0. */
-    val gap: Double,
-    /** The neighbour that yields once the drag passes [gap]; null when none or it cannot yield. */
-    val partner: Clip?,
+    /** Whether the engine ripples the lane (and the linked lanes) behind this trim. */
+    val ripple: Boolean,
 ) {
-    /**
-     * What the engine must trim for a drag of [delta] seconds on [clip]'s
-     * [edge]: the clip itself, and when the drag passes the gap the
-     * neighbour too, in the order the engine must apply them (the yielding
-     * edge moves first so the lengthening trim finds the room).
-     */
+    /** What the engine must trim for a drag of [delta] seconds on [clip]'s [edge]. */
     fun steps(clip: Clip, edge: String, delta: Double): List<TrimStep> {
         if (high < low) return emptyList()
         val d = delta.coerceIn(low, high)
         if (abs(d) <= 1e-4) return emptyList()
-        val roll = partner
-        val extending = if (edge == "start") d < 0 else d > 0
-        if (roll == null || !extending) return listOf(TrimStep(clip.id, edge, d))
-        if (abs(d) <= gap + 1e-4) {
-            // A short pull only fills the gap (the engine also stops a
-            // plain trim at the neighbour if the gap is a hair short).
-            val filled = if (d < 0) max(d, -gap) else min(d, gap)
-            if (abs(filled) <= 1e-4) return emptyList()
-            return listOf(TrimStep(clip.id, edge, filled))
-        }
-        val extra = abs(d) - gap
-        return if (edge == "start") {
-            listOf(TrimStep(roll.id, "end", -extra), TrimStep(clip.id, "start", d))
-        } else {
-            listOf(TrimStep(roll.id, "start", extra), TrimStep(clip.id, "end", d))
-        }
+        return listOf(TrimStep(clip.id, edge, d))
     }
 }
 
-/** Where a trim handle may go, and whether pulling it past the neighbour rolls the cut. */
+/** Where a trim handle may go, and whether the trim ripples the main lane. */
 object MainTrim {
     fun plan(view: ProjectView, clip: Clip, edge: String): TrimPlan {
         val lane = view.clips.filter { it.trackId == clip.trackId && it.id != clip.id }
@@ -74,52 +54,37 @@ object MainTrim {
         val mediaLength = view.mediaOf(clip)?.duration
         val speed = clip.speed.coerceAtLeast(1e-6)
         val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
-        // Rolling needs the lengthening clip's source window exact: only a
-        // constant forward pace has a spare the Kotlin side can name the
-        // way the engine's limits do. A curved or odd pace stops at the neighbour.
-        val linear = footage && clip.speedCurve.isEmpty() && clip.speed > 1e-6
         val onMain = clip.trackId == mainId
         return if (edge == "start") {
-            val previous = lane.filter { it.end <= clip.start + 1e-6 }.maxByOrNull { it.end }
-            val previousEnd = previous?.end ?: 0.0
-            val gap = (clip.start - previousEnd).coerceAtLeast(0.0)
-            var low = previousEnd - clip.start
-            if (footage) low = max(low, -clip.sourceStart / speed)
-            var partner: Clip? = null
-            if (onMain && linear && previous != null) {
-                val floor = previous.duration - MIN_CLIP_LENGTH
-                val spare = clip.sourceStart / speed
-                val reach = min(gap + floor, spare)
-                if (floor > 1e-4 && reach > gap + 1e-4) {
-                    low = min(low, -reach)
-                    partner = previous
-                }
+            var low: Double
+            if (onMain) {
+                // The clip's start stays put; pulling the head left shows
+                // earlier source for as long as the file has it.
+                low = if (footage) -clip.sourceStart / speed else -Double.MAX_VALUE
+            } else {
+                val previous = lane.filter { it.end <= clip.start + 1e-6 }.maxByOrNull { it.end }
+                val previousEnd = previous?.end ?: 0.0
+                low = previousEnd - clip.start
+                if (footage) low = max(low, -clip.sourceStart / speed)
             }
-            TrimPlan(low, clip.duration - MIN_CLIP_LENGTH, gap, partner)
+            TrimPlan(low, clip.duration - MIN_CLIP_LENGTH, onMain)
         } else {
-            val next = lane.filter { it.start >= clip.end - 1e-6 }.minByOrNull { it.start }
-            val nextStart = next?.start
-            val gap = if (next != null) (next.start - clip.end).coerceAtLeast(0.0) else 0.0
-            var high = (nextStart ?: Double.MAX_VALUE) - clip.end
-            if (footage && mediaLength != null) {
-                high = min(high, (mediaLength - clip.sourceStart) / speed - clip.duration)
+            var high: Double
+            if (onMain) {
+                high = if (footage && mediaLength != null) {
+                    (mediaLength - clip.sourceStart) / speed - clip.duration
+                } else {
+                    Double.MAX_VALUE
+                }
+            } else {
+                val next = lane.filter { it.start >= clip.end - 1e-6 }.minByOrNull { it.start }
+                high = (next?.start ?: Double.MAX_VALUE) - clip.end
+                if (footage && mediaLength != null) {
+                    high = min(high, (mediaLength - clip.sourceStart) / speed - clip.duration)
+                }
             }
             high = max(0.0, high)
-            var partner: Clip? = null
-            if (onMain && linear && next != null) {
-                val floor = next.duration - MIN_CLIP_LENGTH
-                val spare = if (mediaLength == null) {
-                    Double.MAX_VALUE
-                } else {
-                    (mediaLength - clip.sourceStart) / speed - clip.duration
-                }
-                val reach = min(gap + floor, spare)
-                if (floor > 1e-4 && reach > gap + 1e-4) {
-                    high = max(high, reach)
-                    partner = next
-                }
-            }
-            TrimPlan(-(clip.duration - MIN_CLIP_LENGTH), high, gap, partner)
+            TrimPlan(-(clip.duration - MIN_CLIP_LENGTH), high, onMain)
         }
     }
 }
