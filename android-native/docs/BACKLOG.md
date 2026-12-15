@@ -292,6 +292,12 @@ shell  play false
 - 已做：`TalkCutSheet(onExpand)` + `EditorScreen` 的 `panelExpanded = true`，转写 Ready 或检测到停顿即展开；整句 `contentDescription` 改 `"第 N 句：$sentence"`。
 - 验证：单测 50 项；真机转写后与检测停顿后均自动展开、节点文案核对；测试工程已删。详见 `CHANGELOG.md` 0.2.94。
 
+## 0.2.95 主轨裁剪改为顺延（取代滚动回拉）（2026-12-15）
+- 需求（用户反馈）：分割后的片段拖长（第一段尾右拉 / 第二段头左拉）仍做不到，而且会盖到/吃掉另一段；0.2.91 的滚动裁剪（邻段让位、总长不变）不认。用户确认的规则：顺延——拖长哪段就只加长哪段，后面的片段整体往后挪，前一段不动，中间不留空，也不削短任何片段；缩短反过来，后面的整体往前贴紧；上限只看原片余量。
+- 已做：`MainTrim.plan` 去掉 gap/partner/两步 batch，只留 `low`/`high`/`ripple`；`EditorViewModel.trim` 直接发一条 `Commands.trimClip(ripple = plan.ripple)`（主轨 true，其他轨仍 false）。主轨片段起点固定，尾右拉缩短/头左拉延长均走引擎原有 ripple 裁剪（旧结尾之后的片段按 δ 平移，联动其他轨）；`Timeline.trimPreview` 预览被拖片段的新时长/源起点并同步平移后续片段，主轨手柄拖动时吸附改为跟移动的右端；非主轨行为不变。
+- 验证：`gradlew testDebugUnitTest` 50 项全过（`MainTrimTest` 12 项重写）；模拟器 hapi-a36（debug 内存引擎）：9 秒视频 4 秒分割后，面板 结尾+/开头+、拖素材二头左 0.5 秒、拖素材一尾右 0.5 秒、拖素材一头右（缩短）0.5 秒，区间与总长全部符合顺延规则，另一段内容/时长不动；真机未测（引擎未重编，沿用 0.2.92）。详见 `CHANGELOG.md` 0.2.95。
+
+
 ## 分批计划（2026-12-07）
 
 ### 批 0：验证闸门（不写代码）
