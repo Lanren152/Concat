@@ -52,6 +52,18 @@ object TalkCut {
 
     fun isPunctuation(text: String): Boolean = normalized(text).isEmpty()
 
+    /** The words of one transcribed sentence joined into one readable line. */
+    fun lineText(words: List<TalkWord>, first: Int, last: Int): String = buildString {
+        for (i in first..last) {
+            val part = words.getOrNull(i)?.text?.trim().orEmpty()
+            if (part.isEmpty()) continue
+            if (isNotEmpty() && asciiLetterOrDigit(last()) && asciiLetterOrDigit(part.first())) append(' ')
+            append(part)
+        }
+    }
+
+    private fun asciiLetterOrDigit(c: Char): Boolean = c.code < 128 && c.isLetterOrDigit()
+
     /** The pauses of the transcript: gaps of at least [minPause] seconds, trimmed by [keep] at each side. */
     fun pauses(words: List<TalkWord>, minPause: Double, keep: Double): List<PauseMark> {
         val out = mutableListOf<PauseMark>()

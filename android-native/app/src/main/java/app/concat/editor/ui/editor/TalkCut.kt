@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -44,6 +45,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,6 +65,7 @@ import app.concat.editor.ui.components.LocalPanelScope
 import app.concat.editor.ui.components.ToggleChip
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.shortTimecode
 import app.concat.editor.ui.timecode
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -507,9 +510,9 @@ private fun CutRow(index: Int, cut: Pair<Double, Double>, on: Boolean, fps: Doub
         Modifier.fillMaxWidth().clip(shape)
             .background(if (on) ConcatColors.danger.copy(alpha = 0.16f) else ConcatColors.raised)
             .toggleable(value = on, role = Role.Checkbox, onValueChange = { onToggle() })
-            .semantics {
-                contentDescription = "第 ${index + 1} 段停顿，${timecode(cut.first, fps)} 起，长 %.1f 秒".format(length) +
-                    if (on) "，已勾选剪掉，点按保留" else "，保留，点按剪掉"
+            .semantics(mergeDescendants = true) {
+                contentDescription = "第 ${index + 1} 段停顿，${timecode(cut.first, fps)} 起，长 %.1f 秒".format(length)
+                stateDescription = if (on) "已勾选剪掉" else "保留"
             }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -629,29 +632,47 @@ private fun ColumnScope.TranscriptMode(
             ) {
                 itemsIndexed(ui.lines, key = { index, _ -> index }) { lineIndex, line ->
                     val allMarked = (line.first..line.last).all { it in ui.marked }
+                    val sentence = remember(ui.words, line) { TalkCut.lineText(ui.words, line.first, line.last) }
                     Column(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                             .background(ConcatColors.raised.copy(alpha = 0.55f))
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("${lineIndex + 1}", color = Palette.muted, fontSize = 11.sp, modifier = Modifier.width(20.dp))
-                            Text(timecode(line.start, fps), color = Palette.muted, fontSize = 11.sp)
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                .toggleable(value = allMarked, role = Role.Checkbox) { talk.toggleLine(line) }
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "第 ${lineIndex + 1} 句，${shortTimecode(line.start)}，整句：$sentence"
+                                    stateDescription = if (allMarked) "已勾选剪掉" else "保留"
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "${lineIndex + 1}",
+                                color = Palette.muted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.width(20.dp).clearAndSetSemantics {},
+                            )
+                            Text(
+                                timecode(line.start, fps),
+                                color = Palette.muted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
                             Spacer(Modifier.weight(1f))
-                            LineToggle(lineIndex + 1, allMarked) { talk.toggleLine(line) }
+                            LineToggle(allMarked)
                         }
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                             for (wordIndex in line.first..line.last) {
                                 WordPiece(
                                     ui.words[wordIndex],
-                                    lineIndex + 1,
                                     wordIndex in ui.marked,
                                 ) { talk.toggleWord(wordIndex) }
                                 pausesAfter[wordIndex]?.let { pauseIndex ->
                                     PauseChip(
                                         ui.pauses[pauseIndex],
-                                        lineIndex + 1,
                                         pauseIndex in ui.markedPauses,
                                     ) { talk.togglePause(pauseIndex) }
                                 }
@@ -685,17 +706,15 @@ private fun ColumnScope.TranscriptMode(
     }
 }
 
+/** The visual pill of the sentence row; the whole row carries the focus and the toggle. */
 @Composable
-private fun LineToggle(lineNumber: Int, all: Boolean, onToggle: () -> Unit) {
+private fun LineToggle(all: Boolean) {
     val shape = RoundedCornerShape(14.dp)
     Box(
         Modifier.height(30.dp).clip(shape)
             .background(if (all) ConcatColors.accentSoft else ConcatColors.raised)
             .border(1.dp, if (all) ConcatColors.accent else Color.Transparent, shape)
-            .toggleable(value = all, role = Role.Checkbox, onValueChange = { onToggle() })
-            .semantics {
-                contentDescription = "第 $lineNumber 句，整句" + if (all) "，已勾选剪掉，点按保留" else "，保留，点按剪掉"
-            }
+            .clearAndSetSemantics {}
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -703,13 +722,12 @@ private fun LineToggle(lineNumber: Int, all: Boolean, onToggle: () -> Unit) {
             "整句",
             color = if (all) ConcatColors.accent else ConcatColors.fg,
             fontSize = 12.sp,
-            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }
 
 @Composable
-private fun WordPiece(word: TalkWord, lineNumber: Int, marked: Boolean, onToggle: () -> Unit) {
+private fun WordPiece(word: TalkWord, marked: Boolean, onToggle: () -> Unit) {
     if (TalkCut.isPunctuation(word.text)) {
         Text(
             word.text,
@@ -725,9 +743,9 @@ private fun WordPiece(word: TalkWord, lineNumber: Int, marked: Boolean, onToggle
         Modifier.padding(1.dp).clip(shape)
             .background(if (marked) ConcatColors.danger.copy(alpha = 0.18f) else Color.Transparent)
             .toggleable(value = marked, role = Role.Checkbox, onValueChange = { onToggle() })
-            .semantics {
-                contentDescription = "第 $lineNumber 句「${word.text.trim()}」" +
-                    if (marked) "，已勾选剪掉，点按保留" else "，保留，点按剪掉"
+            .semantics(mergeDescendants = true) {
+                contentDescription = word.text.trim()
+                stateDescription = if (marked) "已勾选剪掉" else "保留"
             }
             .padding(horizontal = 3.dp, vertical = 8.dp),
     ) {
@@ -742,16 +760,16 @@ private fun WordPiece(word: TalkWord, lineNumber: Int, marked: Boolean, onToggle
 }
 
 @Composable
-private fun PauseChip(pause: PauseMark, lineNumber: Int, selected: Boolean, onToggle: () -> Unit) {
+private fun PauseChip(pause: PauseMark, selected: Boolean, onToggle: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     Box(
         Modifier.padding(horizontal = 2.dp, vertical = 4.dp).clip(shape)
             .background(if (selected) ConcatColors.accentSoft else ConcatColors.raised)
             .border(1.dp, if (selected) ConcatColors.accent else ConcatColors.lineStrong, shape)
             .toggleable(value = selected, role = Role.Checkbox, onValueChange = { onToggle() })
-            .semantics {
-                contentDescription = "停顿 %.1f 秒".format(pause.gap) +
-                    if (selected) "，已勾选剪掉，点按保留" else "，保留，点按剪掉"
+            .semantics(mergeDescendants = true) {
+                contentDescription = "停顿 %.1f 秒".format(pause.gap)
+                stateDescription = if (selected) "已勾选剪掉" else "保留"
             }
             .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,

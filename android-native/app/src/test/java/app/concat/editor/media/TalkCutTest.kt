@@ -77,6 +77,17 @@ class TalkCutTest {
         assertEquals(listOf(0.0 to 1.0, 1.3 to 1.7), spans)
     }
 
+    @Test fun aSentenceReadsItsWordsJoinedWithoutSpacesBetweenChinese() {
+        val words = line("梦" to 0.0, "里" to 0.2, "的" to 0.4, "，" to 0.6, "风" to 0.7, "景" to 0.9, end = 1.2)
+        assertEquals("梦里的，风景", TalkCut.lineText(words, 0, words.size - 1))
+        assertEquals("里的", TalkCut.lineText(words, 1, 2))
+    }
+
+    @Test fun englishWordsInASentenceKeepTheirSpaces() {
+        val words = line(" hello " to 0.0, "world" to 0.4, "!" to 0.8, end = 1.0)
+        assertEquals("hello world!", TalkCut.lineText(words, 0, words.size - 1))
+    }
+
     @Test fun aPauseOverlappingAMarkedWordIsOneCut() {
         val words = line("我" to 0.0, "好" to 1.0, end = 1.5) + listOf(TalkWord(2.0, 2.5, "在"))
         val pauses = listOf(PauseMark(after = 1, gap = 0.5, from = 1.1, to = 2.2))
