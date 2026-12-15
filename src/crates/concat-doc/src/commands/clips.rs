@@ -698,7 +698,14 @@ impl Ed<'_> {
         }
         let span = to - from;
         // Cut what crosses each edge in two, so every item is then
-        // wholly inside the span or wholly outside it.
+        // wholly inside the span or wholly outside it. A cut lands on
+        // whatever tick a word, a pause or a caption starts at, which may
+        // be a few ticks inside a clip's edge: the split is made at any
+        // tick strictly inside, and an edge piece too short to be a clip
+        // of its own (under MIN_LEN) goes with the cut. Refusing that
+        // split instead left the piece straddling the edge while the
+        // rest of the lane moved left by the whole span, over it.
+        let mut slivers: Vec<ItemId> = Vec::new();
         for at in [from, to] {
             for lane in lanes(self.d, sequence) {
                 let on: Vec<(ItemId, Tick, Tick)> = self.d.items.index().on_lane(lane).collect();
@@ -710,10 +717,22 @@ impl Ed<'_> {
                         continue;
                     }
                     if a < at && b > at {
-                        self.split_one(id, at, MIN_LEN.dur())?;
+                        let Some(tail) = self.split_one(id, at, TickDur::ZERO)? else {
+                            continue;
+                        };
+                        if at == from && at - a < MIN_LEN.dur() {
+                            slivers.push(id);
+                        } else if at == to
+                            && self.d.items.get(tail).is_some_and(|t| t.len.dur() < MIN_LEN.dur())
+                        {
+                            slivers.push(tail);
+                        }
                     }
                 }
             }
+        }
+        for id in slivers {
+            self.take_out(id)?;
         }
         // Take out what is inside, and pull what follows left.
         for lane in lanes(self.d, sequence) {

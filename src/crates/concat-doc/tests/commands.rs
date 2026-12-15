@@ -702,6 +702,68 @@ fn a_range_cut_pulls_every_lane_onto_it() {
 }
 
 #[test]
+fn a_cut_a_hair_inside_a_clip_edge_splits_cleanly() {
+    // A cut starting 5 ms after a split: the piece from the split to the
+    // cut is shorter than a frame, so it goes with the cut. The split is
+    // still made and the lane closes up with no overlap.
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 10.0));
+    let clip = clip_at(&mut h, a, 0.0);
+    exec(
+        &mut h,
+        Command::SplitClips {
+            items: vec![clip],
+            at: secs(5.0),
+        },
+    );
+    exec(
+        &mut h,
+        Command::CutRange {
+            start: secs(5.005),
+            end: secs(5.505),
+        },
+    );
+    let main = item(&h, clip).lane;
+    let mut on: Vec<(Tick, Tick)> = m(&h)
+        .items
+        .index()
+        .on_lane(main)
+        .map(|(_, at, to)| (at, to))
+        .collect();
+    on.sort();
+    assert_eq!(on, vec![(Tick::ZERO, secs(5.0)), (secs(5.005), secs(9.5))]);
+
+    // A cut ending 5 ms before a split: the 5 ms piece after the cut is
+    // dropped too, and what followed the cut still lands on it.
+    let mut h = project();
+    let a = add_media(&mut h, video("a", 10.0));
+    let clip = clip_at(&mut h, a, 0.0);
+    exec(
+        &mut h,
+        Command::SplitClips {
+            items: vec![clip],
+            at: secs(5.0),
+        },
+    );
+    exec(
+        &mut h,
+        Command::CutRange {
+            start: secs(4.5),
+            end: secs(4.995),
+        },
+    );
+    let main = item(&h, clip).lane;
+    let mut on: Vec<(Tick, Tick)> = m(&h)
+        .items
+        .index()
+        .on_lane(main)
+        .map(|(_, at, to)| (at, to))
+        .collect();
+    on.sort();
+    assert_eq!(on, vec![(Tick::ZERO, secs(4.5)), (secs(4.505), secs(9.505))]);
+}
+
+#[test]
 fn a_title_lands_above_the_picture() {
     let mut h = project();
     let a = add_media(&mut h, video("a", 2.0));
