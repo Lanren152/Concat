@@ -94,6 +94,10 @@ private data class DragPreview(
     /** Display row; `rows` for a new lane below the last one (in front of all). */
     val row: Int,
     val snappedAt: Double?,
+    /** While a trim rolls the cut on the main lane: the neighbour yielding its edge, where it now sits. */
+    val partnerId: String? = null,
+    val partnerStart: Double = 0.0,
+    val partnerDuration: Double = 0.0,
 )
 
 /** One lane on screen: which track, where, how tall, and whether it is the main one. */
@@ -130,8 +134,6 @@ private class LaneLayout(val rows: List<LaneRow>, val gap: Float, val scrollLimi
 
     fun rowOfTrack(trackId: String) = rows.indexOfFirst { it.trackId == trackId }
 }
-
-private const val MIN_LENGTH = 1.0 / 60
 
 /** The main track: the lowest lane with a picture on it, else the lowest lane. */
 fun mainTrackIndex(view: ProjectView): Int {
@@ -429,7 +431,9 @@ fun Timeline(
                         if (chosen != null && edge != null) {
                             down.consume()
                             val row = layout.rowOfTrack(chosen.trackId)
-                            val (low, high) = trimRange(view, chosen, edge)
+                            val plan = MainTrim.plan(view, chosen, edge)
+                            val low = plan.low
+                            val high = plan.high
                             var delta = 0.0
                             var lastSnap: Double? = null
                             var atLimit = false
@@ -448,11 +452,7 @@ fun Timeline(
                                 if (snapped != null && snapped.first != lastSnap) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 lastSnap = snapped?.first
                                 delta = snapped?.let { (point, _) -> (point - if (edge == "start") chosen.start else chosen.end).coerceIn(low, high) } ?: raw
-                                drag = if (edge == "start") {
-                                    DragPreview(chosen.id, chosen.start + delta, chosen.duration - delta, row, snapped?.first)
-                                } else {
-                                    DragPreview(chosen.id, chosen.start, chosen.duration + delta, row, snapped?.first)
-                                }
+                                drag = trimPreview(chosen, edge, delta, plan, row, snapped?.first)
                             }
                             drag = null
                             if (abs(delta) > 1e-4) trim(chosen.id, edge, delta)
@@ -626,7 +626,7 @@ fun Timeline(
                 )
                 for (clip in view.clips) {
                     if (clip.trackId != row.trackId) continue
-                    val beingMoved = moving?.clipId == clip.id
+                    val beingMoved = moving?.clipId == clip.id || moving?.partnerId == clip.id
                     drawClip(
                         measurer, glyphs, media, projectPath, view, clip, x(clip.start), x(clip.end), row,
                         alpha = if (beingMoved) 0.3f else 1f,
@@ -669,6 +669,19 @@ fun Timeline(
                     val right = x(moving.start + moving.duration)
                     drawClip(measurer, glyphs, media, projectPath, view, clip, left, right, row, alpha = 0.92f, quick = quickNow)
                     drawSelection(measurer, clip.copy(start = moving.start, duration = moving.duration), left, right, row, 1f, quickNow)
+                    moving.partnerId?.let { partnerId ->
+                        view.clip(partnerId)?.let { partner ->
+                            // A roll previews the neighbour at its trimmed size too,
+                            // its strip starting where its head now starts.
+                            val head = max(0.0, moving.partnerStart - partner.start) * partner.speed
+                            val trimmed = if (head > 1e-4) partner.copy(sourceStart = partner.sourceStart + head) else partner
+                            drawClip(
+                                measurer, glyphs, media, projectPath, view, trimmed,
+                                x(moving.partnerStart), x(moving.partnerStart + moving.partnerDuration), row,
+                                alpha = 0.92f, quick = quickNow,
+                            )
+                        }
+                    }
                 }
                 moving.snappedAt?.let { at ->
                     drawLine(ConcatColors.accent, Offset(x(at), RULER.toPx()), Offset(x(at), size.height), strokeWidth = 1.dp.toPx())
@@ -786,26 +799,30 @@ private val CUT_BUTTON = 22.dp
 private val PLUS = 40.dp
 
 /**
- * How far an edge may go, in signed seconds: never shorter than a frame
- * at 60, never onto the neighbour on the lane, and for footage never past
- * what the file holds.
+ * The preview of a trim drag: the clip's end moved by [delta], and while
+ * the drag rolls the cut on the main lane the neighbour yielding its edge.
  */
-private fun trimRange(view: ProjectView, clip: Clip, edge: String): Pair<Double, Double> {
-    val lane = view.clips.filter { it.trackId == clip.trackId && it.id != clip.id }
-    val footage = clip.kind == ClipKind.Video || clip.kind == ClipKind.Audio
-    val mediaLength = view.mediaOf(clip)?.duration
-    return if (edge == "start") {
-        val previousEnd = lane.filter { it.end <= clip.start + 1e-6 }.maxOfOrNull { it.end } ?: 0.0
-        var low = previousEnd - clip.start
-        if (footage) low = max(low, -clip.sourceStart / clip.speed.coerceAtLeast(1e-6))
-        low to (clip.duration - MIN_LENGTH)
-    } else {
-        val nextStart = lane.filter { it.start >= clip.end - 1e-6 }.minOfOrNull { it.start }
-        var high = (nextStart ?: Double.MAX_VALUE) - clip.end
-        if (footage && mediaLength != null) {
-            high = min(high, (mediaLength - clip.sourceStart) / clip.speed.coerceAtLeast(1e-6) - clip.duration)
+private fun trimPreview(chosen: Clip, edge: String, delta: Double, plan: TrimPlan, row: Int, snappedAt: Double?): DragPreview {
+    val roll = plan.partner
+    val extending = if (edge == "start") delta < 0 else delta > 0
+    if (roll == null || !extending || abs(delta) <= plan.gap + 1e-4) {
+        return if (edge == "start") {
+            DragPreview(chosen.id, chosen.start + delta, chosen.duration - delta, row, snappedAt)
+        } else {
+            DragPreview(chosen.id, chosen.start, chosen.duration + delta, row, snappedAt)
         }
-        -(clip.duration - MIN_LENGTH) to max(0.0, high)
+    }
+    val extra = abs(delta) - plan.gap
+    return if (edge == "start") {
+        DragPreview(
+            chosen.id, chosen.start + delta, chosen.duration - delta, row, snappedAt,
+            partnerId = roll.id, partnerStart = roll.start, partnerDuration = roll.duration - extra,
+        )
+    } else {
+        DragPreview(
+            chosen.id, chosen.start, chosen.duration + delta, row, snappedAt,
+            partnerId = roll.id, partnerStart = roll.start + extra, partnerDuration = roll.duration - extra,
+        )
     }
 }
 

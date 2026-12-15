@@ -929,9 +929,21 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    /** One end of a clip dragged by [delta] seconds: `trimClip`, the lane left as it is. */
+    /**
+     * One end of a clip dragged by [delta] seconds: `trimClip`, the lane
+     * left as it is. On the main lane a pull past the neighbour rolls the
+     * cut (the neighbour yields the same amount, total unchanged) when the
+     * source still holds what the clip would gain, one undo for both trims.
+     */
     fun trim(clipId: String, edge: String, delta: Double) {
-        change("裁剪") { apply(Commands.trimClip(clipId, edge, delta, ripple = false)) }
+        change("裁剪") {
+            val view = _ui.value.view ?: return@change null
+            val clip = view.clip(clipId) ?: return@change null
+            val steps = MainTrim.plan(view, clip, edge).steps(clip, edge, delta)
+            if (steps.isEmpty()) return@change null
+            val ops = steps.map { Commands.trimClip(it.clipId, it.edge, it.delta, ripple = false) }
+            apply(if (ops.size == 1) ops[0] else Commands.batch(ops))
+        }
     }
 
     /**
