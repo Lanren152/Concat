@@ -2,7 +2,14 @@
 
 这份文档记录最近几个版本做了什么、哪些已真机验证、哪些只编译过、以及以后要改东西时该去哪个文件。版本更新时先改这里，再同步 `BACKLOG.md` 和 `ACCESSIBILITY.md`。
 
-## 版本与改动
+## 0.2.98 重构、性能、新功能与模型升级收口（2026-12-16）
+
+本轮围绕 `UI_REDESIGN_PLAN_0.2.97.md`、`PERF_AND_FEATURES_PLAN_0.2.98.md`、三批代码审计修复、中英 ASR 与 Beat This! 升级、抠像模型升级及 8GB 内存门禁完成全量收口（提交 `e478fe0`、`a137bc9`、`5a34581`、`3238959`、`d06da33`、`c8ece87` 与本轮收尾提交）：
+
+- **视觉与容器体系（0.2.97）**：5 级深炭灰表面 + 顶部 1dp 微亮高光 + 荧光绿 4 锚点收敛；`ToolPanel` 展开 `fillMaxHeight()` 消除底部黑洞与绿线、新增吸底 `footer` 槽、头部单枚 `✓ 完成` 与延迟提交「取消」；`ConcatBottomSheet`、`SegmentedControl`、`SettingSwitchRow`、44dp 热区全量收口；播放控制条图标化 + 软键盘态 40dp 精简条；根 `BackHandler` 统一走面板清理闭包，录音退出与切选草稿面板均有防误丢保护。
+- **流畅性与 Wave 2–3 功能（0.2.98）**：切断高频 `position` 写入 `_ui`、滑块松手提交、`clips.bounds` 按需触发、导入拷贝/4K 压缩移出 `edits.withLock`、缩略图/波形信号量拆分与 40ms 批合并、暂停轮询降频、首页封面降采样 `LruCache`；接入 `assets/cards/` 132 张效果缩略图、GPU 绿幕抠像与一键去黑底、删左侧/删右侧快剪、画面变换 9 档快捷排版、10 套中文花字预设、独立「调色」面板（`concat.adjust`）、人声增强（`concat.enhance-voice`）、响度统一（`concat.loudness`）、BGM 自动闪避、音乐自动卡点、字幕批量高亮、平台导出快捷档与仅导出音频（M4A）、「我的模板」保存与套用。
+- **中英 ASR 与 Beat This! 节拍检测（`a137bc9`、`5a34581`）**：新增 `FireRed v2`（`firered2-ctc`，中英双语高精 + 逐字时间戳）与 `Parakeet`（`parakeet-en`，纯英文高精 + 逐字时间戳）；收口统一模型注册表、8G2 动态 4 线程、下载可取消及剪口播无逐字时间戳防切偏；`concat-api` 与 `concat-mobile` 开启 `beats` feature 并新增无锁 `media.beats`，安卓端支持「小节重拍 / 标准节拍 / 全部鼓点」与 BPM 展示，旧 `.so` 下自动回退波形峰值卡点。
+- **抠像升级与 8GB 内存硬门禁（`3238959`、`d06da33`、`c8ece87`）**：新增 `RVM ResNet50` 视频人像高精模型（≥7GB 机型自动启用，<7GB 保留 `MobileNetV3`）；静态照片高精度抠像由非商用 `RMBG-2.0` 替换为 MIT 协议 `BiRefNet V2 lite INT8`（~41.7 MB，Rust 侧 `quality_mask` 接入 `input_image`/`output_image` 与 `sigmoid`）；修复静态图自动模式无人像时回退硬编码 `ObjectQuality` 的问题；低于 8GB 内存设备自动隐藏未下载的重型 AI 模型（保留已装旧模型以便删除）。
 
 | 版本 | 内容 | 状态 |
 | --- | --- | --- |

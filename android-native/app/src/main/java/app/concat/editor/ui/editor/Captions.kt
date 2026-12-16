@@ -39,7 +39,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -1118,9 +1117,7 @@ private fun ColumnScope.CaptionStyleEditor(lane: Track, editor: EditorViewModel)
             commit { applyTextStylePreset(it, preset) }
         }
         SectionLabel("字体")
-        OutlinedButton(onClick = { pickingFont = true }, modifier = Modifier.fillMaxWidth()) {
-            Text("字体：${style.optString("fontFamily").ifBlank { "默认" }}")
-        }
+        GhostButton("字体：${style.optString("fontFamily").ifBlank { "默认" }}", onClick = { pickingFont = true }, modifier = Modifier.fillMaxWidth())
         if (pickingFont) {
             FontPickerDialog(
                 families = families,
@@ -1142,21 +1139,28 @@ private fun ColumnScope.CaptionStyleEditor(lane: Track, editor: EditorViewModel)
             StyleChip("特粗", weight > 800.0) { commit { it.put("fontWeight", 900.0) } }
         }
         SectionLabel("颜色")
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             for (hex in TEXT_COLOURS) {
                 val picked = hex.equals(colour, ignoreCase = true)
                 Box(
-                    Modifier.size(32.dp).clip(CircleShape)
-                        .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, CircleShape)
-                        .padding(if (picked) 3.dp else 0.dp)
+                    Modifier
+                        .size(44.dp)
                         .clip(CircleShape)
-                        .background(colourOf(hex))
                         .clickable(role = Role.Button) { commit { it.put("color", hex) } }
                         .semantics {
                             contentDescription = "颜色：${colourName(hex)}"
                             if (picked) stateDescription = "已选"
                         },
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(30.dp).clip(CircleShape)
+                            .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, CircleShape)
+                            .padding(if (picked) 3.dp else 0.dp)
+                            .clip(CircleShape)
+                            .background(colourOf(hex)),
+                    )
+                }
             }
         }
         SectionLabel("描边")
@@ -1266,21 +1270,28 @@ fun CaptionRunDialog(
                     }
                 }
                 SectionLabel("颜色")
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     for (hex in TEXT_COLOURS) {
                         val picked = hex.equals(colour, ignoreCase = true)
                         Box(
-                            Modifier.size(32.dp).clip(CircleShape)
-                                .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, CircleShape)
-                                .padding(if (picked) 3.dp else 0.dp)
+                            Modifier
+                                .size(44.dp)
                                 .clip(CircleShape)
-                                .background(colourOf(hex))
                                 .clickable(role = Role.Button) { colour = hex }
                                 .semantics {
                                     contentDescription = "颜色：${colourName(hex)}"
                                     if (picked) stateDescription = "已选"
                                 },
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier.size(30.dp).clip(CircleShape)
+                                    .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, CircleShape)
+                                    .padding(if (picked) 3.dp else 0.dp)
+                                    .clip(CircleShape)
+                                    .background(colourOf(hex)),
+                            )
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

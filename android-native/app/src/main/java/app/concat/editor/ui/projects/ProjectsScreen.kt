@@ -731,7 +731,7 @@ private fun ProjectTile(card: ProjectCard, onOpen: () -> Unit, onRename: () -> U
             )
             Box(Modifier.align(Alignment.TopEnd)) {
                 IconAction(ConcatIcons.More, "${project.name}，更多操作", { menu = true }, tint = Color.White, size = 18.dp, box = 44.dp)
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = ConcatColors.launchRaised) {
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = ConcatColors.dialogSurface) {
                     DropdownMenuItem(text = { Text("重命名") }, leadingIcon = { ConcatIcon(ConcatIcons.TextMark, size = 18.dp) }, onClick = {
                         menu = false
                         onRename()

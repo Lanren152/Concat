@@ -32,7 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1106,9 +1105,7 @@ fun TextPanel(
             put { applyTextStylePreset(it, preset) }
         }
         SectionLabel("字体")
-        OutlinedButton(onClick = { pickingFont = true }, modifier = Modifier.fillMaxWidth()) {
-            Text("字体：${style.optString("fontFamily").ifBlank { "默认" }}")
-        }
+        GhostButton("字体：${style.optString("fontFamily").ifBlank { "默认" }}", onClick = { pickingFont = true }, modifier = Modifier.fillMaxWidth())
         if (pickingFont) {
             FontPickerDialog(
                 families = families,
@@ -1189,7 +1186,7 @@ fun TextPanel(
         }
         ValueSlider("行距", line, 0.8f..2.0f, { "%.1f".format(it) }, onChange = { line = it })
         if (existing != null) {
-            OutlinedButton(onClick = { runsOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("局部样式") }
+            GhostButton("局部样式", onClick = { runsOpen = true }, modifier = Modifier.fillMaxWidth())
         }
     }
     if (runsOpen && existing != null) {

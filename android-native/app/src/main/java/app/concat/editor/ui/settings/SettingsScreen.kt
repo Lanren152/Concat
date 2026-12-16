@@ -68,6 +68,8 @@ import app.concat.editor.api.ModelInfo
 import app.concat.editor.api.VersionInfo
 import app.concat.editor.concat
 import app.concat.editor.models.sizeLabel
+import app.concat.editor.ui.components.DangerButton
+import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.IconAction
 import app.concat.editor.ui.editor.ModelFacts
 import app.concat.editor.ui.icons.ConcatIcons
@@ -332,21 +334,23 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
+                        GhostButton(
+                            "保存",
                             onClick = {
                                 app.concat.editor.cloud.MiMoTts.saveKey(context, value)
                                 value = ""
                                 hasKey = app.concat.editor.cloud.MiMoTts.hasKey(context)
                             },
                             enabled = value.isNotBlank(),
-                        ) { Text("保存") }
+                        )
                         if (hasKey) {
                             TextButton(onClick = {
                                 app.concat.editor.cloud.MiMoTts.saveKey(context, "")
                                 hasKey = false
                             }) { Text("清除") }
                         }
-                        OutlinedButton(
+                        GhostButton(
+                            if (testing) "正在测试…" else "测试",
                             onClick = {
                                 val key = value.trim().ifBlank { app.concat.editor.cloud.MiMoTts.key(context) }
                                 testing = true
@@ -369,7 +373,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                                 }
                             },
                             enabled = !testing && (value.isNotBlank() || hasKey),
-                        ) { Text(if (testing) "正在测试…" else "测试") }
+                        )
                     }
                     testNote?.let { Text(it, color = ConcatColors.fgMuted, style = ConcatType.caption) }
                     Text("Key 用系统密钥库加密，只存在这台手机；云端朗读会把文字发到小米服务器。", color = ConcatColors.fgMuted, style = ConcatType.caption)
@@ -396,9 +400,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             item {
                 val context = LocalContext.current
                 var noLog by remember { mutableStateOf(false) }
-                OutlinedButton(onClick = { noLog = !shareLatestLog(context) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("分享日志")
-                }
+                GhostButton("分享日志", onClick = { noLog = !shareLatestLog(context) }, modifier = Modifier.fillMaxWidth())
                 if (noLog) Text("还没有日志。", color = ConcatColors.fgMuted, style = ConcatType.caption)
             }
             item { Spacer(Modifier.height(24.dp)) }
@@ -464,13 +466,16 @@ private fun StorageSection(model: SettingsViewModel) {
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { model.scanStorage() }, enabled = !scanning) {
-                    Text(if (scanning) "正在计算…" else "重新计算")
-                }
-                OutlinedButton(
+                GhostButton(
+                    if (scanning) "正在计算…" else "重新计算",
+                    onClick = { model.scanStorage() },
+                    enabled = !scanning,
+                )
+                DangerButton(
+                    "永久清理闲置文件",
                     onClick = { confirming = true },
                     enabled = !scanning && r.complete && r.unusedCount > 0,
-                ) { Text("永久清理闲置文件") }
+                )
             }
         }
         result?.let {
@@ -614,11 +619,11 @@ private fun ModelRow(
             when {
                 progress != null -> {
                     Text("${(progress * 100).toInt()}%", color = ConcatColors.accent, style = ConcatType.timecode)
-                    OutlinedButton(onClick = onCancel) { Text("取消") }
+                    GhostButton("取消", onClick = onCancel, height = 36.dp)
                 }
-                info.downloaded && info.sizeBytes > 0 -> OutlinedButton(onClick = onDelete) { Text("删除") }
+                info.downloaded && info.sizeBytes > 0 -> DangerButton("删除", onClick = onDelete, height = 36.dp)
                 info.downloaded -> Text("已就绪", color = ConcatColors.fgMuted, style = ConcatType.caption)
-                else -> OutlinedButton(onClick = onDownload) { Text("下载") }
+                else -> GhostButton("下载", onClick = onDownload, height = 36.dp)
             }
         }
         if (progress != null) {

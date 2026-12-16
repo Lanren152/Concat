@@ -58,6 +58,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -1268,17 +1269,10 @@ private fun BackgroundTaskBar(tasks: List<BackgroundTask>) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 40.dp)
-                        .then(
-                            if (task.onOpen != null) {
-                                Modifier.clickable(onClickLabel = "查看进度", onClick = task.onOpen)
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(horizontal = Spacing.md, vertical = 4.dp),
+                        .heightIn(min = 44.dp)
+                        .padding(horizontal = Spacing.md, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
                     Text(
                         if (pct != null) "${task.label} $pct%" else task.label,
@@ -1296,30 +1290,37 @@ private fun BackgroundTaskBar(tasks: List<BackgroundTask>) {
                     if (index == 0 && tasks.size > 1) {
                         Box(
                             Modifier
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(ConcatColors.controlFill)
-                                .clickable { expanded = !expanded }
+                                .height(44.dp)
+                                .clickable(role = Role.Button) { expanded = !expanded }
                                 .semantics {
                                     contentDescription = if (expanded) "收起后台任务列表" else "还有 ${tasks.size - 1} 个后台任务，展开查看"
                                 }
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                if (expanded) "收起" else "+${tasks.size - 1}",
-                                style = ConcatType.caption,
-                                color = ConcatColors.fgMuted,
-                                modifier = Modifier.clearAndSetSemantics {},
-                            )
+                            Box(
+                                Modifier
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(ConcatColors.controlFill)
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (expanded) "收起" else "+${tasks.size - 1}",
+                                    style = ConcatType.caption,
+                                    color = ConcatColors.fgMuted,
+                                    modifier = Modifier.clearAndSetSemantics {},
+                                )
+                            }
                         }
                     }
                     if (task.onOpen != null) {
                         Box(
                             Modifier
-                                .height(36.dp)
+                                .height(44.dp)
                                 .clip(RoundedCornerShape(Radii.sm))
-                                .clickable(onClick = task.onOpen)
+                                .clickable(role = Role.Button, onClick = task.onOpen)
                                 .semantics { contentDescription = "打开${task.label}面板" }
                                 .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center,
@@ -1330,9 +1331,9 @@ private fun BackgroundTaskBar(tasks: List<BackgroundTask>) {
                     if (task.onCancel != null) {
                         Box(
                             Modifier
-                                .height(36.dp)
+                                .height(44.dp)
                                 .clip(RoundedCornerShape(Radii.sm))
-                                .clickable(onClick = task.onCancel)
+                                .clickable(role = Role.Button, onClick = task.onCancel)
                                 .semantics { contentDescription = "取消${task.label}" }
                                 .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center,
