@@ -658,8 +658,15 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    private fun change(label: String, seekTo: Double? = null, pauseAfter: Boolean = false, body: suspend () -> ProjectView?) {
+    private fun change(
+        label: String,
+        seekTo: Double? = null,
+        pauseAfter: Boolean = false,
+        onResult: ((Boolean) -> Unit)? = null,
+        body: suspend () -> ProjectView?,
+    ) {
         viewModelScope.launch {
+            var succeeded = false
             edits.withLock {
                 _ui.update { it.copy(busy = true) }
                 try {
@@ -691,6 +698,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         if (pauseAfter && _ui.value.playing && !EditorPrefs.continuePlayAfterMove(getApplication<Application>())) {
                             setPlaying(false)
                         }
+                        succeeded = true
                     }
                 } catch (error: CancellationException) {
                     throw error
@@ -701,6 +709,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     _ui.update { it.copy(busy = false) }
                 }
             }
+            onResult?.invoke(succeeded)
         }
     }
 
@@ -2551,11 +2560,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /**
      * [spans] taken out of every lane, their pictures with them, back to
      * front so each cut's times stay true; one undo step, then [done] said.
+     * [onResult] receives true only when the engine committed the cut (F-13).
      */
-    fun cutRanges(label: String, spans: List<Pair<Double, Double>>, done: String) {
-        if (spans.isEmpty()) return
+    fun cutRanges(
+        label: String,
+        spans: List<Pair<Double, Double>>,
+        done: String,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (spans.isEmpty()) {
+            onResult(false)
+            return
+        }
         val runs = merged(spans).sortedByDescending { it.first }
-        change(label) {
+        change(label, onResult = onResult) {
             val view = apply(Commands.batch(runs.map { (from, to) -> Commands.cutRange(from, to) }))
             say(done)
             view

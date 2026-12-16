@@ -693,6 +693,8 @@ fun ColorAdjustPanel(
     var contrast by remember(clip.id, snap) { mutableFloatStateOf(init("contrast", 0.0)) }
     var highlights by remember(clip.id, snap) { mutableFloatStateOf(init("highlights", 0.0)) }
     var shadows by remember(clip.id, snap) { mutableFloatStateOf(init("shadows", 0.0)) }
+    var whites by remember(clip.id, snap) { mutableFloatStateOf(init("whites", 0.0)) }
+    var blacks by remember(clip.id, snap) { mutableFloatStateOf(init("blacks", 0.0)) }
     var saturation by remember(clip.id, snap) { mutableFloatStateOf(init("saturation", 0.0)) }
     var temperature by remember(clip.id, snap) { mutableFloatStateOf(init("temperature", 6500.0)) }
     var tint by remember(clip.id, snap) { mutableFloatStateOf(init("tint", 0.0)) }
@@ -711,6 +713,8 @@ fun ColorAdjustPanel(
                 "contrast" to contrast.toDouble(),
                 "highlights" to highlights.toDouble(),
                 "shadows" to shadows.toDouble(),
+                "whites" to whites.toDouble(),
+                "blacks" to blacks.toDouble(),
                 "saturation" to saturation.toDouble(),
                 "temperature" to temperature.toDouble(),
                 "tint" to tint.toDouble(),
@@ -727,6 +731,8 @@ fun ColorAdjustPanel(
         contrast = 0f
         highlights = 0f
         shadows = 0f
+        whites = 0f
+        blacks = 0f
         saturation = 0f
         temperature = 6500f
         tint = 0f
@@ -757,6 +763,8 @@ fun ColorAdjustPanel(
             ValueSlider("对比度", contrast, -100f..100f, { "%+.0f%%".format(it) }, onChange = { contrast = it }, stepSize = 5f, onDone = ::commit)
             ValueSlider("高光", highlights, -100f..100f, { "%+.0f%%".format(it) }, onChange = { highlights = it }, stepSize = 5f, onDone = ::commit)
             ValueSlider("阴影", shadows, -100f..100f, { "%+.0f%%".format(it) }, onChange = { shadows = it }, stepSize = 5f, onDone = ::commit)
+            ValueSlider("白色色阶", whites, -100f..100f, { "%+.0f%%".format(it) }, onChange = { whites = it }, stepSize = 5f, onDone = ::commit)
+            ValueSlider("黑色色阶", blacks, -100f..100f, { "%+.0f%%".format(it) }, onChange = { blacks = it }, stepSize = 5f, onDone = ::commit)
         } else {
             ValueSlider("饱和度", saturation, -100f..100f, { "%+.0f%%".format(it) }, onChange = { saturation = it }, stepSize = 5f, onDone = ::commit)
             ValueSlider("色温", temperature, 2000f..11000f, { "${it.roundToInt()} K" }, onChange = { temperature = it }, stepSize = 100f, onDone = ::commit)
@@ -905,6 +913,8 @@ internal val TEXT_STYLE_PRESETS = listOf(
     TextStylePreset("浅底黑字", color = "#111114", fontWeight = 900.0, background = "#ffffffea"),
     TextStylePreset("极简投影", color = "#ffffff", fontWeight = 700.0, shadow = true),
     TextStylePreset("大字标题", color = "#ffffff", fontWeight = 900.0, strokeWidth = 0.008, strokeColor = "#000000", shadow = true, fontSize = 0.095),
+    TextStylePreset("粉紫潮流", color = "#ff375f", fontWeight = 900.0, strokeWidth = 0.006, strokeColor = "#ffffff", shadow = true),
+    TextStylePreset("电影淡灰", color = "#e5e5ea", fontWeight = 600.0, background = "#141418aa", shadow = true),
 )
 
 internal fun applyTextStylePreset(target: JSONObject, preset: TextStylePreset) {
@@ -1508,12 +1518,11 @@ private val BACKGROUNDS = listOf("#000000", "#ffffff", "#1e1e22", "#cbf53f", "#f
 fun BackgroundPanel(current: JSONObject?, onPick: (JSONObject) -> Unit, onPicture: (android.net.Uri?) -> Unit, onClose: () -> Unit) {
     val kind = current?.optString("kind").orEmpty()
     var blur by remember(current?.toString()) { mutableFloatStateOf((current?.optDouble("amount", 0.6) ?: 0.6).toFloat()) }
-    var hex by remember { mutableStateOf("") }
-    val valid = Regex("^#[0-9a-fA-F]{6}$").matches(hex)
+    var customOpen by remember { mutableStateOf(false) }
     val pickPicture = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
     ) { uri -> if (uri != null) onPicture(uri) }
-    ToolPanel("画布背景", onClose = onClose, modifier = Modifier.imePadding(), scope = "作用于：全片画布的最底层") {
+    ToolPanel("画布背景", onClose = onClose, scope = "作用于：全片画布的最底层") {
         PanelLabel("画面没铺满时露出它。")
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             ChoiceChip("无", selected = kind == "none" || kind.isBlank(), onClick = { onPick(JSONObject().put("kind", "none")) })
@@ -1527,38 +1536,103 @@ fun BackgroundPanel(current: JSONObject?, onPick: (JSONObject) -> Unit, onPictur
         })
         SectionLabel("颜色")
         val pickedColour = current?.optString("color").orEmpty()
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (colour in BACKGROUNDS) {
                 val picked = kind == "color" && colour.equals(pickedColour, ignoreCase = true)
                 Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(Radii.sm)).background(colourOf(colour))
-                        .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, RoundedCornerShape(Radii.sm))
+                    Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(Radii.sm))
                         .clickable(role = androidx.compose.ui.semantics.Role.Button) { onPick(JSONObject().put("kind", "color").put("color", colour)) }
                         .semantics {
                             contentDescription = "背景色：${colourName(colour)}"
                             if (picked) stateDescription = "已选"
                         },
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(Radii.sm))
+                            .background(colourOf(colour))
+                            .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, RoundedCornerShape(Radii.sm)),
+                    )
+                }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            androidx.compose.material3.OutlinedTextField(
-                value = hex,
-                onValueChange = { hex = Presets.normalizeHex(it) },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                isError = hex.isNotEmpty() && !valid,
-                placeholder = { Text("任意颜色 #RRGGBB") },
-            )
-            ChoiceChip("用这个", selected = false, enabled = valid, onClick = { if (valid) onPick(JSONObject().put("kind", "color").put("color", hex)) }, action = true)
-        }
-        if (hex.isNotEmpty() && !valid) {
-            Text(
-                "请输入 6 位十六进制色值，如 #1A2B3C。",
-                style = ConcatType.caption,
-                color = ConcatColors.danger,
-                modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
-            )
-        }
+        GhostButton(
+            if (kind == "color" && pickedColour.isNotBlank() && BACKGROUNDS.none { it.equals(pickedColour, ignoreCase = true) }) {
+                "自定义颜色（当前 $pickedColour）"
+            } else {
+                "自定义颜色 #RRGGBB"
+            },
+            onClick = { customOpen = true },
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
+    if (customOpen) {
+        CustomColorDialog(
+            title = "自定义画布背景色",
+            confirmLabel = "应用颜色",
+            initial = if (kind == "color") current?.optString("color").orEmpty() else "",
+            onConfirm = { value ->
+                customOpen = false
+                onPick(JSONObject().put("kind", "color").put("color", value))
+            },
+            onDismiss = { customOpen = false },
+        )
+    }
+}
+
+/** Shared single-field hex colour dialog complying with UI_CONSTITUTION P1-7 & S-07. */
+@Composable
+internal fun CustomColorDialog(
+    title: String,
+    confirmLabel: String,
+    initial: String = "",
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var hex by remember { mutableStateOf(initial) }
+    var submittedInvalid by remember { mutableStateOf(false) }
+    val normalized = remember(hex) {
+        val raw = Presets.normalizeHex(hex)
+        if (raw.isNotEmpty() && !raw.startsWith('#')) "#$raw" else raw
+    }
+    val valid = Regex("^#[0-9a-fA-F]{6}$").matches(normalized)
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ConcatColors.dialogSurface,
+        title = { Text(title, style = ConcatType.title, color = ConcatColors.fgHot) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = hex,
+                    onValueChange = {
+                        hex = Presets.normalizeHex(it)
+                        submittedInvalid = false
+                    },
+                    singleLine = true,
+                    isError = (hex.isNotEmpty() && !valid) || submittedInvalid,
+                    label = { Text("6 位十六进制色值，如 #1A2B3C") },
+                )
+                if ((hex.isNotEmpty() && !valid) || submittedInvalid) {
+                    Text(
+                        "请输入 6 位十六进制色值，如 #1A2B3C（可省略 #）。",
+                        style = ConcatType.caption,
+                        color = ConcatColors.danger,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                if (valid) onConfirm(normalized) else submittedInvalid = true
+            }) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }

@@ -432,6 +432,7 @@ fun TalkCutSheet(
         if (ui.step == TalkStep.Ready) TalkCut.spans(ui.words, ui.marked, ui.pauses, ui.markedPauses) else emptyList()
     }
     val transcriptSaved = remember(transcriptSpans) { transcriptSpans.sumOf { it.second - it.first } }
+    var cutting by remember { mutableStateOf(false) }
 
     CompositionLocalProvider(LocalPanelScope provides "剪掉停顿、水词和重复词；不生成字幕轨，一步撤销") {
         ToolPanel(
@@ -449,18 +450,27 @@ fun TalkCutSheet(
                                 GhostButton(
                                     if (ui.soundBusy) "听声音中…" else "重新检测",
                                     onClick = { talk.detect(editor, onlyClip) },
-                                    enabled = !ui.soundBusy,
+                                    enabled = !ui.soundBusy && !cutting,
                                     modifier = Modifier.weight(0.9f),
                                 )
                                 AccentButton(
-                                    "剪掉 ${pickedCuts.size} 段",
+                                    if (cutting) "正在剪辑…" else "剪掉 ${pickedCuts.size} 段",
                                     onClick = {
+                                        cutting = true
                                         val saved = pickedCuts.sumOf { it.second - it.first }
-                                        editor.cutRanges("剪掉停顿", pickedCuts, "剪掉 ${pickedCuts.size} 段停顿，片子短了 %.1f 秒。".format(saved))
-                                        talk.clearAfterCut()
-                                        onDismiss()
+                                        editor.cutRanges(
+                                            "剪掉停顿",
+                                            pickedCuts,
+                                            "剪掉 ${pickedCuts.size} 段停顿，片子短了 %.1f 秒。".format(saved),
+                                        ) { ok ->
+                                            cutting = false
+                                            if (ok) {
+                                                talk.clearAfterCut()
+                                                onDismiss()
+                                            }
+                                        }
                                     },
-                                    enabled = pickedCuts.isNotEmpty(),
+                                    enabled = pickedCuts.isNotEmpty() && !cutting,
                                     modifier = Modifier.weight(1.3f),
                                 )
                             }
@@ -494,17 +504,26 @@ fun TalkCutSheet(
                                         if (!editor.ui.value.playing) editor.togglePlay()
                                     }
                                 },
-                                enabled = transcriptSpans.isNotEmpty(),
+                                enabled = transcriptSpans.isNotEmpty() && !cutting,
                                 modifier = Modifier.weight(1f),
                             )
                             AccentButton(
-                                "剪掉 ${transcriptSpans.size} 段",
+                                if (cutting) "正在剪辑…" else "剪掉 ${transcriptSpans.size} 段",
                                 onClick = {
-                                    editor.cutRanges("剪口播", transcriptSpans, "剪掉 ${transcriptSpans.size} 段，片子短了 %.1f 秒。".format(transcriptSaved))
-                                    talk.clearAfterCut()
-                                    onDismiss()
+                                    cutting = true
+                                    editor.cutRanges(
+                                        "剪口播",
+                                        transcriptSpans,
+                                        "剪掉 ${transcriptSpans.size} 段，片子短了 %.1f 秒。".format(transcriptSaved),
+                                    ) { ok ->
+                                        cutting = false
+                                        if (ok) {
+                                            talk.clearAfterCut()
+                                            onDismiss()
+                                        }
+                                    }
                                 },
-                                enabled = transcriptSpans.isNotEmpty(),
+                                enabled = transcriptSpans.isNotEmpty() && !cutting,
                                 modifier = Modifier.weight(1.2f),
                             )
                         }
