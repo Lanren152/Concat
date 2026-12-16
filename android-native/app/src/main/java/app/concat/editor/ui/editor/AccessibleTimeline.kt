@@ -30,6 +30,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
@@ -83,7 +85,7 @@ import app.concat.editor.ui.theme.Spacing
 fun AccessibleTimeline(
     view: ProjectView,
     projectPath: String,
-    position: Double,
+    playhead: State<Double>,
     selected: String?,
     onScrub: (Double) -> Unit,
     onSelect: (String?) -> Unit,
@@ -94,6 +96,7 @@ fun AccessibleTimeline(
     onSelectAtPlayhead: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val position by remember(playhead) { derivedStateOf { (playhead.value * 5.0).toInt() / 5.0 } }
     val total = view.duration.coerceAtLeast(0.1)
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("track-names", android.content.Context.MODE_PRIVATE) }
@@ -401,7 +404,7 @@ private fun ClipChip(view: ProjectView, clip: Clip, isSelected: Boolean, pxPerSe
             .clickable(onClick = onClick, role = Role.Button)
             .semantics {
                 contentDescription = describe(view, clip)
-                if (isSelected) selected = true
+                if (isSelected) stateDescription = "已选"
             }
             .padding(horizontal = 4.dp),
         contentAlignment = Alignment.CenterStart,
@@ -506,22 +509,34 @@ fun ClipTimingPanel(
         }
         if (customOpen) {
             var text by remember { mutableStateOf(step.toString()) }
+            var invalid by remember { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { customOpen = false },
-                containerColor = ConcatColors.launchRaised,
-                title = { Text("自定义步长", style = ConcatType.title) },
+                containerColor = ConcatColors.dialogSurface,
+                title = { Text("自定义步长", style = ConcatType.title, color = ConcatColors.fgHot) },
                 text = {
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        singleLine = true,
-                        label = { Text("秒数，如 2.5") },
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = { text = it; invalid = false },
+                            singleLine = true,
+                            isError = invalid,
+                            label = { Text("秒数，如 2.5") },
+                        )
+                        if (invalid) {
+                            Text("请输入大于 0 的数字，如 0.25 或 2.5。", style = ConcatType.caption, color = ConcatColors.danger)
+                        }
+                    }
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        text.toDoubleOrNull()?.takeIf { it > 0 }?.let { step = it }
-                        customOpen = false
+                        val parsed = text.trim().toDoubleOrNull()
+                        if (parsed != null && parsed > 0) {
+                            step = parsed
+                            customOpen = false
+                        } else {
+                            invalid = true
+                        }
                     }) { Text("确定") }
                 },
                 dismissButton = { TextButton(onClick = { customOpen = false }) { Text("取消") } },
@@ -543,9 +558,25 @@ fun ClipTimingPanel(
                 }
             }
         }
+        val hasHeadRoom = !onMain || clip.kind != ClipKind.Video || clip.sourceStart > 1e-4
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            ActionButton("开头−", speak = "片段开头缩短 ${step} 秒", icon = ConcatIcons.DeleteLeft, modifier = Modifier.weight(1f)) { onTrim(clip.id, "start", step) }
-            ActionButton("开头+", speak = "片段开头延长 ${step} 秒", icon = ConcatIcons.StepBack, modifier = Modifier.weight(1f)) { onTrim(clip.id, "start", -step) }
+            ActionButton(
+                if (onMain) "片头裁短" else "开头−",
+                speak = if (onMain) "片头裁短 ${step} 秒，后段前移" else "片段开头缩短 ${step} 秒",
+                icon = ConcatIcons.DeleteLeft,
+                modifier = Modifier.weight(1f),
+            ) { onTrim(clip.id, "start", step) }
+            ActionButton(
+                if (onMain) "片头取回" else "开头+",
+                speak = when {
+                    !onMain -> "片段开头延长 ${step} 秒"
+                    hasHeadRoom -> "向前取回 ${step} 秒片头素材，后段顺延"
+                    else -> "已到素材开头，无法再向前取回"
+                },
+                icon = ConcatIcons.StepBack,
+                enabled = hasHeadRoom,
+                modifier = Modifier.weight(1f),
+            ) { onTrim(clip.id, "start", -step) }
             ActionButton("结尾−", speak = "片段结尾缩短 ${step} 秒", icon = ConcatIcons.DeleteRight, modifier = Modifier.weight(1f)) { onTrim(clip.id, "end", -step) }
             ActionButton("结尾+", speak = "片段结尾延长 ${step} 秒", icon = ConcatIcons.StepForward, modifier = Modifier.weight(1f)) { onTrim(clip.id, "end", step) }
         }
@@ -594,26 +625,32 @@ fun ClipTimingPanel(
 
 @Composable
 private fun StepChip(label: String, selected: Boolean, action: Boolean = false, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(18.dp)
+    val picked = selected && !action
+    val shape = RoundedCornerShape(16.dp)
     Box(
-        Modifier.height(36.dp).clip(shape)
-            .background(if (selected && !action) ConcatColors.accentSoft else ConcatColors.raised)
-            .border(1.dp, if (selected && !action) ConcatColors.accent else Color.Transparent, shape)
+        Modifier.heightIn(min = 44.dp)
             .clickable(onClick = onClick, role = Role.Button)
             .semantics {
                 contentDescription = label
-                if (selected && !action) stateDescription = "已选"
-            }
-            .padding(horizontal = 12.dp),
+                if (picked) stateDescription = "已选"
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
-            style = ConcatType.caption,
-            color = if (selected && !action) ConcatColors.accent else ConcatColors.fg,
-            maxLines = 1,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
+        Box(
+            Modifier.height(32.dp).clip(shape)
+                .background(if (picked) ConcatColors.selectedChipBg else ConcatColors.controlFill)
+                .border(1.dp, if (picked) ConcatColors.selectedChipBorder else ConcatColors.line, shape)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                style = ConcatType.caption,
+                color = if (picked) ConcatColors.fgHot else ConcatColors.fg,
+                maxLines = 1,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
     }
 }
 
@@ -629,6 +666,7 @@ private fun ActionButton(
     val shape = RoundedCornerShape(Radii.sm)
     Column(
         modifier.height(56.dp).clip(shape)
+            .background(if (enabled) ConcatColors.controlWell else Color.Transparent)
             .border(1.dp, if (enabled) ConcatColors.lineStrong else ConcatColors.line, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = speak }
@@ -649,11 +687,11 @@ private fun ActionButton(
     }
 }
 
-/** A track's toggle beside its title: a short label, 44dp tall. */
+/** A track's toggle beside its title: a short label, 44dp touch target. */
 @Composable
 private fun TrackToggle(label: String, onClick: () -> Unit, speak: String = label) {
     Box(
-        Modifier.height(36.dp).clip(RoundedCornerShape(Radii.sm))
+        Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(Radii.sm))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = speak }
             .padding(horizontal = 8.dp),

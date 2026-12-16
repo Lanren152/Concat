@@ -99,6 +99,8 @@ private data class DragPreview(
     /** With a ripple trim: every clip starting at or after this time moves by [shiftBy]. */
     val shiftFrom: Double? = null,
     val shiftBy: Double = 0.0,
+    /** Live floating hint shown during a main-track head trim (U1 B+C). */
+    val trimBadge: String? = null,
 )
 
 /** One lane on screen: which track, where, how tall, and whether it is the main one. */
@@ -467,7 +469,7 @@ fun Timeline(
                                     }
                                     d.coerceIn(low, high)
                                 } ?: raw
-                                drag = trimPreview(chosen, edge, delta, plan, row, snapped?.first)
+                                drag = trimPreview(chosen, edge, delta, wanted, plan, row, snapped?.first)
                             }
                             drag = null
                             if (abs(delta) > 1e-4) trim(chosen.id, edge, delta)
@@ -691,7 +693,24 @@ fun Timeline(
                         sourceStart = moving.sourceStart ?: clip.sourceStart,
                     )
                     drawClip(measurer, glyphs, media, projectPath, view, shown, left, right, row, alpha = 0.92f, quick = quickNow)
-                    drawSelection(measurer, clip.copy(start = moving.start, duration = moving.duration), left, right, row, 1f, quickNow)
+                    drawSelection(measurer, shown, left, right, row, 1f, quickNow)
+                    moving.trimBadge?.let { hint ->
+                        val laid = measurer.measure(
+                            hint,
+                            TextStyle(color = ConcatColors.fgHot, fontSize = 11.sp, fontFamily = Inter, fontFeatureSettings = "tnum"),
+                        )
+                        val padH = 8.dp.toPx()
+                        val padV = 4.dp.toPx()
+                        val w = laid.size.width + padH * 2
+                        val h = laid.size.height + padV * 2
+                        if (size.width > w + 16.dp.toPx()) {
+                            val bx = (left - w / 2f).coerceIn(8.dp.toPx(), size.width - w - 8.dp.toPx())
+                            val by = (row.bottom + 8.dp.toPx()).coerceAtMost(size.height - h - 6.dp.toPx())
+                            drawRoundRect(ConcatColors.dialogSurface, Offset(bx, by), Size(w, h), CornerRadius(6.dp.toPx()))
+                            drawRoundRect(ConcatColors.accent, Offset(bx, by), Size(w, h), CornerRadius(6.dp.toPx()), style = Stroke(1.dp.toPx()))
+                            drawText(laid, topLeft = Offset(bx + padH, by + padV))
+                        }
+                    }
                 }
                 moving.snappedAt?.let { at ->
                     drawLine(ConcatColors.accent, Offset(x(at), RULER.toPx()), Offset(x(at), size.height), strokeWidth = 1.dp.toPx())
@@ -840,10 +859,28 @@ private fun cutButtonX(
  * instead, and everything starting at or after the clip's old end shifts
  * by the same amount as the end (the lane ripples behind the trim).
  */
-private fun trimPreview(chosen: Clip, edge: String, delta: Double, plan: TrimPlan, row: Int, snappedAt: Double?): DragPreview {
+private fun trimPreview(
+    chosen: Clip,
+    edge: String,
+    delta: Double,
+    wanted: Double,
+    plan: TrimPlan,
+    row: Int,
+    snappedAt: Double?,
+): DragPreview {
     if (plan.ripple) {
         val speed = chosen.speed.coerceAtLeast(1e-6)
         val shift = if (edge == "end") delta else -delta
+        val badge = if (edge == "start") {
+            when {
+                wanted < plan.low - 0.02 && plan.low >= -1e-4 -> "已到素材开头，无法再往前取"
+                delta < -1e-3 -> "片头取回 +%.1fs（后段顺延）".format(-delta)
+                delta > 1e-3 -> "片头裁短 −%.1fs".format(delta)
+                else -> null
+            }
+        } else {
+            null
+        }
         return DragPreview(
             chosen.id,
             chosen.start,
@@ -853,6 +890,7 @@ private fun trimPreview(chosen: Clip, edge: String, delta: Double, plan: TrimPla
             sourceStart = if (edge == "start") chosen.sourceStart + delta * speed else null,
             shiftFrom = chosen.end,
             shiftBy = shift,
+            trimBadge = badge,
         )
     }
     return if (edge == "start") {
@@ -1110,14 +1148,16 @@ private fun DrawScope.drawSelection(measurer: TextMeasurer, clip: Clip, left: Fl
     val handle = HANDLE.toPx()
     val radius = CornerRadius(6.dp.toPx())
     val white = Color.White.copy(alpha = alpha)
+    val noHeadRoom = row.main && (clip.kind == ClipKind.Video || clip.kind == ClipKind.Audio) && clip.sourceStart <= 1e-4
+    val leftColor = if (noHeadRoom) Color(0xFFB0B0B8).copy(alpha = alpha) else white
     val grip = ConcatColors.page.copy(alpha = alpha)
     val height = bottom - top + stroke
     val y = top - stroke / 2f
-    // Left handle: rounded on the outside.
+    // Left handle: rounded on the outside; subtle muted tint when sourceStart == 0 (no left headroom).
     val leftHandle = Path().apply {
         addRoundRect(RoundRect(Rect(left - handle, y, left, y + height), topLeft = radius, bottomLeft = radius))
     }
-    drawPath(leftHandle, white)
+    drawPath(leftHandle, leftColor)
     val rightHandle = Path().apply {
         addRoundRect(RoundRect(Rect(right, y, right + handle, y + height), topRight = radius, bottomRight = radius))
     }

@@ -60,11 +60,17 @@ import app.concat.editor.api.wasCancelled
 import app.concat.editor.cloud.EdgeTts
 import app.concat.editor.concat
 import app.concat.editor.speech.MsEmbeddedTts
-import app.concat.editor.ui.Palette
+import app.concat.editor.ui.components.AccentButton
+import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.OptionRow
+import app.concat.editor.ui.components.SegmentedControl
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.theme.ConcatType
+import app.concat.editor.ui.theme.Radii
+import app.concat.editor.ui.theme.Spacing
+import androidx.compose.foundation.border
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -230,7 +236,7 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
     private fun speakEdge(editor: EditorViewModel, done: () -> Unit) {
         val now = _ui.value
         this.editor = editor
-        at = editor.ui.value.position
+        at = editor.playhead.value
         finished = done
         _ui.update { it.copy(running = true, stage = "正在请求微软语音", fraction = 0f, error = null, note = null) }
         editor.announce("正在请求微软语音，请稍候。")
@@ -266,7 +272,7 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
         val now = _ui.value
         val voice = MsEmbeddedTts.VOICES.firstOrNull { it.folder == now.msVoice } ?: MsEmbeddedTts.DEFAULT
         this.editor = editor
-        at = editor.ui.value.position
+        at = editor.playhead.value
         finished = done
         val firstUse = !MsEmbeddedTts.ready(app(), voice)
         _ui.update {
@@ -317,7 +323,7 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
     private fun speakSystem(editor: EditorViewModel, done: () -> Unit) {
         val now = _ui.value
         this.editor = editor
-        at = editor.ui.value.position
+        at = editor.playhead.value
         systemTarget = now.textClip
         finished = done
         _ui.update { it.copy(running = true, stage = "starting", fraction = 0f, error = null) }
@@ -345,7 +351,7 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
             return
         }
         this.editor = editor
-        at = editor.ui.value.position
+        at = editor.playhead.value
         finished = done
         _ui.update { it.copy(running = true, stage = "正在请求云端语音", fraction = 0f, error = null, note = null) }
         editor.announce("正在请求小米云端语音，请稍候。")
@@ -614,6 +620,7 @@ fun SpeechSheet(
     replaceSound: Boolean = false,
     /** Opens already reading, with the voice the text or sound remembers. */
     autoStart: Boolean = false,
+    onOpenSettings: () -> Unit = {},
 ) {
     val ui by speech.ui.collectAsStateWithLifecycle()
     val context = editor.getApplication<Application>()
@@ -671,72 +678,96 @@ fun SpeechSheet(
             textClipId != null -> "作用于：当前文字片段（换音色会替换它下面已有的朗读）"
             else -> "作用于：当前项目（朗读音频放在当前位置）"
         },
+        footer = {
+            if (ui.running) {
+                GhostButton("取消生成", onClick = speech::cancel, modifier = Modifier.fillMaxWidth())
+            } else {
+                AccentButton(
+                    when {
+                        replaceSound || ui.linked -> "重新生成并替换配音"
+                        textClipId != null -> "生成并对齐到文字"
+                        else -> "开始生成朗读"
+                    },
+                    onClick = { speech.speak(editor) { close() } },
+                    enabled = canStart,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding().verticalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.xs).imePadding().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ui.error?.let {
-                Text(it, color = ConcatColors.warn, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Text(it, color = ConcatColors.warn, style = ConcatType.label, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
-            SectionLabel("音源")
-            ChoiceChips(SOURCES, ui.source, { id -> SOURCE_LABELS[SOURCES.indexOf(id)] }, { id ->
-                speech.setSource(id)
-                speech.refreshCloud()
-            })
+            SegmentedControl(
+                options = SOURCES,
+                selected = ui.source,
+                label = { id -> SOURCE_LABELS[SOURCES.indexOf(id)] },
+                onSelect = { id ->
+                    speech.setSource(id)
+                    speech.refreshCloud()
+                },
+            )
             if (ui.source == "cloud" && !ui.cloudReady) {
-                Text("还没填小米 MiMo API Key，去设置里填。", color = ConcatColors.warn, fontSize = 12.sp)
-            }
-            if (ui.source == "cloud" && ui.cloudReady) {
-                Text("联网 · 按字符计费。文字会发到小米服务器。", color = Palette.muted, fontSize = 11.sp)
-            }
-            if (ui.source == "embedded") {
-                Text("离线 · 不联网。首次使用会解包；小甄、云哲说繁体中文。", color = Palette.muted, fontSize = 11.sp)
-            }
-            if (ui.source == "edge") {
-                Text("联网 · 免费 · 不用 Key。文字会发到微软服务器。", color = Palette.muted, fontSize = 11.sp)
-            }
-            if (ui.source == "system") {
-                Text("本机 · 不联网。音质取决于系统。", color = Palette.muted, fontSize = 11.sp)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Radii.md))
+                        .background(ConcatColors.controlWell)
+                        .border(1.dp, ConcatColors.warn.copy(alpha = 0.5f), RoundedCornerShape(Radii.md))
+                        .padding(horizontal = Spacing.md, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    Text("还没填小米 MiMo API Key", style = ConcatType.caption, color = ConcatColors.warn, modifier = Modifier.weight(1f))
+                    GhostButton("去设置", onClick = onOpenSettings, height = 34.dp)
+                }
+            } else {
+                Text(
+                    when (ui.source) {
+                        "cloud" -> "联网 · 按字符计费，文字会发到小米服务器（试听也计费）。"
+                        "embedded" -> "离线 · 不联网，首次使用会自动解包；小甄、云哲为繁体中文。"
+                        "edge" -> "联网 · 免费不用 Key，文字发到微软服务器。"
+                        else -> "本机系统语音 · 不联网，音质取决于手机系统。"
+                    },
+                    color = ConcatColors.fgMuted,
+                    style = ConcatType.caption,
+                )
             }
 
-            Row(verticalAlignment = Alignment.Top) {
-                OutlinedTextField(
-                    value = ui.text,
-                    onValueChange = speech::setText,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("要朗读的内容") },
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    minLines = 2,
-                    maxLines = 4,
-                    enabled = !ui.running,
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { if (ui.running) speech.cancel() else speech.speak(editor) { onDismiss() } },
-                    enabled = ui.running || canStart,
-                    modifier = Modifier.width(80.dp).height(56.dp),
-                ) { Text(if (ui.running) "取消" else "开始") }
-            }
-            if (ui.source == "cloud" && ui.text.isNotBlank()) {
-                Text("本次约 ${ui.text.trim().length} 字。", color = Palette.muted, fontSize = 11.sp)
-            }
+            OutlinedTextField(
+                value = ui.text,
+                onValueChange = speech::setText,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("输入要朗读的内容") },
+                supportingText = if (ui.text.isNotBlank()) ({
+                    Text("共 ${ui.text.trim().length} 字", style = ConcatType.caption, color = ConcatColors.fgMuted)
+                }) else null,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                minLines = 2,
+                maxLines = 4,
+                enabled = !ui.running,
+            )
+
             if (ui.running) JobProgress(ui.stage, ui.fraction)
             if (ui.textClip != null) {
                 Text(
                     when {
-                        ui.stale -> "文字改过了，现有的朗读还是旧内容。再点开始会替换成新的朗读。"
-                        ui.linked -> "这段文字已经配过朗读，换音色再点开始会直接替换原来的音频。"
-                        else -> "开始后会在文字下面放一段朗读，跟这段文字对齐。"
+                        ui.stale -> "文字已修改，现有朗读仍是旧内容，点击底部按钮可重新生成替换。"
+                        ui.linked -> "已关联朗读，换音色后点击底部按钮会直接替换原音频。"
+                        else -> "生成后将在文字下方对齐放入朗读音频。"
                     },
-                    color = if (ui.stale) ConcatColors.warn else Palette.muted,
-                    fontSize = 11.sp,
+                    color = if (ui.stale) ConcatColors.warn else ConcatColors.fgMuted,
+                    style = ConcatType.caption,
                 )
             }
 
-            SectionLabel("声音")
+            SectionLabel("音色（点选即试听）")
             if (ui.source == "embedded" && !MsEmbeddedTts.ready(context, MsEmbeddedTts.VOICES.firstOrNull { it.folder == ui.msVoice } ?: MsEmbeddedTts.DEFAULT)) {
-                Text("离线语音首次使用会在本机解包，需要一会儿。", color = Palette.muted, fontSize = 12.sp)
+                Text("离线语音首次使用会在本机解包，需要一会儿。", color = ConcatColors.fgMuted, style = ConcatType.caption)
             }
             OptionRow(
                 options = choices,
@@ -759,14 +790,10 @@ fun SpeechSheet(
                     steps = 14,
                 )
             }
-            if (ui.source == "cloud") {
-                Text("云端语音会把文字发到小米服务器，按字符计费；试听也会调用一次接口。", color = Palette.muted, fontSize = 11.sp)
-            }
 
             ui.note?.let {
-                Text(it, color = ConcatColors.fg, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Text(it, color = ConcatColors.fg, style = ConcatType.label, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
-            Spacer(Modifier.navigationBarsPadding().padding(bottom = 8.dp))
         }
     }
 }

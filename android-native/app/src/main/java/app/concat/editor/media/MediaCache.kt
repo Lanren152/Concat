@@ -61,14 +61,32 @@ class MediaCache(
     /**
      * The last strip that landed for each file and height. A window not
      * loaded yet draws this, its edge repeated, so a scroll or a zoom
-     * never leaves a hole where pictures were.
+     * never leaves a hole where pictures were. Bounded at 16MB (P1-6).
      */
-    private val lastByFile = HashMap<String, Strip>()
+    private val lastByFile = object : LruCache<String, Strip>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Strip) = value.image.width * value.image.height * 4
+    }
     private val peaks = LruCache<String, Peaks>(48)
     private val pending = HashSet<Any>()
     /** When a failed ask may be tried again, and how many times it has failed. */
     private val retry = HashMap<Any, Pair<Long, Int>>()
-    private val gate = Semaphore(2)
+    private val stripGate = Semaphore(2)
+    private val peakGate = Semaphore(1)
+    private var versionJob: kotlinx.coroutines.Job? = null
+
+    /** Releases in-memory bitmap caches under system memory pressure (P1-6). */
+    fun trimMemory() {
+        strips.evictAll()
+        lastByFile.evictAll()
+    }
+
+    private fun bumpVersion() {
+        if (versionJob?.isActive == true) return
+        versionJob = scope.launch(Dispatchers.Main) {
+            delay(40)
+            version++
+        }
+    }
 
     init {
         if (disk != null) scope.launch(Dispatchers.IO) { prune(disk) }
@@ -81,44 +99,55 @@ class MediaCache(
      */
     fun strip(key: StripKey): Strip? {
         strips.get(key)?.let { return it }
-        val standIn = lastByFile[fileKey(key)]
+        val standIn = lastByFile.get(fileKey(key))
         if (key !in pending && mayAsk(key)) {
-            pending += key
-            scope.launch(Dispatchers.Main) {
-                var wait = 0L
-                try {
-                    val started = SystemClock.uptimeMillis()
-                    val image = gate.withPermit { load(key) }
-                    val took = SystemClock.uptimeMillis() - started
-                    if (took >= SLOW_ASK_MS) {
-                        note("filmstrip ${key.file} ${key.from}..${key.to} took ${took}ms")
-                    }
-                    if (image != null) {
-                        retry.remove(key)
-                        val held = Strip(image, tilesFor(key.to - key.from), key.from, key.to)
-                        strips.put(key, held)
-                        lastByFile[fileKey(key)] = held
-                        version++
-                    } else {
-                        wait = failed(key)
-                    }
-                } catch (error: Exception) {
-                    // An engine without the method, a file that will not decode:
-                    // the clip keeps its plain colour until a later try lands.
-                    Log.w(TAG, "no filmstrip for ${key.file}: ${error.message}")
-                    note("filmstrip ${key.file} failed: ${error.message}")
-                    wait = failed(key)
-                } finally {
-                    pending -= key
-                }
-                if (wait > 0) {
-                    // Nothing draws while paused; nudge the redraw that asks again.
-                    delay(wait)
-                    version++
-                }
-            }
+            requestStrip(key, prefetchNeighbours = true)
         }
         return standIn
+    }
+
+    private fun requestStrip(key: StripKey, prefetchNeighbours: Boolean) {
+        if (key in pending || strips.get(key) != null || !mayAsk(key)) return
+        pending += key
+        scope.launch(Dispatchers.Main) {
+            var wait = 0L
+            try {
+                val started = SystemClock.uptimeMillis()
+                val image = stripGate.withPermit { load(key) }
+                val took = SystemClock.uptimeMillis() - started
+                if (took >= SLOW_ASK_MS) {
+                    note("filmstrip ${key.file} ${key.from}..${key.to} took ${took}ms")
+                }
+                if (image != null) {
+                    retry.remove(key)
+                    val held = Strip(image, tilesFor(key.to - key.from), key.from, key.to)
+                    strips.put(key, held)
+                    lastByFile.put(fileKey(key), held)
+                    bumpVersion()
+                    if (prefetchNeighbours && key.to > key.from && pending.size <= 2) {
+                        val nextKey = StripKey(key.file, key.to, key.to + WINDOW_SECONDS, key.height)
+                        if (strips.get(nextKey) == null) requestStrip(nextKey, prefetchNeighbours = false)
+                        if (key.from >= WINDOW_SECONDS) {
+                            val prevFrom = key.from - WINDOW_SECONDS
+                            val prevKey = StripKey(key.file, prevFrom, key.from, key.height)
+                            if (strips.get(prevKey) == null) requestStrip(prevKey, prefetchNeighbours = false)
+                        }
+                    }
+                } else {
+                    wait = failed(key)
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "no filmstrip for ${key.file}: ${error.message}")
+                note("filmstrip ${key.file} failed: ${error.message}")
+                wait = failed(key)
+            } finally {
+                pending -= key
+            }
+            if (wait > 0) {
+                delay(wait)
+                bumpVersion()
+            }
+        }
     }
 
     /**
@@ -126,7 +155,7 @@ class MediaCache(
      * A drag draws these, so the lane keeps its pictures while the finger
      * moves without starting a decode behind it.
      */
-    fun peek(key: StripKey): Strip? = strips.get(key) ?: lastByFile[fileKey(key)]
+    fun peek(key: StripKey): Strip? = strips.get(key) ?: lastByFile.get(fileKey(key))
 
     /** [file]'s sound outline, or null while it loads. */
     fun peaks(projectPath: String?, file: String): Peaks? {
@@ -137,10 +166,10 @@ class MediaCache(
             scope.launch(Dispatchers.Main) {
                 var wait = 0L
                 try {
-                    val outline = gate.withPermit { api.mediaPeaks(projectPath, file, PER_SECOND) }
+                    val outline = peakGate.withPermit { api.mediaPeaks(projectPath, file, PER_SECOND) }
                     retry.remove(key)
                     peaks.put(file, outline)
-                    version++
+                    bumpVersion()
                 } catch (error: Exception) {
                     Log.w(TAG, "no peaks for $file: ${error.message}")
                     wait = failed(key)
@@ -149,7 +178,7 @@ class MediaCache(
                 }
                 if (wait > 0) {
                     delay(wait)
-                    version++
+                    bumpVersion()
                 }
             }
         }

@@ -42,6 +42,7 @@ import app.concat.editor.engine.PreviewBridge
 import app.concat.editor.ui.components.ApplyScope
 import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportPreset
+import app.concat.editor.media.AudioAssist
 import app.concat.editor.media.ImportRules
 import app.concat.editor.media.Silence
 import app.concat.editor.media.TalkCut
@@ -60,6 +61,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -99,6 +101,8 @@ data class EditorUi(
     val bounds: Map<String, ClipBounds> = emptyMap(),
     /** The Stickers page's cards, once the engine has said them. */
     val stickers: List<ShapeCard> = emptyList(),
+    /** Non-null if `shapes.list` failed, so StickersPanel can show a retry button. */
+    val stickersError: String? = null,
     /** The cover the project names, painted; none while it names none (the timeline shows its first frame). */
     val cover: Bitmap? = null,
 )
@@ -273,11 +277,24 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 say(error.message ?: "项目无法打开。")
             }
         }
-        // The painted blocks of the titles and shapes, again whenever the
-        // project changes, so the transform box sits on what is drawn.
+        // The painted blocks of the titles and shapes, only when canvas size
+        // or text/shape content changes (P-03: skip unrelated video/audio edits).
         viewModelScope.launch {
-            ui.map { it.view }.distinctUntilChanged().collectLatest { view ->
-                if (view == null) return@collectLatest
+            ui.map { st ->
+                val v = st.view ?: return@map null
+                Triple(
+                    v.width,
+                    v.height,
+                    v.clips
+                        .filter { it.kind == ClipKind.Text || it.kind == ClipKind.Shape }
+                        .map { listOf(it.id, it.kind.name, it.name, it.text?.toString()) },
+                )
+            }.distinctUntilChanged().collectLatest { key ->
+                if (key == null) return@collectLatest
+                if (key.third.isEmpty()) {
+                    _ui.update { if (it.bounds.isEmpty()) it else it.copy(bounds = emptyMap()) }
+                    return@collectLatest
+                }
                 try {
                     val bounds = api.bounds(path)
                     _ui.update { it.copy(bounds = bounds) }
@@ -307,16 +324,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 }
             }
         }
-        viewModelScope.launch {
-            try {
-                val cards = api.shapes()
-                _ui.update { it.copy(stickers = cards) }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Log.w(TAG, "shapes.list failed", error)
-            }
-        }
+        reloadStickers()
         // Scrubs, the latest one only: a drag sends far more than a frame can
         // show. Each seek answers to the transport lock and carries the
         // play-turn it was asked in: one asked for before a tap on play is
@@ -333,11 +341,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         viewModelScope.launch {
             while (true) {
                 val shown = preview
-                if (shown != null) {
+                val currentlyPlaying = _ui.value.playing
+                if (shown != null && currentlyPlaying) {
                     // Sound the engine could not read is otherwise silence
-                    // with no reason: say it once per failure. The retry in
-                    // the engine may still have been the fix - the count
-                    // only moves when every try has failed.
+                    // with no reason: say it once per failure. Only check
+                    // while playing to avoid idle JNI churn (P-06).
                     val (trouble, said) = withContext(Dispatchers.IO) {
                         val count = runCatching { shown.audioTrouble() }.getOrDefault(0L)
                         val text = if (count > seenAudioTrouble) {
@@ -350,8 +358,6 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     if (trouble > seenAudioTrouble) {
                         seenAudioTrouble = trouble
                         Log.w(TAG, "sound trouble: $said")
-                        // Decode failures and output failures are different
-                        // promises: one clip, or the whole stream.
                         val what = if (said.startsWith("audio decode failed")) {
                             "有一段音频没能读出来。"
                         } else {
@@ -368,8 +374,6 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     val now = SystemClock.uptimeMillis()
                     val loopAt = editEnd()
                     if (playing && loopAt > 0.05 && at >= loopAt - 0.03) {
-                        // The edit ends here: stop and hold the last frame.
-                        // Play from the end starts over (setPlaying seeks 0).
                         note("end reached at $at of $loopAt")
                         withContext(Dispatchers.IO) { shown.pause() }
                         playhead.value = loopAt
@@ -384,14 +388,6 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         )
                     } else {
                         if (wantedPlay == true && playing) seenPlay = true
-                        // The engine stopped after it had been playing, and no
-                        // pause of this app's asked for it: not the end, not a
-                        // scrub. Whatever the reason, answering the tap with a
-                        // stop the user never asked for is never right, and
-                        // the engine may be holding a length from an older
-                        // edit: draw the edit again and resume once, so the
-                        // first tap plays. A second stop is said out loud, so
-                        // the next report names the cause and not the symptom.
                         if (wantedPlay == true && seenPlay && !playing &&
                             now - playAskedAt < 2500 && at < loopAt - 0.2
                         ) {
@@ -411,35 +407,32 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                                 say("播放又停了，位置 ${spokenSeconds(at)}，全长 ${spokenSeconds(loopAt)}。")
                                 wantedPlay = null
                                 seenPlay = false
-                                _ui.update { it.copy(playing = false) }
+                                _ui.update { it.copy(position = at, playing = false) }
                                 publishPlayback()
                             }
                         }
-                        // A tap in flight outranks the engine's older answer,
-                        // until the engine agrees or the tap has had its
-                        // moment. Long enough for a play queued behind the
-                        // transport lock to land, short enough that a stopped
-                        // engine does not leave the button saying "playing".
-                        // Once the engine has played, a stop it did not
-                        // announce is answered at once: the next tap must mean
-                        // what it says, not the opposite of a lying button.
                         val agreeing = wantedPlay == null || wantedPlay == playing || seenPlay || now - wantedAt > 800
                         if (agreeing) wantedPlay = null
                         val shownPlaying = if (agreeing) playing else _ui.value.playing
-                        // The screen's state at a human rate; the timeline
-                        // reads [playhead] itself and only redraws.
-                        if (now - uiPositionAt >= 200) {
+                        // P-01: Do not push high-frequency `position` into `_ui` during playback;
+                        // only push state changes (playing/slower/mixing) so EditorScreen stays 0-recomposition.
+                        val currentUi = _ui.value
+                        if (shownPlaying != currentUi.playing || slower != currentUi.previewSlower || mixing != currentUi.soundMixing) {
                             uiPositionAt = now
                             _ui.update {
-                                it.copy(position = at, playing = shownPlaying, previewSlower = slower, soundMixing = mixing)
+                                it.copy(
+                                    position = if (!shownPlaying) at else it.position,
+                                    playing = shownPlaying,
+                                    previewSlower = slower,
+                                    soundMixing = mixing,
+                                )
                             }
-                        } else if (shownPlaying != _ui.value.playing || mixing != _ui.value.soundMixing) {
-                            _ui.update { it.copy(playing = shownPlaying, soundMixing = mixing) }
                         }
                     }
                     publishPlayback()
                 }
-                delay(if (_ui.value.playing) 33 else 250)
+                val st = _ui.value
+                delay(if (st.playing) 33L else if (st.soundMixing) 250L else 500L)
             }
         }
     }
@@ -625,17 +618,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         scrubbedAt = SystemClock.uptimeMillis()
         playhead.value = at
         uiPositionAt = SystemClock.uptimeMillis()
-        // The timeline draws from [playhead] at full rate; the screen-wide
-        // copy only needs the tenth of a second the timecode shows, so a
-        // fast drag does not recompose the editor once per frame.
-        if ((at * 10).toInt() != (_ui.value.position * 10).toInt()) {
-            _ui.update { it.copy(position = at) }
-        }
-        // A dragging finger asks far more often than a picture can decode:
-        // at most one ask in 150ms, and the last position goes out once the
-        // finger rests, so the preview ends on the frame under the playhead.
-        // Both carry this scrub's epoch, so a tap on play in the meantime
-        // leaves them behind instead of pulling playback back here.
+        // P-01: Timeline, Transport, PreviewOverlay and AccessibleTimeline read [playhead]
+        // directly; avoid pushing `_ui.position` per scrub frame so the editor scaffold does not recompose.
         val now = SystemClock.uptimeMillis()
         val epoch = seekEpoch
         if (now - lastSeekAt >= 150) {
@@ -947,6 +931,32 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
+     * F-W4: One-tap cut left/right of the playhead on the selected clip.
+     * On the main lane the lane ripples closed; elsewhere neighbors stay put.
+     */
+    fun trimToPlayhead(side: String) {
+        val view = _ui.value.view ?: return
+        val clip = selectedClip() ?: return say("请先选中一个片段。")
+        val at = playhead.value
+        val edgeMargin = maxOf(MIN_CLIP_LENGTH, 1.0 / view.fps)
+        if (at <= clip.start + edgeMargin || at >= clip.end - edgeMargin) {
+            return say("把播放头移到片段内部再操作。")
+        }
+        val edge = if (side == "left") "start" else "end"
+        val delta = if (side == "left") at - clip.start else -(clip.end - at)
+        val plan = MainTrim.plan(view, clip, edge)
+        val step = plan.steps(clip, edge, delta).firstOrNull() ?: return say("无法裁剪到当前位置。")
+        val cutSeconds = kotlin.math.abs(step.delta)
+        val seekTo = if (side == "left" && plan.ripple) clip.start else at
+        val label = if (side == "left") "删左侧" else "删右侧"
+        change(label, seekTo = seekTo) {
+            apply(Commands.trimClip(step.clipId, step.edge, step.delta, ripple = plan.ripple)).also {
+                say(if (side == "left") "已剪掉左侧 %.1f 秒。".format(cutSeconds) else "已剪掉右侧 %.1f 秒。".format(cutSeconds))
+            }
+        }
+    }
+
+    /**
      * Puts a run of sound files into the bin and onto a sound lane under
      * [label] in one engine request: the engine picks (or makes) the lane,
      * never ripples and names the clips, and one undo takes the whole
@@ -1197,6 +1207,57 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             Commands.setChain(clipId, field, chain.filterIndexed { i, _ -> i !in gone })
         }
         change("移除") { apply(if (commands.size == 1) commands[0] else Commands.batch(commands)) }
+    }
+
+    /**
+     * Inserts, updates, or removes one named video/audio effect package across [scope]
+     * in a single undo step (used by GPU Chroma Key, Remove Black, Adjust, Enhance Voice, Loudness).
+     */
+    fun upsertEffectPackage(
+        scope: ApplyScope,
+        packageId: String,
+        label: String,
+        params: Map<String, Double> = emptyMap(),
+        audio: Boolean = false,
+        remove: Boolean = false,
+    ) {
+        val clip = selectedClip() ?: return
+        val targets = scopedClips(scope, clip.id, sound = audio).ifEmpty { listOf(clip) }
+        val field = if (audio) "filters" else "videoEffects"
+        // P1-10: Skip clips that don't have the package when removing, avoiding empty edits/undo steps.
+        val commands = targets.mapNotNull { target ->
+            val existing = if (audio) target.filters else target.videoEffects
+            val chain = existing.map { it.raw }.toMutableList()
+            val idx = existing.indexOfFirst { it.id == packageId }
+            if (remove) {
+                if (idx < 0) return@mapNotNull null
+                chain.removeAt(idx)
+            } else {
+                val obj = if (idx >= 0) JSONObject(chain[idx].toString()) else AppliedEffect.fresh(packageId)
+                val p = obj.optJSONObject("params") ?: JSONObject()
+                params.forEach { (k, v) -> p.put(k, v) }
+                obj.put("params", p).put("enabled", true)
+                if (idx >= 0) chain[idx] = obj else chain.add(obj)
+            }
+            Commands.setChain(target.id, field, chain)
+        }
+        if (commands.isEmpty()) return
+        change(if (remove) "移除$label" else label) {
+            apply(if (commands.size == 1) commands[0] else Commands.batch(commands))
+        }
+    }
+
+    /** P1-9: Clears AI cutouts from one or more clips in a single undo step. */
+    fun clearCutouts(clipIds: List<String>, onDone: () -> Unit = {}) {
+        val view = _ui.value.view ?: return onDone()
+        val withCutout = clipIds.filter { id -> view.clip(id)?.cutout != null }
+        if (withCutout.isEmpty()) return onDone()
+        change("移除抠像") {
+            val cmds = withCutout.map { id -> Commands.setClipCutout(id, null) }
+            apply(if (cmds.size == 1) cmds[0] else Commands.batch(cmds)).also {
+                onDone()
+            }
+        }
     }
 
     /** On the main lane, swaps a clip with its neighbour and repacks the lane from its start. */
@@ -1756,6 +1817,151 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
+     * F-W8: One-tap beat marker generation from `media.peaks` on the selected
+     * audio/video clip. Replaces previous "卡点 " markers in one undo step while
+     * preserving manual markers.
+     */
+    fun autoBeatMarkers(sensitivity: Int = 1, onDone: () -> Unit = {}) {
+        val view = _ui.value.view ?: return onDone()
+        val clip = selectedClip() ?: return onDone()
+        // P1-8: Curved speed clips cannot map source peaks linearly onto timeline time.
+        if (clip.speedCurve.isNotEmpty()) {
+            say("变速曲线片段暂不支持自动卡点，请先切回匀速。")
+            return onDone()
+        }
+        val file = view.mediaOf(clip)?.path
+        if (file.isNullOrBlank()) {
+            say("这个片段没有可分析的音频。")
+            return onDone()
+        }
+        viewModelScope.launch {
+            try {
+                val peaks = withContext(Dispatchers.IO) {
+                    runCatching { api.mediaPeaks(path, file, perSecond = 20) }.getOrNull()
+                }
+                if (peaks == null) {
+                    say("没有读取到这段音频的波形。")
+                    return@launch
+                }
+                val beats = AudioAssist.detectBeats(
+                    peaks = peaks,
+                    sourceStart = clip.sourceStart,
+                    clipDuration = clip.duration,
+                    speed = clip.speed.takeIf { it > 0.0 } ?: 1.0,
+                    sensitivity = sensitivity,
+                )
+                if (beats.isEmpty()) {
+                    say("没有检测到明显鼓点，可以调高灵敏度再试。")
+                    return@launch
+                }
+                val cmds = buildList {
+                    clip.markers.filter { it.name.startsWith("卡点") }.forEach { old ->
+                        add(Commands.removeMarker(clip.id, old.id))
+                    }
+                    beats.forEachIndexed { idx, at ->
+                        add(Commands.addMarker(clip.id, at, "卡点 ${idx + 1}"))
+                    }
+                }
+                change("自动卡点") {
+                    apply(Commands.batch(cmds)).also {
+                        say("已打好 ${beats.size} 个音乐卡点，一步撤销。")
+                    }
+                }
+            } finally {
+                onDone()
+            }
+        }
+    }
+
+    /**
+     * F-W7: Auto-duck a background music clip's volume keyframes wherever the
+     * main track (or voiceover/speech tracks) has human voice energy.
+     */
+    fun autoDuckBgm(duckRatio: Double = 0.25, onDone: () -> Unit = {}) {
+        val view = _ui.value.view ?: return onDone()
+        val bgm = selectedClip() ?: return onDone()
+        if (bgm.kind != ClipKind.Audio) {
+            say("请选中背景音乐音频片段再开启闪避。")
+            return onDone()
+        }
+        // P0-3: Do not boost near-silent or muted BGM clips to 100% baseline.
+        if (bgm.volume <= 0.01) {
+            say("当前音乐音量为 0，请先调大音量再开启闪避。")
+            return onDone()
+        }
+        val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id
+        // Treat unmuted main-track videos + other audio clips (voiceover/speech) as speech sources.
+        val sources = view.clips
+            .filter { c ->
+                c.id != bgm.id && !c.muted && (
+                    (c.trackId == mainId && c.kind == ClipKind.Video) ||
+                        (c.kind == ClipKind.Audio && c.trackId != bgm.trackId)
+                    )
+            }
+            .mapNotNull { c ->
+                val file = view.mediaOf(c)?.path ?: return@mapNotNull null
+                Silence.Source(
+                    file = file,
+                    start = c.start,
+                    duration = c.duration,
+                    sourceStart = c.sourceStart,
+                    speed = c.speed.takeIf { it > 0.0 } ?: 1.0,
+                    curved = c.speedCurve.isNotEmpty(),
+                )
+            }
+        if (sources.isEmpty()) {
+            say("工程里没有可参考的人声主轨或配音轨。")
+            return onDone()
+        }
+        viewModelScope.launch {
+            try {
+                val outlines = HashMap<String, Peaks?>()
+                withContext(Dispatchers.IO) {
+                    for (s in sources) {
+                        if (s.file in outlines) continue
+                        outlines[s.file] = runCatching { api.mediaPeaks(path, s.file, perSecond = 20) }.getOrNull()
+                    }
+                }
+                val spans = AudioAssist.speechSpans(sources, { outlines[it] })
+                val keys = AudioAssist.duckingKeys(
+                    clipStart = bgm.start,
+                    clipDuration = bgm.duration,
+                    speechSpans = spans,
+                    baseVolume = bgm.volume,
+                    duckRatio = duckRatio,
+                )
+                if (keys.isEmpty()) {
+                    say("这段背景音乐范围里没有检测到人声，无需闪避。")
+                    return@launch
+                }
+                val cmds = buildList {
+                    add(Commands.clearClipKeys(bgm.id, "volume"))
+                    for ((at, vol) in keys) {
+                        add(Commands.setClipKey(bgm.id, "volume", at, vol))
+                    }
+                }
+                val pct = (duckRatio * 100).toInt()
+                change("背景音乐自动闪避") {
+                    apply(Commands.batch(cmds)).also {
+                        say("已生成自动闪避（人声时压到 $pct%），一步撤销。")
+                    }
+                }
+            } finally {
+                onDone()
+            }
+        }
+    }
+
+    fun clearDucking() {
+        val clip = selectedClip() ?: return
+        change("清除音量闪避") {
+            apply(Commands.clearClipKeys(clip.id, "volume")).also {
+                say("已清除音量关键帧，恢复恒定音量。")
+            }
+        }
+    }
+
+    /**
      * The clips a panel's scope covers: the one picked, the pictures or the
      * sound on its lane, or every such clip in the film.
      */
@@ -2187,15 +2393,23 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         trim(clipId, "end", delta)
     }
 
-    /** Two neighbouring captions become one: the first takes the second's words and its end. */
+    /** Two neighbouring captions become one: the first takes the second's words, runs, and its end (S-02). */
     fun mergeCaptions(firstId: String, secondId: String) {
         val a = _ui.value.view?.clip(firstId) ?: return
         val b = _ui.value.view?.clip(secondId) ?: return
-        val words = listOf(a.text?.optString("content"), b.text?.optString("content"))
-            .filter { !it.isNullOrBlank() }.joinToString("\n")
+        val firstText = a.text?.optString("content").orEmpty()
+        val secondText = b.text?.optString("content").orEmpty()
+        val words = listOf(firstText, secondText).filter { it.isNotBlank() }.joinToString("\n")
+        val mergedRuns = mergeCaptionRuns(
+            firstText = firstText,
+            firstRuns = a.text?.optJSONArray("runs"),
+            secondText = secondText,
+            secondRuns = b.text?.optJSONArray("runs"),
+            separator = "\n",
+        )
         val style = JSONObject(a.text?.toString() ?: "{}")
             .put("content", words)
-            .put("runs", JSONArray())
+            .put("runs", mergedRuns)
         val extend = b.end - a.end
         change("合并字幕") {
             apply(
@@ -2239,14 +2453,15 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             val lengths = weights.map { clip.duration * it / total }
             if (lengths.any { it < 0.2 }) continue
             val style = JSONObject(clip.text?.toString() ?: "{}")
+            val splitRuns = remapRunsForResegment(content, parts, clip.text?.optJSONArray("runs"))
             ops += Commands.trimClip(clip.id, "end", lengths[0] - clip.duration, ripple = false)
-            ops += Commands.updateClip(clip.id, JSONObject().put("text", JSONObject(style.toString()).put("content", parts[0]).put("runs", JSONArray())))
+            ops += Commands.updateClip(clip.id, JSONObject().put("text", JSONObject(style.toString()).put("content", parts[0]).put("runs", splitRuns[0])))
             // A couple of milliseconds between pieces: their seconds meet exactly,
             // but tick rounding at the same instant could overlap them onto other lanes.
             val gap = 0.002
             var cursor = clip.start + lengths[0] + gap
             for (i in 1 until parts.size) {
-                val piece = JSONObject(style.toString()).put("content", parts[i]).put("runs", JSONArray())
+                val piece = JSONObject(style.toString()).put("content", parts[i]).put("runs", splitRuns[i])
                 val len = (lengths[i] - gap).coerceAtLeast(0.05)
                 ops += Commands.addTextClip(cursor, piece, duration = len, trackId = clip.trackId)
                 cursor += len + gap
@@ -2257,7 +2472,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             say(if (changed == 0) "没有能再断开的句子。" else "句子都已经是一句一条。")
             return
         }
-        change("按标点断句") { apply(Commands.batch(ops)) }
+        change("按标点断句") {
+            apply(Commands.batch(ops)).also { say("已按标点拆分 $changed 句字幕。") }
+        }
     }
 
     /**
@@ -2338,12 +2555,15 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun tidyCaptions() {
         val view = _ui.value.view ?: return
         val lanes = view.tracks.filter { it.captions != null }.map { it.id }.toSet()
+        var resetRuns = 0
         val edits = view.clips
             .filter { it.kind == ClipKind.Text && it.trackId in lanes }
             .mapNotNull { clip ->
                 val content = clip.text?.optString("content").orEmpty()
                 val tidied = tidyPunctuation(content)
                 if (tidied.isBlank() || tidied == content) return@mapNotNull null
+                val hadRuns = (clip.text?.optJSONArray("runs")?.length() ?: 0) > 0
+                if (hadRuns) resetRuns++
                 val next = JSONObject(clip.text.toString()).put("content", tidied).put("runs", JSONArray())
                 Commands.updateClip(clip.id, JSONObject().put("text", next))
             }
@@ -2351,10 +2571,15 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             say("标点已经是干净的。")
             return
         }
-        change("清理标点") { apply(Commands.batch(edits)) }
+        change("清理标点") {
+            apply(Commands.batch(edits)).also {
+                val note = if (resetRuns > 0) "（其中 $resetRuns 句的局部高亮已重置，可在整理页重新批量高亮）" else ""
+                say("已清理 ${edits.size} 句字幕标点$note。")
+            }
+        }
     }
 
-    /** Every caption line containing [find], rewritten and runs cleared, as one undo step. */
+    /** Every caption line containing [find], rewritten with emphasis runs preserved (S-02), one undo step. */
     fun replaceInCaptions(find: String, replacement: String) {
         if (find.isEmpty()) return
         val view = _ui.value.view ?: return
@@ -2364,16 +2589,135 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             .mapNotNull { clip ->
                 val content = clip.text?.optString("content").orEmpty()
                 if (!content.contains(find)) return@mapNotNull null
+                val remapped = remapRunsForReplace(content, find, replacement, clip.text?.optJSONArray("runs"))
                 val next = JSONObject(clip.text.toString())
                     .put("content", content.replace(find, replacement))
-                    .put("runs", JSONArray())
+                    .put("runs", remapped)
                 Commands.updateClip(clip.id, JSONObject().put("text", next))
             }
         if (edits.isEmpty()) {
             say("没有找到“$find”。")
             return
         }
-        change("替换字幕") { apply(Commands.batch(edits)) }
+        change("替换字幕") {
+            apply(Commands.batch(edits)).also { say("已替换 ${edits.size} 句字幕中的“$find”。") }
+        }
+    }
+
+    /**
+     * F-W9: Batch-emphasizes matching keywords, numbers/percentages, and/or
+     * quoted phrases across every caption line in one undo step.
+     */
+    fun highlightCaptions(
+        keywords: List<String>,
+        highlightNumbers: Boolean,
+        highlightQuotes: Boolean,
+        color: String = "#ffd60a",
+        bold: Boolean = true,
+    ) {
+        if (keywords.isEmpty() && !highlightNumbers && !highlightQuotes) {
+            say("请输入关键词，或勾选数字、引号后再高亮。")
+            return
+        }
+        val view = _ui.value.view ?: return
+        val lanes = view.tracks.filter { it.captions != null }.map { it.id }.toSet()
+        var matchedLines = 0
+        var matchedSpans = 0
+        val edits = view.clips
+            .filter { it.kind == ClipKind.Text && it.trackId in lanes }
+            .mapNotNull { clip ->
+                val content = clip.text?.optString("content").orEmpty()
+                val spans = findHighlightSpans(content, keywords, highlightNumbers, highlightQuotes)
+                if (spans.isEmpty()) return@mapNotNull null
+                matchedLines += 1
+                matchedSpans += spans.size
+                val runs = JSONArray()
+                for (span in spans) {
+                    val run = JSONObject()
+                        .put("start", span.start)
+                        .put("end", span.end)
+                        .put("color", color)
+                    if (bold) run.put("fontWeight", 900.0)
+                    runs.put(run)
+                }
+                val next = JSONObject(clip.text?.toString() ?: "{}").put("runs", runs)
+                Commands.updateClip(clip.id, JSONObject().put("text", next))
+            }
+        if (edits.isEmpty()) {
+            say("整条字幕轨里没有找到可高亮的匹配内容。")
+            return
+        }
+        change("批量高亮字幕") {
+            apply(Commands.batch(edits)).also {
+                say("已高亮 $matchedLines 句中的 $matchedSpans 处重点，一步撤销。")
+            }
+        }
+    }
+
+    /** Clears per-word emphasis runs across every caption line in one undo step. */
+    fun clearCaptionHighlights() {
+        val view = _ui.value.view ?: return
+        val lanes = view.tracks.filter { it.captions != null }.map { it.id }.toSet()
+        val edits = view.clips
+            .filter { it.kind == ClipKind.Text && it.trackId in lanes }
+            .mapNotNull { clip ->
+                val existing = clip.text?.optJSONArray("runs")
+                if (existing == null || existing.length() == 0) return@mapNotNull null
+                val next = JSONObject(clip.text.toString()).put("runs", JSONArray())
+                Commands.updateClip(clip.id, JSONObject().put("text", next))
+            }
+        if (edits.isEmpty()) {
+            say("字幕目前没有设置局部高亮。")
+            return
+        }
+        change("清除字幕高亮") {
+            apply(Commands.batch(edits)).also {
+                say("已清除 ${edits.size} 句字幕的局部高亮。")
+            }
+        }
+    }
+
+    /** Reloads shape sticker cards (with error state for retry UI). */
+    fun reloadStickers() {
+        viewModelScope.launch {
+            _ui.update { it.copy(stickersError = null) }
+            try {
+                val cards = api.shapes()
+                _ui.update { it.copy(stickers = cards, stickersError = null) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "shapes.list failed", error)
+                _ui.update { it.copy(stickersError = error.message ?: "贴纸加载失败。") }
+            }
+        }
+    }
+
+    /** F-W11: Saves the current project as a reusable template bundle (`template.save`). */
+    fun saveAsTemplate(name: String, onDone: (Boolean) -> Unit = {}) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            say("请输入模板名称。")
+            onDone(false)
+            return
+        }
+        viewModelScope.launch {
+            var ok = false
+            edits.withLock {
+                try {
+                    runCatching { api.save(path) }
+                    val saved = api.saveTemplate(path, trimmed)
+                    say("已存为模板「${saved.name}」，在首页「我的模板」可随时复用。")
+                    ok = true
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w(TAG, "template.save failed", error)
+                    say(error.message ?: "保存模板失败。")
+                }
+            }
+            onDone(ok)
+        }
     }
 
     /** The families a title or caption can be set in. */
@@ -2383,8 +2727,16 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun importSrt(file: java.io.File, placement: String = "bottom", size: String = "medium") {
         // The edit runs off the caller's coroutine; the temp file must live until the engine has read it.
         edit("导入字幕") {
+            val before = _ui.value.view?.let { v ->
+                val lanes = v.tracks.filter { it.captions != null }.map { it.id }.toSet()
+                v.clips.count { it.kind == ClipKind.Text && it.trackId in lanes }
+            } ?: 0
             try {
-                api.captionsImportSrt(path, file.absolutePath, placement, size)
+                val after = api.captionsImportSrt(path, file.absolutePath, placement, size)
+                val lanes = after.tracks.filter { it.captions != null }.map { it.id }.toSet()
+                val added = after.clips.count { it.kind == ClipKind.Text && it.trackId in lanes } - before
+                say(if (added > 0) "已导入 $added 句字幕。" else "已导入字幕文件。")
+                after
             } finally {
                 file.delete()
             }
@@ -2483,6 +2835,64 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         return placed
     }
 
+    private data class PreparedMedia(
+        val files: List<File>,
+        val unplaced: List<File>,
+        val note: String,
+    )
+
+    private suspend fun prepareMedia(uris: List<Uri>, audio: Boolean, original: Boolean): PreparedMedia {
+        val prepared = ArrayList<File>(uris.size)
+        val unplaced = ArrayList<File>()
+        var done = 0
+        var compressed = 0
+        var savedBytes = 0L
+        var lastSmall: String? = null
+        return coroutineScope {
+            for ((index, uri) in uris.withIndex()) {
+                ensureActive()
+                val copy = withContext(Dispatchers.IO) { copyIn(uri) }
+                var file = copy.file
+                if (!copy.reused) unplaced += file
+                if (!audio && !original && file.length() > ImportRules.OVER_BYTES) {
+                    val size = withContext(Dispatchers.IO) { videoShownSize(file) }
+                    if (size != null && ImportRules.needsCompress(file.length(), size.first, size.second)) {
+                        _ui.update {
+                            it.copy(importing = Importing(done, uris.size, "正在压缩到 1080p：${file.name}", 0f))
+                        }
+                        val before = file.length()
+                        var told = -1f
+                        val small = compressVideo(file, size) { fraction ->
+                            if (fraction - told >= 0.01f || fraction >= 1f) {
+                                told = fraction
+                                _ui.update {
+                                    it.copy(importing = Importing(done, uris.size, "正在压缩到 1080p：${file.name}", fraction))
+                                }
+                            }
+                        }
+                        if (small != null) {
+                            if (!copy.reused) {
+                                unplaced.remove(file)
+                                runCatching { file.delete() }
+                            }
+                            savedBytes += (before - small.file.length()).coerceAtLeast(0)
+                            file = small.file
+                            unplaced += file
+                            compressed += 1
+                            lastSmall = "${small.width}×${small.height}"
+                        }
+                        ensureActive()
+                    }
+                }
+                prepared += file
+                done = index + 1
+                _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
+            }
+            val note = if (compressed > 0) "（$compressed 个压缩到 $lastSmall，省 ${sizeLabel(savedBytes)}）" else ""
+            PreparedMedia(prepared, unplaced, note)
+        }
+    }
+
     /**
      * Picked files copied into the app's storage (the engine reads paths),
      * imported one by one in the order picked, then laid down as one run:
@@ -2490,85 +2900,45 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * [insertAt] on the main track, there with the clips after it pushed on.
      */
     fun import(uris: List<Uri>, audio: Boolean, original: Boolean = false, insertAt: Double? = null) {
-        if (uris.isEmpty()) return
+        if (uris.isEmpty() || closed) return
         importJob?.cancel()
         importJob = viewModelScope.launch {
             _ui.update { it.copy(importing = Importing(0, uris.size, "")) }
-            // What the project actually took, told apart from how far the
-            // copying got: a cancel mid-copy has placed nothing yet.
             var landed = 0
-            var done = 0
-            // Fresh copies the project does not refer to yet: a cancel or a
-            // failure before they are placed takes them back out of the bin.
             var committed = false
             val unplaced = ArrayList<File>()
             try {
+                val prep = prepareMedia(uris, audio, original)
+                unplaced += prep.unplaced
+                ensureActive()
+                if (closed) {
+                    unplaced.forEach { runCatching { it.delete() } }
+                    _ui.update { it.copy(importing = null) }
+                    return@launch
+                }
                 edits.withLock {
-                    var view: ProjectView? = null
+                    if (closed) {
+                        _ui.update { it.copy(importing = null) }
+                        return@withLock
+                    }
+                    var view: ProjectView? = _ui.value.view
                     val ids = mutableListOf<String>()
                     val soundFiles = mutableListOf<String>()
-                    var compressed = 0
-                    var savedBytes = 0L
-                    var lastSmall: String? = null
-                    for ((index, uri) in uris.withIndex()) {
+                    for (file in prep.files) {
                         ensureActive()
-                        val copy = withContext(Dispatchers.IO) { copyIn(uri) }
-                        var file = copy.file
-                        if (!copy.reused) unplaced += file
-                        if (!audio && !original && file.length() > ImportRules.OVER_BYTES) {
-                            // Only a picture larger than 1080p is re-encoded: a
-                            // 1080p file over the size line goes in as it is.
-                            val size = withContext(Dispatchers.IO) { videoShownSize(file) }
-                            if (size != null && ImportRules.needsCompress(file.length(), size.first, size.second)) {
-                                _ui.update {
-                                    it.copy(importing = Importing(done, uris.size, "正在压缩到 1080p：${file.name}", 0f))
-                                }
-                                val before = file.length()
-                                var told = -1f
-                                val small = compressVideo(file, size) { fraction ->
-                                    if (fraction - told >= 0.01f || fraction >= 1f) {
-                                        told = fraction
-                                        _ui.update {
-                                            it.copy(importing = Importing(done, uris.size, "正在压缩到 1080p：${file.name}", fraction))
-                                        }
-                                    }
-                                }
-                                if (small != null) {
-                                    // A reused file belongs to another project as well: the
-                                    // compressed copy replaces it here, and the original stays.
-                                    if (!copy.reused) {
-                                        unplaced.remove(file)
-                                        runCatching { file.delete() }
-                                    }
-                                    savedBytes += (before - small.file.length()).coerceAtLeast(0)
-                                    file = small.file
-                                    unplaced += file
-                                    compressed += 1
-                                    lastSmall = "${small.width}×${small.height}"
-                                }
-                                // The compression may have taken minutes; a
-                                // cancel that arrived while it ran must stop
-                                // here, not import the original anyway.
-                                ensureActive()
-                            }
-                        }
-                        _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
+                        if (closed) return@withLock
                         if (audio) {
-                            // Sound goes into the bin with its lane in one
-                            // request: one undo, and the file keeps its name.
                             soundFiles += file.absolutePath
-                            done = index + 1
                         } else {
                             val after = api.import(path, file.absolutePath)
+                            unplaced.remove(file)
                             view = after
                             val id = after.createdId ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
                             if (id != null) {
                                 ids += id
-                                done = index + 1
                                 landed += 1
                             }
                         }
-                        _ui.update { it.copy(importing = Importing(done, uris.size, file.name)) }
                     }
                     if (ids.isEmpty() && soundFiles.isEmpty()) {
                         _ui.update { it.copy(importing = null) }
@@ -2580,10 +2950,6 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         else -> view?.pictureEnd ?: 0.0
                     }
                     val mainId = view?.let { v -> v.tracks.getOrNull(mainTrackIndex(v))?.id }
-                    // Imported sound goes to a sound lane, never the main
-                    // one: the main lane is the picture, and its numbered
-                    // clips are the pictures' numbers. One command for the
-                    // whole run: one lane, one undo.
                     val placed = if (audio) {
                         placeAudio(soundFiles, start, null)
                     } else {
@@ -2594,21 +2960,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     landed = if (audio) soundFiles.size else ids.size
                     withContext(Dispatchers.IO) { preview?.refresh() }
                     scheduleAutoSave()
-                    val note = if (compressed > 0) "（$compressed 个压缩到 $lastSmall，省 ${sizeLabel(savedBytes)}）" else ""
                     _ui.update { it.copy(view = placed, importing = null) }
-                    say("已导入 $landed 个素材$note")
+                    say("已导入 $landed 个素材${prep.note}")
                 }
             } catch (error: CancellationException) {
                 if (!committed) unplaced.forEach { runCatching { it.delete() } }
-                if (landed > 0) scheduleAutoSave()
+                if (landed > 0 && !closed) scheduleAutoSave()
                 _ui.update { it.copy(importing = null) }
-                say(if (landed > 0) "已取消，已导入 $landed 个" else "已取消，没有导入")
+                if (!closed) say(if (landed > 0) "已取消，已导入 $landed 个" else "已取消，没有导入")
                 throw error
             } catch (error: Exception) {
                 Log.w(TAG, "import failed", error)
                 if (!committed) unplaced.forEach { runCatching { it.delete() } }
                 _ui.update { it.copy(importing = null) }
-                say(error.message ?: "导入未成功。")
+                if (!closed) say(error.message ?: "导入未成功。")
             }
         }
     }
@@ -2618,24 +2983,77 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
-     * Picked pictures over the main track: each onto a new lane on top, at
-     * the playhead.
+     * Picked pictures over the main track: prepared outside the edit lock with
+     * progress, cancellation and 4K compression (P0-4), then placed onto a new
+     * overlay lane at [insertAt] (or current playhead) in a single undo step.
      */
-    fun importOverlay(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        change("叠加") {
-            var view: ProjectView? = null
-            for (uri in uris) {
-                val file = withContext(Dispatchers.IO) { copyIn(uri).file }
-                val after = api.import(path, file.absolutePath)
-                val id = after.createdId ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
-                    ?: continue
-                val lane = apply(Commands.addTrack(bottom = false))
-                val trackId = lane.createdId ?: lane.tracks.last().id
-                view = apply(Commands.addClip(id, trackId, playhead.value, ripple = false))
-                view.createdId?.let { created -> _ui.update { it.copy(selected = created) } }
+    fun importOverlay(uris: List<Uri>, original: Boolean = false, insertAt: Double? = null) {
+        if (uris.isEmpty() || closed) return
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            _ui.update { it.copy(importing = Importing(0, uris.size, "")) }
+            var committed = false
+            val unplaced = ArrayList<File>()
+            try {
+                val prep = prepareMedia(uris, audio = false, original = original)
+                unplaced += prep.unplaced
+                ensureActive()
+                if (closed) {
+                    unplaced.forEach { runCatching { it.delete() } }
+                    _ui.update { it.copy(importing = null) }
+                    return@launch
+                }
+                edits.withLock {
+                    if (closed) {
+                        _ui.update { it.copy(importing = null) }
+                        return@withLock
+                    }
+                    var view: ProjectView? = _ui.value.view
+                    var lastCreated: String? = null
+                    val at = insertAt ?: playhead.value
+                    val mediaIds = ArrayList<String>(prep.files.size)
+                    for (file in prep.files) {
+                        ensureActive()
+                        if (closed) return@withLock
+                        val after = api.import(path, file.absolutePath)
+                        unplaced.remove(file)
+                        view = after
+                        val id = after.createdId ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
+                        if (id != null) mediaIds += id
+                    }
+                    if (mediaIds.isEmpty()) {
+                        _ui.update { it.copy(importing = null) }
+                        return@withLock
+                    }
+                    // Add lane and place clip(s) together so undo removes both in a single step.
+                    val trackId = "overlay-lane-${System.nanoTime()}"
+                    view = apply(
+                        Commands.batch(
+                            listOf(
+                                Commands.addTrack(bottom = false).put("id", trackId),
+                                Commands.addClipsInSequence(mediaIds, at, trackId = trackId, ripple = false),
+                            ),
+                        ),
+                    )
+                    lastCreated = view.createdId
+                    committed = true
+                    unplaced.clear()
+                    withContext(Dispatchers.IO) { preview?.refresh() }
+                    scheduleAutoSave()
+                    _ui.update { it.copy(view = view ?: it.view, selected = lastCreated ?: it.selected, importing = null) }
+                    say("已添加 ${mediaIds.size} 个画中画素材${prep.note}")
+                }
+            } catch (error: CancellationException) {
+                if (!committed) unplaced.forEach { runCatching { it.delete() } }
+                _ui.update { it.copy(importing = null) }
+                if (!closed) say("已取消画中画导入")
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "importOverlay failed", error)
+                if (!committed) unplaced.forEach { runCatching { it.delete() } }
+                _ui.update { it.copy(importing = null) }
+                if (!closed) say(error.message ?: "画中画导入未成功。")
             }
-            view
         }
     }
 
@@ -2844,6 +3262,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun close(done: () -> Unit) {
         if (closed) return done()
         closed = true
+        importJob?.cancel()
         saveJob?.cancel()
         val shown = preview
         preview = null

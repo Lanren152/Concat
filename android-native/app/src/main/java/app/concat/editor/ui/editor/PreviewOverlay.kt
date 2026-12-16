@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -155,7 +156,7 @@ private enum class Grip { None, Body, Corner }
 @Composable
 fun PreviewOverlay(
     view: ProjectView,
-    position: Double,
+    playhead: State<Double>,
     selected: String?,
     mainTrackId: String?,
     bounds: Map<String, ClipBounds>,
@@ -172,7 +173,6 @@ fun PreviewOverlay(
     var moving by remember { mutableStateOf(false) }
     val currentView by rememberUpdatedState(view)
     val currentBounds by rememberUpdatedState(bounds)
-    val currentPosition by rememberUpdatedState(position)
     val currentSelected by rememberUpdatedState(selected)
     val select by rememberUpdatedState(onSelect)
     val commit by rememberUpdatedState(onCommit)
@@ -213,7 +213,7 @@ fun PreviewOverlay(
     fun hitTest(point: Offset, frame: Size): Clip? {
         val v = currentView
         val order = v.tracks.map { it.id }
-        return visible(v.clips, currentPosition)
+        return visible(v.clips, playhead.value)
             .sortedWith(
                 compareByDescending<Clip> { it.trackId != mainTrackId }
                     .thenByDescending { it.kind == ClipKind.Text }
@@ -230,7 +230,8 @@ fun PreviewOverlay(
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val frame = Size(size.width.toFloat(), size.height.toFloat())
                 val v = currentView
-                val chosen = v.clip(currentSelected)?.takeIf { it.placeable && currentPosition >= it.start && currentPosition < it.end }
+                val atNow = playhead.value
+                val chosen = v.clip(currentSelected)?.takeIf { it.placeable && atNow >= it.start && atNow < it.end }
                 val handleReach = 24.dp.toPx()
                 var grip = Grip.None
                 var target: Clip? = null
@@ -422,7 +423,8 @@ fun PreviewOverlay(
             if (guides.first) drawLine(ConcatColors.accent, Offset(frame.width / 2, 0f), Offset(frame.width / 2, frame.height), 1.5.dp.toPx())
             if (guides.second) drawLine(ConcatColors.accent, Offset(0f, frame.height / 2), Offset(frame.width, frame.height / 2), 1.5.dp.toPx())
         }
-        val clip = view.clip(selected)?.takeIf { it.placeable && position >= it.start && position < it.end } ?: return@Canvas
+        val at = playhead.value
+        val clip = view.clip(selected)?.takeIf { it.placeable && at >= it.start && at < it.end } ?: return@Canvas
         val placement = live?.takeIf { it.first == clip.id }?.second ?: Placement.of(clip)
         val box = boxOf(view, clip, placement, frame, bounds)
         val alpha = appear.value

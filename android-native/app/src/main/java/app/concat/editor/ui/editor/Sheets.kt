@@ -66,11 +66,21 @@ import app.concat.editor.api.Clip
 import app.concat.editor.export.EXPORT_PRESETS
 import app.concat.editor.export.ExportOptions
 import app.concat.editor.export.ExportState
-import app.concat.editor.ui.Palette
+import app.concat.editor.export.PLATFORM_EXPORT_SCENES
+import app.concat.editor.ui.components.AccentButton
 import app.concat.editor.ui.components.ChoiceChip
-import app.concat.editor.ui.components.IconAction
-import app.concat.editor.ui.components.ToggleChip
-import app.concat.editor.ui.icons.ConcatIcons
+import app.concat.editor.ui.components.ConcatBottomSheet
+import app.concat.editor.ui.components.GhostButton
+import app.concat.editor.ui.components.SegmentedControl
+import app.concat.editor.ui.components.SettingSwitchRow
+import app.concat.editor.ui.shortTimecode
+import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.theme.ConcatType
+import app.concat.editor.ui.theme.Radii
+import app.concat.editor.ui.theme.Spacing
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 
 /** Presets, then progress and Cancel, then Share: the export from start to end. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,13 +88,41 @@ import app.concat.editor.ui.icons.ConcatIcons
 fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val state by model.exports.state.collectAsStateWithLifecycle()
-    var preset by remember { mutableStateOf(EXPORT_PRESETS[1]) }
+    val editorUi by model.ui.collectAsStateWithLifecycle()
+    val view = editorUi.view
+    var preset by remember { mutableStateOf(EXPORT_PRESETS[2]) }
+    var audioOnly by remember { mutableStateOf(false) }
     var codec by remember { mutableStateOf("h264") }
     var fps by remember { mutableStateOf<Int?>(null) }
     var tenBit by remember { mutableStateOf(false) }
     var fullRange by remember { mutableStateOf(false) }
     var hdr by remember { mutableStateOf(true) }
-    val hdrProject = model.ui.value.view?.hdr == true
+    val hdrProject = view?.hdr == true
+    val outSize = remember(view?.width, view?.height, preset.shortSide) {
+        val w = view?.width ?: 1080
+        val h = view?.height ?: 1920
+        val scale = preset.shortSide.toDouble() / minOf(w, h).coerceAtLeast(1)
+        val ow = (Math.round(w * scale / 2) * 2).toInt().coerceAtLeast(2)
+        val oh = (Math.round(h * scale / 2) * 2).toInt().coerceAtLeast(2)
+        "${ow}×${oh}"
+    }
+    val summaryLine = if (audioOnly) {
+        val dur = view?.duration ?: 0.0
+        buildString {
+            append("M4A 音频（AAC） · 保存到 Music/Concat")
+            if (dur > 0.05) append(" · 时长 ").append(shortTimecode(dur))
+        }
+    } else {
+        buildString {
+            append(outSize)
+            append(" · ")
+            append(if (fps != null) "${fps} fps" else "原帧率")
+            append(" · ")
+            append(codec.uppercase())
+            val dur = view?.duration ?: 0.0
+            if (dur > 0.05) append(" · 时长 ").append(shortTimecode(dur))
+        }
+    }
     val options = ExportOptions(
         codec = codec,
         fps = fps,
@@ -93,6 +131,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
         colorRange = if (fullRange) "full" else "limited",
         // Only an HDR timeline has anything to keep or tone-map.
         hdr = hdrProject && hdr && codec != "h264",
+        audioOnly = audioOnly,
     )
     // The permission reply arrives later; read the sheet as it stands then.
     val nowPreset = rememberUpdatedState(preset)
@@ -112,103 +151,187 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
         onDismiss()
     }
 
-    ModalBottomSheet(
-        onDismissRequest = { if (state !is ExportState.Running) close() else onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().fillMaxHeight(0.72f).verticalScroll(rememberScrollState()).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("导出视频", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                IconAction(ConcatIcons.Check, "完成", close, size = 20.dp, box = 40.dp)
-            }
-            Text(
-                "作用于：当前项目「${model.ui.value.view?.name.orEmpty()}」，导出到 Movies/Concat",
-                color = Palette.muted,
-                fontSize = 12.sp,
-            )
+    val hasNotifyPermission = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    ConcatBottomSheet(
+        title = if (audioOnly) "导出音频" else "导出视频",
+        scope = if (audioOnly) {
+            "作用于：当前项目「${model.ui.value.view?.name.orEmpty()}」，导出到 Music/Concat"
+        } else {
+            "作用于：当前项目「${model.ui.value.view?.name.orEmpty()}」，导出到 Movies/Concat"
+        },
+        onDismiss = { if (state !is ExportState.Running) close() else onDismiss() },
+        footer = {
             when (val now = state) {
                 ExportState.Idle -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (option in EXPORT_PRESETS) {
-                            ChoiceChip(option.label, selected = option == preset, onClick = { preset = option })
-                        }
-                    }
-                    SectionLabel("编码")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((id, label) in listOf("h264" to "H.264", "hevc" to "HEVC", "av1" to "AV1")) {
-                            ChoiceChip(label, selected = codec == id, onClick = {
-                                codec = id
-                                if (id == "h264") tenBit = false
-                            })
-                        }
-                    }
-                    SectionLabel("帧率")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((value, label) in listOf<Pair<Int?, String>>(null to "保持", 30 to "30", 60 to "60")) {
-                            ChoiceChip(label, selected = fps == value, onClick = { fps = value })
-                        }
-                    }
-                    ToggleChip(
-                        if (codec == "h264") "10 位（先选 HEVC 或 AV1）" else "10 位色深",
-                        checked = tenBit,
-                        onToggle = { tenBit = !tenBit },
-                        enabled = codec != "h264",
+                    AccentButton(
+                        if (audioOnly) "开始导出音频" else "开始导出",
+                        onClick = ::start,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    if (hdrProject) {
-                        ToggleChip(
-                            if (codec == "h264") "HDR 输出（先选 HEVC 或 AV1）" else "HDR 输出",
-                            checked = hdr && codec != "h264",
-                            onToggle = { hdr = !hdr },
-                            enabled = codec != "h264",
-                        )
-                        if (!hdr && codec != "h264") {
-                            Text("关掉会按普通画面导出。", color = Palette.muted, fontSize = 12.sp)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChoiceChip("限制范围 16-235", selected = !fullRange, onClick = { fullRange = false })
-                        ChoiceChip("全范围 0-255", selected = fullRange, onClick = { fullRange = true })
-                    }
-                    Button(onClick = ::start, modifier = Modifier.fillMaxWidth()) { Text("开始导出") }
                 }
                 is ExportState.Running -> {
-                    Text("正在导出 ${now.title}", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    LinearProgressIndicator(progress = { now.fraction }, modifier = Modifier.fillMaxWidth())
-                    // Announced in tens: the raw fraction changes every
-                    // frame event, and a reader that follows it says
-                    // nothing useful.
-                    val tenth = ((now.fraction * 100).toInt() / 10) * 10
-                    Text(
-                        "${(now.fraction * 100).toInt()}% - ${now.stage}",
-                        color = Palette.muted,
-                        fontSize = 12.sp,
-                        modifier = Modifier.clearAndSetSemantics {
-                            liveRegion = LiveRegionMode.Polite
-                            contentDescription = "已完成 $tenth%，${now.stage}"
-                        },
-                    )
-                    Text("离开应用后仍会继续。", color = Palette.muted, fontSize = 12.sp)
-                    OutlinedButton(onClick = model.exports::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+                    GhostButton("取消导出", onClick = model.exports::cancel, modifier = Modifier.fillMaxWidth())
                 }
                 is ExportState.Done -> {
-                    Text("已导出", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    Text(now.note ?: "已保存到 Movies/Concat", color = Palette.muted, fontSize = 12.sp)
-                    Button(
-                        onClick = { context.startActivity(model.exports.shareIntent(now)) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("分享") }
-                    OutlinedButton(onClick = close, modifier = Modifier.fillMaxWidth()) { Text("完成") }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                        GhostButton("完成", onClick = close, modifier = Modifier.weight(1f))
+                        AccentButton(
+                            if (now.audioOnly) "分享音频" else "分享",
+                            onClick = { context.startActivity(model.exports.shareIntent(now)) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
                 is ExportState.Failed -> {
-                    Text(if (now.cancelled) "导出已取消" else "导出失败", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    if (!now.cancelled) Text(now.message, color = Palette.muted, fontSize = 12.sp)
-                    Button(onClick = { model.exports.dismiss() }, modifier = Modifier.fillMaxWidth()) { Text("返回预设") }
+                    AccentButton("返回预设", onClick = { model.exports.dismiss() }, modifier = Modifier.fillMaxWidth())
                 }
             }
-            Spacer(Modifier.height(8.dp))
+        },
+    ) {
+        when (val now = state) {
+            ExportState.Idle -> {
+                SegmentedControl(
+                    options = listOf(false, true),
+                    selected = audioOnly,
+                    label = { if (it) "仅导出音频 (M4A)" else "导出视频 (MP4)" },
+                    onSelect = { audioOnly = it },
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Radii.md))
+                        .background(ConcatColors.controlWell)
+                        .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.md))
+                        .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                ) {
+                    Text(
+                        "输出规格：$summaryLine",
+                        style = ConcatType.caption,
+                        color = ConcatColors.fgHot,
+                    )
+                }
+                if (audioOnly) {
+                    Text(
+                        "保留全片配音、降噪、人声增强、响度统一、左右平衡与 BGM 自动闪避，自动剥离画面并保存为 M4A 音频文件。",
+                        style = ConcatType.bodySmall,
+                        color = ConcatColors.fgMuted,
+                    )
+                } else {
+                    SectionLabel("常用平台快捷档")
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    ) {
+                        for (scene in PLATFORM_EXPORT_SCENES) {
+                            val targetPreset = EXPORT_PRESETS[scene.presetIndex]
+                            val matched = preset == targetPreset && codec == scene.codec && fps == scene.fps
+                            ChoiceChip(
+                                text = scene.label,
+                                selected = matched,
+                                speak = "${scene.label}，${scene.detail}",
+                                onClick = {
+                                    preset = targetPreset
+                                    codec = scene.codec
+                                    fps = scene.fps
+                                    if (scene.codec == "h264") tenBit = false
+                                },
+                            )
+                        }
+                    }
+                    SectionLabel("分辨率预设")
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    ) {
+                        for (p in EXPORT_PRESETS) {
+                            ChoiceChip(p.label, selected = preset == p, onClick = { preset = p })
+                        }
+                    }
+                    SectionLabel("视频编码")
+                    SegmentedControl(
+                        options = listOf("h264" to "H.264", "hevc" to "HEVC", "av1" to "AV1"),
+                        selected = listOf("h264" to "H.264", "hevc" to "HEVC", "av1" to "AV1").first { it.first == codec },
+                        label = { it.second },
+                        onSelect = { (id, _) ->
+                            codec = id
+                            if (id == "h264") tenBit = false
+                        },
+                    )
+                    SectionLabel("帧率")
+                    SegmentedControl(
+                        options = listOf<Pair<Int?, String>>(null to "保持原帧率", 30 to "30 fps", 60 to "60 fps"),
+                        selected = listOf<Pair<Int?, String>>(null to "保持原帧率", 30 to "30 fps", 60 to "60 fps").first { it.first == fps },
+                        label = { it.second },
+                        onSelect = { (value, _) -> fps = value },
+                    )
+                    SettingSwitchRow(
+                        title = "10 位色深",
+                        subtitle = if (codec == "h264") "请先将编码切至 HEVC 或 AV1 才可启用" else "保留更细腻的色彩过渡",
+                        checked = tenBit && codec != "h264",
+                        enabled = codec != "h264",
+                        onToggle = { tenBit = !tenBit },
+                    )
+                    if (hdrProject) {
+                        SettingSwitchRow(
+                            title = "HDR 输出",
+                            subtitle = when {
+                                codec == "h264" -> "请先将编码切至 HEVC 或 AV1"
+                                !hdr -> "已关闭，将按普通 SDR 画面导出"
+                                else -> "保留时间轴的 HDR 动态范围"
+                            },
+                            checked = hdr && codec != "h264",
+                            enabled = codec != "h264",
+                            onToggle = { hdr = !hdr },
+                        )
+                    }
+                    SectionLabel("色彩范围")
+                    SegmentedControl(
+                        options = listOf(false, true),
+                        selected = fullRange,
+                        label = { if (it) "全范围 0-255" else "限制范围 16-235" },
+                        onSelect = { fullRange = it },
+                    )
+                }
+            }
+            is ExportState.Running -> {
+                Text("正在导出 ${now.title}", style = ConcatType.heading, color = ConcatColors.fgHot)
+                LinearProgressIndicator(
+                    progress = { now.fraction },
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                    color = ConcatColors.accent,
+                    trackColor = ConcatColors.controlFill,
+                )
+                val tenth = ((now.fraction * 100).toInt() / 10) * 10
+                Text(
+                    "${(now.fraction * 100).toInt()}% · ${now.stage}",
+                    style = ConcatType.timecode,
+                    color = ConcatColors.fg,
+                    modifier = Modifier.clearAndSetSemantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = "已完成 $tenth%，${now.stage}"
+                    },
+                )
+                Text(
+                    if (hasNotifyPermission) "离开应用后仍会在后台继续，可在通知栏查看进度。"
+                    else "未开启通知权限，离开此弹层后可重新点顶栏「导出」查看进度。",
+                    style = ConcatType.caption,
+                    color = ConcatColors.fgMuted,
+                )
+            }
+            is ExportState.Done -> {
+                Text("已导出完成", style = ConcatType.heading, color = ConcatColors.green)
+                Text(now.note ?: "已保存到 Movies/Concat", style = ConcatType.bodySmall, color = ConcatColors.fgMuted)
+            }
+            is ExportState.Failed -> {
+                Text(
+                    if (now.cancelled) "导出已取消" else "导出失败",
+                    style = ConcatType.heading,
+                    color = if (now.cancelled) ConcatColors.fg else ConcatColors.danger,
+                )
+                if (!now.cancelled) Text(now.message, style = ConcatType.bodySmall, color = ConcatColors.warn)
+            }
         }
     }
 }

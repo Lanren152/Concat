@@ -6,6 +6,7 @@ package app.concat.editor.ui.editor
 import android.app.Application
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,15 +29,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,11 +61,18 @@ import app.concat.editor.media.TalkCut
 import app.concat.editor.media.TalkWord
 import app.concat.editor.models.ModelDownload
 import app.concat.editor.models.SherpaModels
-import app.concat.editor.ui.Palette
+import app.concat.editor.ui.components.AccentButton
+import app.concat.editor.ui.components.ConcatIcon
+import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.LocalPanelScope
+import app.concat.editor.ui.components.SegmentedControl
 import app.concat.editor.ui.components.ToggleChip
 import app.concat.editor.ui.components.ToolPanel
+import app.concat.editor.ui.icons.ConcatIcons
 import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.theme.ConcatType
+import app.concat.editor.ui.theme.Radii
+import app.concat.editor.ui.theme.Spacing
 import app.concat.editor.ui.timecode
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -378,13 +386,17 @@ class TalkCutViewModel(application: Application, private val path: String) : And
 }
 
 @Composable
-fun TalkCutSheet(talk: TalkCutViewModel, editor: EditorViewModel, onDismiss: () -> Unit, onExpand: () -> Unit = {}) {
+fun TalkCutSheet(
+    talk: TalkCutViewModel,
+    editor: EditorViewModel,
+    onDismiss: () -> Unit,
+    onExpand: () -> Unit = {},
+    fromClip: Boolean = false,
+) {
     val ui by talk.ui.collectAsStateWithLifecycle()
     val editorUi by editor.ui.collectAsStateWithLifecycle()
     val store = editor.models
     val models by store.state.collectAsStateWithLifecycle()
-    // Results landing (a transcript or the detected pauses) take the tall panel on their own:
-    // picking words and pauses is what this sheet is for.
     val hasResults = (ui.mode == 0 && !ui.soundCuts.isNullOrEmpty()) || (ui.mode == 1 && ui.step == TalkStep.Ready)
     LaunchedEffect(hasResults) { if (hasResults) onExpand() }
     val view = editorUi.view?.withoutSoundLayers()
@@ -392,29 +404,121 @@ fun TalkCutSheet(talk: TalkCutViewModel, editor: EditorViewModel, onDismiss: () 
     val mainId = view?.let { v -> v.tracks.getOrNull(mainTrackIndex(v))?.id }
     val picked = view?.clip(editorUi.selected)
     val onlyClip = picked?.takeIf { it.kind == ClipKind.Video && it.trackId == mainId && it.duration > 0 }?.id
-    // Opening the panel refreshes the model list once; a downloaded model is picked as soon as there is one.
+    // Default scope follows entry point (F-07): clip menu -> current clip, project bar -> whole track.
+    LaunchedEffect(fromClip, onlyClip) {
+        if (ui.soundCuts == null && ui.step == TalkStep.Setup) {
+            val whole = !(fromClip && onlyClip != null)
+            talk.setSoundWhole(whole)
+            talk.setWhole(whole)
+        }
+    }
     LaunchedEffect(Unit) { store.refresh() }
     LaunchedEffect(Unit, models.info.transcribers) {
         val wanted = ui.model?.takeIf { id -> models.info.transcribers.any { it.id == id && it.downloaded } }
         if (wanted == null) models.info.transcribers.firstOrNull { it.downloaded }?.let { talk.setModel(it.id) }
     }
+    val transcriptSpans = remember(ui.words, ui.marked, ui.pauses, ui.markedPauses) {
+        if (ui.step == TalkStep.Ready) TalkCut.spans(ui.words, ui.marked, ui.pauses, ui.markedPauses) else emptyList()
+    }
+    val transcriptSaved = remember(transcriptSpans) { transcriptSpans.sumOf { it.second - it.first } }
+
     CompositionLocalProvider(LocalPanelScope provides "剪掉停顿、水词和重复词；不生成字幕轨，一步撤销") {
-        ToolPanel("剪口播", onClose = onDismiss, scroll = false, padding = PaddingValues(0.dp)) {
+        ToolPanel(
+            "剪口播",
+            onClose = onDismiss,
+            scroll = false,
+            padding = PaddingValues(0.dp),
+            footer = {
+                when (ui.mode) {
+                    0 -> {
+                        val cuts = ui.soundCuts
+                        if (cuts != null && cuts.isNotEmpty()) {
+                            val pickedCuts = cuts.filterIndexed { index, _ -> index in ui.soundPicked }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                GhostButton(
+                                    if (ui.soundBusy) "听声音中…" else "重新检测",
+                                    onClick = { talk.detect(editor, onlyClip) },
+                                    enabled = !ui.soundBusy,
+                                    modifier = Modifier.weight(0.9f),
+                                )
+                                AccentButton(
+                                    "剪掉 ${pickedCuts.size} 段",
+                                    onClick = {
+                                        val saved = pickedCuts.sumOf { it.second - it.first }
+                                        editor.cutRanges("剪掉停顿", pickedCuts, "剪掉 ${pickedCuts.size} 段停顿，片子短了 %.1f 秒。".format(saved))
+                                        talk.clearAfterCut()
+                                        onDismiss()
+                                    },
+                                    enabled = pickedCuts.isNotEmpty(),
+                                    modifier = Modifier.weight(1.3f),
+                                )
+                            }
+                        } else {
+                            AccentButton(
+                                if (ui.soundBusy) "正在听声音…" else if (cuts == null) "检测停顿" else "重新检测",
+                                onClick = { talk.detect(editor, onlyClip) },
+                                enabled = !ui.soundBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    else -> when (ui.step) {
+                        TalkStep.Setup -> AccentButton(
+                            "开始转写",
+                            onClick = { talk.transcribe(editor) },
+                            enabled = ui.model != null && models.info.transcribers.any { it.id == ui.model && it.downloaded },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        TalkStep.Hearing -> GhostButton(
+                            "取消转写",
+                            onClick = talk::cancel,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        TalkStep.Ready -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            GhostButton(
+                                "试听第一处",
+                                onClick = {
+                                    transcriptSpans.firstOrNull()?.let { first ->
+                                        editor.scrubTo(first.first)
+                                        if (!editor.ui.value.playing) editor.togglePlay()
+                                    }
+                                },
+                                enabled = transcriptSpans.isNotEmpty(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            AccentButton(
+                                "剪掉 ${transcriptSpans.size} 段",
+                                onClick = {
+                                    editor.cutRanges("剪口播", transcriptSpans, "剪掉 ${transcriptSpans.size} 段，片子短了 %.1f 秒。".format(transcriptSaved))
+                                    talk.clearAfterCut()
+                                    onDismiss()
+                                },
+                                enabled = transcriptSpans.isNotEmpty(),
+                                modifier = Modifier.weight(1.2f),
+                            )
+                        }
+                    }
+                }
+            },
+        ) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding(),
+                Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.xs).imePadding(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ChoiceChips(
-                    listOf(0, 1),
-                    ui.mode,
-                    { if (it == 0) "按声音剪停顿" else "转写后剪口播" },
-                    talk::setMode,
+                SegmentedControl(
+                    options = listOf(0, 1),
+                    selected = ui.mode,
+                    label = { if (it == 0) "按声音剪停顿" else "转写后剪口播" },
+                    onSelect = talk::setMode,
                 )
                 when (ui.mode) {
-                    0 -> SoundPauses(talk, ui, editor, onlyClip, fps, onDismiss)
-                    else -> TranscriptMode(talk, ui, editor, onlyClip, fps, models.info.transcribers, models.downloads, store::download, onDismiss)
+                    0 -> SoundPauses(talk, ui, onlyClip, fps)
+                    else -> TranscriptMode(
+                        talk, ui, onlyClip, fps,
+                        models.info.transcribers, models.downloads, store::download,
+                        transcriptSpans, transcriptSaved,
+                    )
                 }
-                Spacer(Modifier.navigationBarsPadding().padding(bottom = 8.dp))
             }
         }
     }
@@ -424,83 +528,102 @@ fun TalkCutSheet(talk: TalkCutViewModel, editor: EditorViewModel, onDismiss: () 
 private fun ColumnScope.SoundPauses(
     talk: TalkCutViewModel,
     ui: TalkCutUi,
-    editor: EditorViewModel,
     onlyClip: String?,
     fps: Double,
-    onDismiss: () -> Unit,
 ) {
+    var showParams by remember { mutableStateOf(false) }
+    val levelName = TalkCut.SILENCE_LEVELS.getOrNull(ui.soundLevel)?.first ?: "标准"
     Column(
         Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SectionLabel("按主轨画面自己的声音找停顿，不看字幕、不用识别。")
         if (onlyClip != null) {
-            PickRow("范围") {
-                ChoiceChips(listOf(true, false), ui.soundWhole, { if (it) "整个主轨" else "当前片段" }, talk::setSoundWhole)
-            }
-        }
-        PickRow("灵敏度") {
-            ChoiceChips(
-                TalkCut.SILENCE_LEVELS.indices.toList(),
-                ui.soundLevel,
-                { TalkCut.SILENCE_LEVELS[it].first },
-                talk::setSoundLevel,
+            SegmentedControl(
+                options = listOf(true, false),
+                selected = ui.soundWhole,
+                label = { if (it) "整个主轨" else "当前片段" },
+                onSelect = talk::setSoundWhole,
             )
         }
-        PickRow("最短停顿") {
-            ChoiceChips(TalkCut.MIN_PAUSES, ui.soundMinPause, { "%.1f 秒".format(it) }, talk::setSoundMinPause)
-        }
-        PickRow("两边各留") {
-            ChoiceChips(TalkCut.KEEPS, ui.soundKeep, { "$it 秒" }, talk::setSoundKeep)
-        }
-        OutlinedButton(
-            onClick = { talk.detect(editor, onlyClip) },
-            enabled = !ui.soundBusy,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (ui.soundBusy) "正在听声音…" else if (ui.soundCuts == null) "检测停顿" else "重新检测") }
-        val cuts = ui.soundCuts
-        if (cuts != null) {
-            if (cuts.isEmpty()) {
-                SectionLabel("没有找到够长的停顿。可以调灵敏度或最短停顿再试。")
-            } else {
-                val pickedCuts = cuts.filterIndexed { index, _ -> index in ui.soundPicked }
-                val saved = pickedCuts.sumOf { it.second - it.first }
-                SectionLabel(
-                    "找到 ${cuts.size} 段停顿，共 %.1f 秒；已勾选 ${pickedCuts.size} 段，将剪掉 %.1f 秒。".format(
-                        cuts.sumOf { it.second - it.first },
-                        saved,
-                    ),
+        ParamSummaryBar(
+            summary = "灵敏度：$levelName · 最短 %.1fs · 留 ${ui.soundKeep}s".format(ui.soundMinPause),
+            expanded = showParams,
+            onToggle = { showParams = !showParams },
+        )
+        if (showParams) {
+            PickRow("灵敏度") {
+                ChoiceChips(
+                    TalkCut.SILENCE_LEVELS.indices.toList(),
+                    ui.soundLevel,
+                    { TalkCut.SILENCE_LEVELS[it].first },
+                    talk::setSoundLevel,
                 )
-                for ((index, cut) in cuts.withIndex()) {
-                    CutRow(index, cut, index in ui.soundPicked, fps) { talk.toggleSoundCut(index) }
-                }
+            }
+            PickRow("最短停顿") {
+                ChoiceChips(TalkCut.MIN_PAUSES, ui.soundMinPause, { "%.1f 秒".format(it) }, talk::setSoundMinPause)
+            }
+            PickRow("两边各留") {
+                ChoiceChips(TalkCut.KEEPS, ui.soundKeep, { "$it 秒" }, talk::setSoundKeep)
+            }
+        }
+        val cuts = ui.soundCuts
+        if (cuts == null) {
+            Text(
+                "直接分析主轨原声静音停顿，无需语音识别，点击底部「检测停顿」立即开始。",
+                style = ConcatType.caption,
+                color = ConcatColors.fgMuted,
+            )
+        } else if (cuts.isEmpty()) {
+            SectionLabel("没有找到够长的停顿。可以展开上方参数调低灵敏度或最短停顿再试。")
+        } else {
+            val pickedCuts = cuts.filterIndexed { index, _ -> index in ui.soundPicked }
+            val saved = pickedCuts.sumOf { it.second - it.first }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "共 ${cuts.size} 段 · 已勾 ${pickedCuts.size} 段（省 %.1fs）".format(saved),
+                    style = ConcatType.label,
+                    color = ConcatColors.fg,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { talk.pickAllSound(true) }) { Text("全选", style = ConcatType.caption) }
+                TextButton(onClick = { talk.pickAllSound(false) }) { Text("全不选", style = ConcatType.caption) }
+            }
+            for ((index, cut) in cuts.withIndex()) {
+                CutRow(index, cut, index in ui.soundPicked, fps) { talk.toggleSoundCut(index) }
             }
         }
     }
-    val cuts = ui.soundCuts
-    if (cuts != null && cuts.isNotEmpty()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { talk.pickAllSound(true) }) { Text("全选", fontSize = 13.sp) }
-            TextButton(onClick = { talk.pickAllSound(false) }) { Text("全不选", fontSize = 13.sp) }
-        }
-        val pickedCuts = cuts.filterIndexed { index, _ -> index in ui.soundPicked }
-        Button(
-            onClick = {
-                val saved = pickedCuts.sumOf { it.second - it.first }
-                editor.cutRanges("剪掉停顿", pickedCuts, "剪掉 ${pickedCuts.size} 段停顿，片子短了 %.1f 秒。".format(saved))
-                talk.clearAfterCut()
-                onDismiss()
-            },
-            enabled = pickedCuts.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("剪掉勾选的 ${pickedCuts.size} 段") }
+}
+
+@Composable
+private fun ParamSummaryBar(summary: String, expanded: Boolean, onToggle: () -> Unit) {
+    val shape = RoundedCornerShape(Radii.md)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .clip(shape)
+            .background(ConcatColors.controlWell)
+            .border(1.dp, ConcatColors.line, shape)
+            .clickable(role = Role.Button, onClick = onToggle)
+            .semantics {
+                contentDescription = "检测参数，$summary"
+                stateDescription = if (expanded) "已展开" else "已收起"
+            }
+            .padding(horizontal = Spacing.md, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+    ) {
+        Text(summary, style = ConcatType.caption, color = ConcatColors.fgMuted, modifier = Modifier.weight(1f).clearAndSetSemantics {})
+        Text(if (expanded) "收起" else "调整", style = ConcatType.caption, color = ConcatColors.fgHot, modifier = Modifier.clearAndSetSemantics {})
+        ConcatIcon(if (expanded) ConcatIcons.ChevronUp else ConcatIcons.ChevronDown, tint = ConcatColors.fgMuted, size = 16.dp)
     }
 }
 
 @Composable
 private fun PickRow(label: String, content: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = Palette.muted, fontSize = 12.sp, modifier = Modifier.width(60.dp))
+        Text(label, color = ConcatColors.fgMuted, style = ConcatType.caption, modifier = Modifier.width(60.dp))
         Box(Modifier.weight(1f)) { content() }
     }
 }
@@ -511,7 +634,8 @@ private fun CutRow(index: Int, cut: Pair<Double, Double>, on: Boolean, fps: Doub
     val shape = RoundedCornerShape(10.dp)
     Row(
         Modifier.fillMaxWidth().clip(shape)
-            .background(if (on) ConcatColors.danger.copy(alpha = 0.16f) else ConcatColors.raised)
+            .background(if (on) ConcatColors.dangerSoft else ConcatColors.controlWell)
+            .border(1.dp, if (on) ConcatColors.danger.copy(alpha = 0.35f) else ConcatColors.line, shape)
             .toggleable(value = on, role = Role.Checkbox, onValueChange = { onToggle() })
             .semantics(mergeDescendants = true) {
                 contentDescription = "第 ${index + 1} 段停顿，${timecode(cut.first, fps)} 起，长 %.1f 秒".format(length)
@@ -525,7 +649,7 @@ private fun CutRow(index: Int, cut: Pair<Double, Double>, on: Boolean, fps: Doub
         Text(
             "第 ${index + 1} 段 · ${timecode(cut.first, fps)} 起 · %.1f 秒".format(length),
             color = ConcatColors.fg,
-            fontSize = 13.sp,
+            style = ConcatType.bodySmall,
             modifier = Modifier.weight(1f).clearAndSetSemantics {},
         )
     }
@@ -551,36 +675,39 @@ private fun CheckMark(on: Boolean) {
 private fun ColumnScope.TranscriptMode(
     talk: TalkCutViewModel,
     ui: TalkCutUi,
-    editor: EditorViewModel,
     onlyClip: String?,
     fps: Double,
     transcribers: List<ModelInfo>,
     downloads: Map<String, ModelDownload>,
     onDownload: (ModelInfo) -> Unit,
-    onDismiss: () -> Unit,
+    spans: List<Pair<Double, Double>>,
+    saved: Double,
 ) {
+    var showPauseParams by remember { mutableStateOf(false) }
     when (ui.step) {
         TalkStep.Setup -> {
             Column(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SectionLabel("把主轨的说话转成文字，只用来勾选要剪的词、重复和停顿；不会生成字幕轨。")
                 if (onlyClip != null) {
-                    PickRow("范围") {
-                        ChoiceChips(listOf(true, false), ui.whole, { if (it) "整个主轨" else "当前片段" }, talk::setWhole)
-                    }
+                    SegmentedControl(
+                        options = listOf(true, false),
+                        selected = ui.whole,
+                        label = { if (it) "整个主轨" else "当前片段" },
+                        onSelect = talk::setWhole,
+                    )
                 }
                 SectionLabel("语音模型")
                 ModelPicker(transcribers, ui.model, downloads, { talk.setModel(it.id) }, onDownload)
+                Text(
+                    "把主轨说话转成文稿，只用于勾选水词、重复与停顿；不生成字幕轨。",
+                    style = ConcatType.caption,
+                    color = ConcatColors.fgMuted,
+                )
                 ui.error?.let {
-                    Text(it, color = ConcatColors.warn, fontSize = 12.sp)
+                    Text(it, color = ConcatColors.warn, style = ConcatType.label)
                 }
-                Button(
-                    onClick = { talk.transcribe(editor) },
-                    enabled = ui.model != null && transcribers.any { it.id == ui.model && it.downloaded },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("开始转写") }
             }
         }
         TalkStep.Hearing -> {
@@ -589,44 +716,47 @@ private fun ColumnScope.TranscriptMode(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 JobProgress(ui.stage, ui.fraction)
-                SectionLabel("关闭面板后会继续。")
-                OutlinedButton(onClick = talk::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+                SectionLabel("关闭面板后转写仍会在后台继续。")
             }
         }
         TalkStep.Ready -> {
-            val spans = remember(ui.words, ui.marked, ui.pauses, ui.markedPauses) {
-                TalkCut.spans(ui.words, ui.marked, ui.pauses, ui.markedPauses)
-            }
-            val saved = spans.sumOf { it.second - it.first }
             val pausesAfter = remember(ui.pauses) {
                 ui.pauses.withIndex().associate { (index, pause) -> pause.after to index }
             }
             val fillerOn = ui.filler.isNotEmpty() && ui.filler.all { it in ui.marked }
             val repeatOn = ui.repeat.isNotEmpty() && ui.repeat.all { it in ui.marked }
             val pausesOn = ui.pauses.isNotEmpty() && ui.pauses.indices.all { it in ui.markedPauses }
-            Text(
-                if (spans.isEmpty()) "还没有勾选要剪的地方：点词、点停顿、或点整句切换。"
-                else "已勾选 ${spans.size} 段，将剪掉 %.1f 秒。".format(saved),
-                color = if (spans.isEmpty()) Palette.muted else ConcatColors.fg,
-                fontSize = 13.sp,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (spans.isEmpty()) "点词、点停顿或点整句勾选要剪的地方"
+                    else "已勾 ${spans.size} 段 · 将省 %.1f 秒".format(saved),
+                    color = if (spans.isEmpty()) ConcatColors.fgMuted else ConcatColors.fgHot,
+                    style = ConcatType.label,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { showPauseParams = !showPauseParams }) {
+                    Text(if (showPauseParams) "收起参数" else "停顿参数", style = ConcatType.caption)
+                }
+            }
             FlowRow(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 ToggleChip("水词 ${ui.filler.size}", fillerOn, talk::toggleFiller)
                 ToggleChip("重复 ${ui.repeat.size}", repeatOn, talk::toggleRepeat)
                 ToggleChip("停顿 ${ui.pauses.size}", pausesOn, talk::togglePauses)
-                Box(Modifier.height(32.dp), contentAlignment = Alignment.Center) {
-                    TextButton(onClick = talk::clearMarks) { Text("全不选", fontSize = 13.sp) }
+                Box(Modifier.height(40.dp), contentAlignment = Alignment.Center) {
+                    TextButton(onClick = talk::clearMarks) { Text("全不选", style = ConcatType.caption) }
                 }
             }
-            PickRow("最短停顿") {
-                ChoiceChips(TalkCut.MIN_PAUSES, ui.minPause, { "%.1f 秒".format(it) }, talk::setMinPause)
-            }
-            PickRow("两边各留") {
-                ChoiceChips(TalkCut.KEEPS, ui.keep, { "$it 秒" }, talk::setKeep)
+            if (showPauseParams) {
+                PickRow("最短停顿") {
+                    ChoiceChips(TalkCut.MIN_PAUSES, ui.minPause, { "%.1f 秒".format(it) }, talk::setMinPause)
+                }
+                PickRow("两边各留") {
+                    ChoiceChips(TalkCut.KEEPS, ui.keep, { "$it 秒" }, talk::setKeep)
+                }
             }
             if (ui.skippedClips > 0) SectionLabel("有 ${ui.skippedClips} 段带变速曲线的画面没有转写，已跳过。")
             LazyColumn(
@@ -638,8 +768,9 @@ private fun ColumnScope.TranscriptMode(
                     val sentence = remember(ui.words, line) { TalkCut.lineText(ui.words, line.first, line.last) }
                     Column(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                            .background(ConcatColors.raised.copy(alpha = 0.55f))
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .background(ConcatColors.controlWell)
+                            .border(1.dp, ConcatColors.line, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Row(
@@ -654,14 +785,14 @@ private fun ColumnScope.TranscriptMode(
                         ) {
                             Text(
                                 "${lineIndex + 1}",
-                                color = Palette.muted,
-                                fontSize = 11.sp,
+                                color = ConcatColors.fgMuted,
+                                style = ConcatType.caption,
                                 modifier = Modifier.width(20.dp).clearAndSetSemantics {},
                             )
                             Text(
                                 timecode(line.start, fps),
-                                color = Palette.muted,
-                                fontSize = 11.sp,
+                                color = ConcatColors.fgMuted,
+                                style = ConcatType.timecode,
                                 modifier = Modifier.clearAndSetSemantics {},
                             )
                             Spacer(Modifier.weight(1f))
@@ -684,27 +815,6 @@ private fun ColumnScope.TranscriptMode(
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        spans.firstOrNull()?.let { first ->
-                            editor.scrubTo(first.first)
-                            if (!editor.ui.value.playing) editor.togglePlay()
-                        }
-                    },
-                    enabled = spans.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                ) { Text("试听第一处") }
-                Button(
-                    onClick = {
-                        editor.cutRanges("剪口播", spans, "剪掉 ${spans.size} 段，片子短了 %.1f 秒。".format(saved))
-                        talk.clearAfterCut()
-                        onDismiss()
-                    },
-                    enabled = spans.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                ) { Text("剪掉 ${spans.size} 段") }
-            }
         }
     }
 }
@@ -714,17 +824,17 @@ private fun ColumnScope.TranscriptMode(
 private fun LineToggle(all: Boolean) {
     val shape = RoundedCornerShape(14.dp)
     Box(
-        Modifier.height(30.dp).clip(shape)
-            .background(if (all) ConcatColors.accentSoft else ConcatColors.raised)
-            .border(1.dp, if (all) ConcatColors.accent else Color.Transparent, shape)
+        Modifier.height(28.dp).clip(shape)
+            .background(if (all) ConcatColors.dangerSoft else ConcatColors.controlFill)
+            .border(1.dp, if (all) ConcatColors.danger.copy(alpha = 0.6f) else ConcatColors.line, shape)
             .clearAndSetSemantics {}
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            "整句",
-            color = if (all) ConcatColors.accent else ConcatColors.fg,
-            fontSize = 12.sp,
+            if (all) "已删整句" else "整句",
+            color = if (all) ConcatColors.danger else ConcatColors.fg,
+            style = ConcatType.caption,
         )
     }
 }
@@ -734,8 +844,8 @@ private fun WordPiece(word: TalkWord, marked: Boolean, onToggle: () -> Unit) {
     if (TalkCut.isPunctuation(word.text)) {
         Text(
             word.text,
-            color = if (marked) ConcatColors.danger else Palette.muted,
-            fontSize = 14.sp,
+            color = if (marked) ConcatColors.danger else ConcatColors.fgMuted,
+            style = ConcatType.body,
             textDecoration = if (marked) TextDecoration.LineThrough else null,
             modifier = Modifier.padding(vertical = 8.dp).clearAndSetSemantics {},
         )
@@ -744,7 +854,7 @@ private fun WordPiece(word: TalkWord, marked: Boolean, onToggle: () -> Unit) {
     val shape = RoundedCornerShape(5.dp)
     Box(
         Modifier.padding(1.dp).clip(shape)
-            .background(if (marked) ConcatColors.danger.copy(alpha = 0.18f) else Color.Transparent)
+            .background(if (marked) ConcatColors.dangerSoft else Color.Transparent)
             .toggleable(value = marked, role = Role.Checkbox, onValueChange = { onToggle() })
             .semantics(mergeDescendants = true) {
                 contentDescription = word.text.trim()
@@ -755,7 +865,7 @@ private fun WordPiece(word: TalkWord, marked: Boolean, onToggle: () -> Unit) {
         Text(
             word.text,
             color = if (marked) ConcatColors.danger else ConcatColors.fg,
-            fontSize = 14.sp,
+            style = ConcatType.body,
             textDecoration = if (marked) TextDecoration.LineThrough else null,
             modifier = Modifier.clearAndSetSemantics {},
         )
@@ -767,8 +877,8 @@ private fun PauseChip(pause: PauseMark, selected: Boolean, onToggle: () -> Unit)
     val shape = RoundedCornerShape(10.dp)
     Box(
         Modifier.padding(horizontal = 2.dp, vertical = 4.dp).clip(shape)
-            .background(if (selected) ConcatColors.accentSoft else ConcatColors.raised)
-            .border(1.dp, if (selected) ConcatColors.accent else ConcatColors.lineStrong, shape)
+            .background(if (selected) ConcatColors.dangerSoft else ConcatColors.controlFill)
+            .border(1.dp, if (selected) ConcatColors.danger.copy(alpha = 0.6f) else ConcatColors.lineStrong, shape)
             .toggleable(value = selected, role = Role.Checkbox, onValueChange = { onToggle() })
             .semantics(mergeDescendants = true) {
                 contentDescription = "停顿 %.1f 秒".format(pause.gap)
@@ -779,8 +889,8 @@ private fun PauseChip(pause: PauseMark, selected: Boolean, onToggle: () -> Unit)
     ) {
         Text(
             "停顿 %.1f 秒".format(pause.gap),
-            color = if (selected) ConcatColors.accent else Palette.muted,
-            fontSize = 11.sp,
+            color = if (selected) ConcatColors.danger else ConcatColors.fgMuted,
+            style = ConcatType.caption,
             modifier = Modifier.clearAndSetSemantics {},
         )
     }

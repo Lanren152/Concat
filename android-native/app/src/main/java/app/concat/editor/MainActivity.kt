@@ -10,11 +10,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -69,23 +74,45 @@ class MainActivity : ComponentActivity() {
                 // A new editor each time a project opens, even the same one again.
                 var session by rememberSaveable { mutableIntStateOf(0) }
                 var settings by rememberSaveable { mutableStateOf(false) }
+                var pauseTick by remember { mutableIntStateOf(0) }
                 val path = open
-                if (path == null && settings) {
-                    SettingsScreen(onBack = { settings = false })
-                } else if (path == null) {
-                    ProjectsScreen(
-                        onOpen = { project, startTool ->
-                            session += 1
-                            tool = startTool
-                            open = project
-                        },
-                        onSettings = { settings = true },
-                    )
-                } else {
-                    EditorScreen(path, session, onClosed = {
-                        open = null
-                        tool = null
-                    }, startTool = tool)
+                Box(Modifier.fillMaxSize()) {
+                    // P0-2: Isolate underlying screen semantics when Settings is open so TalkBack never leaks through.
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(if (settings) Modifier.clearAndSetSemantics {} else Modifier),
+                    ) {
+                        if (path == null) {
+                            ProjectsScreen(
+                                onOpen = { project, startTool ->
+                                    session += 1
+                                    tool = startTool
+                                    open = project
+                                },
+                                onSettings = { settings = true },
+                            )
+                        } else {
+                            EditorScreen(
+                                path = path,
+                                session = session,
+                                onClosed = {
+                                    open = null
+                                    tool = null
+                                    settings = false
+                                },
+                                startTool = tool,
+                                pauseSignal = pauseTick,
+                                onOpenSettings = {
+                                    pauseTick += 1
+                                    settings = true
+                                },
+                            )
+                        }
+                    }
+                    if (settings) {
+                        SettingsScreen(onBack = { settings = false })
+                    }
                 }
             }
         }

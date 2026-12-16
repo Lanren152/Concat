@@ -25,38 +25,71 @@ import app.concat.editor.R
 import app.concat.editor.api.ClipKind
 
 /*
- * Concat's identity on the phone: the desktop's dark theme
- * (src/crates/concat/ui/theme/dark.slint) as Compose tokens. One accent,
- * lime, for every primary action, the selection and the playhead.
+ * Concat's dark visual hierarchy on Android:
+ *   L0 canvas        (#000000) — preview / brush viewport
+ *   L1 page          (#0C0C0F) — editor & timeline base
+ *   L2 chrome        (#141418) — top bar, transport, bottom toolbar
+ *   L3 dockSurface   (#1B1B21) — docked ToolPanels with 1dp top rim highlight
+ *   L4 sheetSurface  (#222229) — 72% modal bottom sheets
+ *   L5 dialogSurface (#2A2A32) — confirmation & input dialogs
+ *
+ * Lime (#CBF53F) is strictly reserved for primary CTAs, the playhead, active
+ * toolbar icons, and clip selection frames. Secondary selections use neutral
+ * high-contrast surfaces so primary actions stand out immediately.
  */
 
-/** Surfaces, text, accent and status: dark.slint's values. */
 object ConcatColors {
-    val page = Color(0xFF0E0E10)
-    val launchPanel = Color(0xFF161619)
-    val launchRaised = Color(0xFF1E1E22)
-    val launchField = Color(0xFF26262B)
-    val fieldActive = Color(0xFF313138)
-    val panel = Color(0xFF212123)
-    val raised = Color(0xFF2B2B2E)
-    val well = Color(0xFF19191B)
-    val line = Color(0x1AFFFFFF)
-    val lineStrong = Color(0x33FFFFFF)
+    // 5-level surface hierarchy
+    val canvas = Color(0xFF000000)
+    val page = Color(0xFF0C0C0F)
+    val chrome = Color(0xFF141418)
+    val dockSurface = Color(0xFF1B1B21)
+    val sheetSurface = Color(0xFF222229)
+    val dialogSurface = Color(0xFF2A2A32)
 
+    // Control wells & fills
+    val controlWell = Color(0xFF121216)
+    val controlFill = Color(0xFF282831)
+    val fieldActive = Color(0xFF34343F)
+
+    // Neutral high-contrast secondary selection tokens
+    val selectedChipBg = Color(0xFF33333E)
+    val selectedChipBorder = Color(0xB3FFFFFF)
+    val segmentActiveBg = Color(0xFFF2F2F5)
+    val segmentActiveFg = Color(0xFF111114)
+
+    // Legacy surface aliases harmonized with the 5-level scale
+    val launchPanel = chrome
+    val launchRaised = dialogSurface
+    val launchField = Color(0xFF15151B)
+    val panel = dockSurface
+    val raised = controlFill
+    val well = controlWell
+
+    // Hairlines & rim highlights
+    val line = Color(0x14FFFFFF)
+    val lineStrong = Color(0x29FFFFFF)
+    val rimHighlight = Color(0x33FFFFFF)
+    val rimSoft = Color(0x12FFFFFF)
+
+    // Foreground inks
     val fg = Color(0xFFF5F5F7)
-    val fgMuted = Color(0xFFA1A1A6)
-    val fgDim = Color(0xFF6E6E73)
+    val fgMuted = Color(0xFFA1A1A8)
+    val fgDim = Color(0xFF6E6E76)
     val fgHot = Color(0xFFFFFFFF)
 
+    // Brand accent: reserved for primary CTA, playhead, active toolbar, selection border
     val accent = Color(0xFFCBF53F)
     val accentHover = Color(0xFFD9FF63)
-    val accentSoft = Color(0x33CBF53F)
+    val accentSoft = Color(0x29CBF53F)
     /** Ink on the accent: text and icons on a lime button. */
     val onAccent = Color(0xFF15220A)
 
+    // Semantic status colors
     val green = Color(0xFF30D158)
     val warn = Color(0xFFFFB340)
     val danger = Color(0xFFFF453A)
+    val dangerSoft = Color(0x24FF453A)
     val meterLow = Color(0xFF34C759)
     val meterMid = Color(0xFFFFD60A)
     val meterHigh = Color(0xFFFF453A)
@@ -103,6 +136,8 @@ object ConcatType {
     val title = TextStyle(fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
     val heading = TextStyle(fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
     val body = TextStyle(fontFamily = Inter, fontWeight = FontWeight.Normal, fontSize = 14.sp)
+    val bodySmall = TextStyle(fontFamily = Inter, fontWeight = FontWeight.Normal, fontSize = 13.sp)
+    val sectionTitle = TextStyle(fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
     val label = TextStyle(fontFamily = Inter, fontWeight = FontWeight.Medium, fontSize = 12.sp)
     val caption = TextStyle(fontFamily = Inter, fontWeight = FontWeight.Medium, fontSize = 11.sp)
     val badge = TextStyle(fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 10.sp)
@@ -138,7 +173,8 @@ object Radii {
 object Dimens {
     val topBar = 48.dp
     val transport = 44.dp
-    val toolbar = 72.dp
+    val transportCompact = 40.dp
+    val toolbar = 68.dp
     val mainTrack = 56.dp
     val overlayLane = 32.dp
     val emptyLane = 20.dp
@@ -194,20 +230,20 @@ fun ConcatTheme(content: @Composable () -> Unit) {
             onPrimaryContainer = ConcatColors.accent,
             secondary = ConcatColors.accent,
             onSecondary = ConcatColors.onAccent,
-            secondaryContainer = ConcatColors.raised,
+            secondaryContainer = ConcatColors.controlFill,
             onSecondaryContainer = ConcatColors.fg,
             tertiary = ConcatColors.accent,
             background = ConcatColors.page,
             onBackground = ConcatColors.fg,
-            surface = ConcatColors.launchPanel,
+            surface = ConcatColors.chrome,
             onSurface = ConcatColors.fg,
-            surfaceVariant = ConcatColors.raised,
+            surfaceVariant = ConcatColors.controlFill,
             onSurfaceVariant = ConcatColors.fgMuted,
             surfaceContainerLowest = ConcatColors.page,
-            surfaceContainerLow = ConcatColors.launchPanel,
-            surfaceContainer = ConcatColors.panel,
-            surfaceContainerHigh = ConcatColors.launchRaised,
-            surfaceContainerHighest = ConcatColors.raised,
+            surfaceContainerLow = ConcatColors.sheetSurface,
+            surfaceContainer = ConcatColors.dockSurface,
+            surfaceContainerHigh = ConcatColors.sheetSurface,
+            surfaceContainerHighest = ConcatColors.dialogSurface,
             outline = ConcatColors.lineStrong,
             outlineVariant = ConcatColors.line,
             error = ConcatColors.danger,

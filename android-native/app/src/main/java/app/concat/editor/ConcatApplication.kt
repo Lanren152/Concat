@@ -4,6 +4,7 @@
 package app.concat.editor
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import app.concat.editor.api.ConcatApi
 import app.concat.editor.engine.EngineBridge
@@ -13,6 +14,9 @@ import app.concat.editor.media.MediaCache
 import app.concat.editor.models.ModelStore
 import app.concat.editor.models.SherpaAsr
 import app.concat.editor.speech.SystemVoice
+import app.concat.editor.ui.editor.clearMediaPickerThumbCache
+import app.concat.editor.ui.editor.clearPackageCardCache
+import app.concat.editor.ui.projects.clearProjectThumbCache
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +92,18 @@ class ConcatApplication : Application() {
 
     /** Where picked files are copied: the engine reads paths, not content URIs. */
     val mediaDir: File get() = File(filesDir, "media").apply { mkdirs() }
+
+    /** P1-6: Release non-essential bitmap caches under low-memory pressure (critical on Redmi 10X). */
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runCatching { clearMediaPickerThumbCache() }
+            runCatching { clearPackageCardCache() }
+            runCatching { clearProjectThumbCache() }
+            runCatching { media.trimMemory() }
+        }
+    }
 }
 
 val Context.concat: ConcatApplication get() = applicationContext as ConcatApplication

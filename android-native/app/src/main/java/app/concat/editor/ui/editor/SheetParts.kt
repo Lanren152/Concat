@@ -33,14 +33,15 @@ import androidx.compose.ui.unit.sp
 import app.concat.editor.api.ModelInfo
 import app.concat.editor.models.ModelDownload
 import app.concat.editor.models.sizeLabel
-import app.concat.editor.ui.Palette
 import app.concat.editor.ui.components.OptionRow
+import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.theme.ConcatType
 
 @Composable
-fun SheetTitle(text: String) = Text(text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+fun SheetTitle(text: String) = Text(text, style = ConcatType.heading, color = ConcatColors.fgHot)
 
 @Composable
-fun SectionLabel(text: String) = Text(text, color = Palette.muted, fontSize = 12.sp)
+fun SectionLabel(text: String) = Text(text, style = ConcatType.sectionTitle, color = ConcatColors.fgMuted)
 
 /** One choice of a few: the same compact row every other option uses. */
 @Composable
@@ -54,9 +55,9 @@ fun <T> ChoiceChips(options: List<T>, selected: T, label: (T) -> String, onSelec
  */
 @Composable
 fun ModelFacts(model: ModelInfo, modifier: Modifier = Modifier) {
-    model.localBlurb.ifBlank { null }?.let { Text(it, color = Palette.muted, fontSize = 11.sp, modifier = modifier) }
-    Text(sizeLabel(model.sizeBytes).replaceFirstChar { it.uppercase() }, color = Palette.muted, fontSize = 11.sp, modifier = modifier)
-    if (model.englishOnly) Text("仅英文", color = Palette.muted, fontSize = 11.sp, modifier = modifier)
+    model.localBlurb.ifBlank { null }?.let { Text(it, style = ConcatType.caption, color = ConcatColors.fgMuted, modifier = modifier) }
+    Text(sizeLabel(model.sizeBytes).replaceFirstChar { it.uppercase() }, style = ConcatType.caption, color = ConcatColors.fgMuted, modifier = modifier)
+    if (model.englishOnly) Text("仅英文", style = ConcatType.caption, color = ConcatColors.fgMuted, modifier = modifier)
 }
 
 /**
@@ -102,9 +103,18 @@ fun ModelPicker(
 fun JobProgress(stage: String, fraction: Float) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (fraction > 0f) {
-            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                color = ConcatColors.accent,
+                trackColor = ConcatColors.controlFill,
+            )
         } else {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                color = ConcatColors.accent,
+                trackColor = ConcatColors.controlFill,
+            )
         }
         SectionLabel(if (fraction > 0f) "${stage.replaceFirstChar { it.uppercase() }} ${(fraction * 100).toInt()}%" else stage.replaceFirstChar { it.uppercase() })
     }

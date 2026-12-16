@@ -4,6 +4,7 @@
 package app.concat.editor.ui.editor
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,12 +15,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -42,21 +45,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.concat.editor.api.AppliedEffect
 import app.concat.editor.api.AudioTrack
@@ -65,9 +74,12 @@ import app.concat.editor.api.ClipKind
 import app.concat.editor.api.ClipMarker
 import app.concat.editor.api.PackageInfo
 import app.concat.editor.api.ProjectView
+import app.concat.editor.ui.components.AccentButton
 import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.ApplyScope
 import app.concat.editor.ui.components.ScopePicker
+import app.concat.editor.ui.components.SegmentedControl
+import app.concat.editor.ui.components.SettingSwitchRow
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.PanelLabel
@@ -75,6 +87,7 @@ import app.concat.editor.ui.components.OptionRow
 import app.concat.editor.ui.components.ToggleChip
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
+import app.concat.editor.presets.Presets
 import app.concat.editor.ui.icons.ConcatIcons
 import app.concat.editor.ui.spokenSeconds
 import app.concat.editor.ui.theme.ConcatColors
@@ -141,8 +154,8 @@ fun SpeedPanel(
     onClose: () -> Unit,
 ) {
     // The rail is log2 of the speed, so 1x sits in the middle.
-    var rail by remember(clip.id) { mutableFloatStateOf(log2(clip.speed).toFloat()) }
-    var keep by remember(clip.id) { mutableStateOf(clip.keepPitch) }
+    var rail by remember(clip.id, clip.speed) { mutableFloatStateOf(log2(clip.speed).toFloat()) }
+    var keep by remember(clip.id, clip.keepPitch) { mutableStateOf(clip.keepPitch) }
     ToolPanel("变速与曲线", onClose = onClose) {
         ValueSlider(
             "速度",
@@ -227,8 +240,12 @@ fun BlendPanel(clip: Clip, onPick: (String, String) -> Unit, onClose: () -> Unit
 @Composable
 fun StabilizePanel(clip: Clip, onToggle: (Boolean) -> Unit, onClose: () -> Unit) {
     ToolPanel("防抖", onClose = onClose) {
-        PanelLabel("导出时处理，预览先看原画面。")
-        ToggleChip("防抖", checked = clip.stabilize, onToggle = { onToggle(!clip.stabilize) })
+        SettingSwitchRow(
+            title = "画面防抖",
+            subtitle = "导出时把画面抖动压平，预览先看原画面",
+            checked = clip.stabilize,
+            onToggle = { onToggle(!clip.stabilize) },
+        )
     }
 }
 
@@ -282,27 +299,38 @@ fun KeyframePanel(
     onToggle: (String, org.json.JSONArray?) -> Unit,
     onClear: (String) -> Unit,
     onClose: () -> Unit,
+    inRange: Boolean = true,
 ) {
     var easeIndex by remember { mutableIntStateOf(0) }
     ToolPanel("属性关键帧", onClose = onClose) {
-        PanelLabel("播放位置在片段的 ${(at * 100).toInt()}% 处。")
-        SectionLabel("新点的缓动")
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            for ((index, ease) in KEY_EASES.withIndex()) {
-                ChoiceChip(ease.first, selected = easeIndex == index, onClick = { easeIndex = index })
-            }
+        if (!inRange) {
+            Text(
+                "播放位置不在当前片段内，请把播放头移到片段里再打点。",
+                style = ConcatType.label,
+                color = ConcatColors.warn,
+            )
+        } else {
+            PanelLabel("播放位置在片段的 ${(at * 100).toInt()}% 处。")
         }
+        SectionLabel("新点的缓动")
+        SegmentedControl(
+            options = KEY_EASES.indices.toList(),
+            selected = easeIndex,
+            label = { KEY_EASES[it].first },
+            onSelect = { easeIndex = it },
+        )
         for ((property, label) in KEY_PROPERTIES) {
             val keys = clip.keys[property].orEmpty()
-            val here = keys.any { abs(it - at) <= tolerance }
+            val here = inRange && keys.any { abs(it - at) <= tolerance }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(label, color = ConcatColors.fg, modifier = Modifier.weight(1f))
-                Text("${keys.size} 点", color = ConcatColors.fgMuted)
+                Text(label, style = ConcatType.body, color = ConcatColors.fg, modifier = Modifier.weight(1f))
+                Text("${keys.size} 点", style = ConcatType.caption, color = ConcatColors.fgMuted)
                 androidx.compose.material3.TextButton(
                     onClick = {
                         val ease = org.json.JSONArray().apply { KEY_EASES[easeIndex].second.forEach { put(it) } }
                         onToggle(property, ease)
                     },
+                    enabled = inRange,
                     modifier = Modifier.semantics { contentDescription = "$label ${if (here) "删这点" else "打点"}" },
                 ) { Text(if (here) "删这点" else "打点", modifier = Modifier.clearAndSetSemantics {}) }
                 if (keys.isNotEmpty()) {
@@ -328,7 +356,7 @@ private val VOICE_PRESETS = listOf(
 
 private val VOICE_FILTER_IDS = VOICE_PRESETS.mapNotNull { it.first }.toSet()
 
-/** One clip's sound: gain, mute, and the ramps at its ends. */
+/** One clip's sound: gain, balance, mute, fades, voice enhancement, loudness, BGM ducking, and voice change. */
 @Composable
 fun ClipAudioPanel(
     clip: Clip,
@@ -342,14 +370,29 @@ fun ClipAudioPanel(
     onChangeVoice: () -> Unit = {},
     audioTracks: List<AudioTrack> = emptyList(),
     onAudioStream: (Int) -> Unit = {},
+    onUpsertAudioEffect: (ApplyScope, String, String, Map<String, Double>, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onAutoDuck: (Double, () -> Unit) -> Unit = { _, done -> done() },
+    onClearDuck: () -> Unit = {},
+    mutedForScope: (ApplyScope) -> Boolean = { clip.muted },
 ) {
     var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
-    var value by remember(clip.id) { mutableFloatStateOf(clip.volume.toFloat()) }
+    var value by remember(clip.id, clip.volume) { mutableFloatStateOf(clip.volume.toFloat()) }
     var pan by remember(clip.id, clip.pan) { mutableFloatStateOf(clip.pan.toFloat()) }
     val most = (clip.duration / 2).coerceIn(0.1, 5.0).toFloat()
-    var fadeIn by remember(clip.id) { mutableFloatStateOf(clip.fadeIn.toFloat().coerceAtMost(most)) }
-    var fadeOut by remember(clip.id) { mutableFloatStateOf(clip.fadeOut.toFloat().coerceAtMost(most)) }
+    var fadeIn by remember(clip.id, clip.fadeIn) { mutableFloatStateOf(clip.fadeIn.toFloat().coerceAtMost(most)) }
+    var fadeOut by remember(clip.id, clip.fadeOut) { mutableFloatStateOf(clip.fadeOut.toFloat().coerceAtMost(most)) }
     val voice = clip.filters.firstOrNull { it.id in VOICE_FILTER_IDS }?.id
+    val enhanceLink = clip.filters.firstOrNull { it.id == "concat.enhance-voice" }
+    var enhanceAmt by remember(clip.id, enhanceLink?.raw?.toString()) {
+        mutableFloatStateOf((enhanceLink?.params?.get("amount") ?: 60.0).toFloat())
+    }
+    val loudLink = clip.filters.firstOrNull { it.id == "concat.loudness" }
+    var loudTarget by remember(clip.id, loudLink?.raw?.toString()) {
+        mutableFloatStateOf((loudLink?.params?.get("target") ?: -16.0).toFloat())
+    }
+    var duckRatio by remember(clip.id) { mutableFloatStateOf(0.25f) }
+    var duckBusy by remember(clip.id) { mutableStateOf(false) }
+    val hasVolumeKeys = !clip.keys["volume"].isNullOrEmpty()
     ToolPanel(
         "片段声音",
         onClose = onClose,
@@ -371,6 +414,13 @@ fun ClipAudioPanel(
         }
         ScopePicker(scope) { scope = it }
         ValueSlider("音量", value, 0f..4f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onVolume(scope, value.toDouble()) })
+        if (hasVolumeKeys) {
+            Text(
+                "已开启自动闪避（音量关键帧生效中），若要改恒定音量请先在下方点「清除闪避」。",
+                style = ConcatType.caption,
+                color = ConcatColors.warn,
+            )
+        }
         OptionRow(
             options = listOf(0.0, 0.5, 1.0, 2.0, 3.0, 4.0),
             selected = listOf(0.0, 0.5, 1.0, 2.0, 3.0, 4.0).firstOrNull { abs(clip.volume - it) < 1e-3 },
@@ -401,9 +451,96 @@ fun ClipAudioPanel(
             action = true,
             speak = "回到居中",
         )
-        ToggleChip("静音此片段", checked = clip.muted, onToggle = { onMute(scope) })
+        SettingSwitchRow(
+            title = when (scope) {
+                ApplyScope.Clip -> "静音此片段"
+                ApplyScope.Track -> "静音本轨全部片段"
+                ApplyScope.Film -> "静音全片所有片段"
+            },
+            checked = mutedForScope(scope),
+            onToggle = { onMute(scope) },
+        )
         ValueSlider("淡入", fadeIn, 0f..most, { "%.1fs".format(it) }, onChange = { fadeIn = it }, onDone = { onFades(scope, fadeIn.toDouble(), fadeOut.toDouble()) })
         ValueSlider("淡出", fadeOut, 0f..most, { "%.1fs".format(it) }, onChange = { fadeOut = it }, onDone = { onFades(scope, fadeIn.toDouble(), fadeOut.toDouble()) })
+        SectionLabel("人声美化与响度")
+        SettingSwitchRow(
+            title = "人声增强",
+            subtitle = "消除低频嗡声与齿音，压缩音量起伏让口播更清晰",
+            checked = enhanceLink != null,
+            onToggle = {
+                if (enhanceLink != null) {
+                    onUpsertAudioEffect(scope, "concat.enhance-voice", "人声增强", emptyMap(), true)
+                } else {
+                    onUpsertAudioEffect(scope, "concat.enhance-voice", "人声增强", mapOf("amount" to enhanceAmt.toDouble()), false)
+                }
+            },
+        )
+        if (enhanceLink != null) {
+            ValueSlider(
+                "人声增强强度",
+                enhanceAmt,
+                0f..100f,
+                { "${it.roundToInt()}%" },
+                onChange = { enhanceAmt = it },
+                onDone = {
+                    onUpsertAudioEffect(scope, "concat.enhance-voice", "人声增强", mapOf("amount" to enhanceAmt.toDouble()), false)
+                },
+            )
+        }
+        SettingSwitchRow(
+            title = "响度统一",
+            subtitle = "自动均衡整段音量到短视频推荐标准（−16 dB），避免忽大忽小",
+            checked = loudLink != null,
+            onToggle = {
+                if (loudLink != null) {
+                    onUpsertAudioEffect(scope, "concat.loudness", "响度统一", emptyMap(), true)
+                } else {
+                    onUpsertAudioEffect(scope, "concat.loudness", "响度统一", mapOf("target" to loudTarget.toDouble()), false)
+                }
+            },
+        )
+        if (loudLink != null) {
+            ValueSlider(
+                "目标响度",
+                loudTarget,
+                -30f..-12f,
+                { "${it.roundToInt()} dB" },
+                onChange = { loudTarget = it },
+                stepSize = 1f,
+                onDone = {
+                    onUpsertAudioEffect(scope, "concat.loudness", "响度统一", mapOf("target" to loudTarget.toDouble()), false)
+                },
+            )
+        }
+        if (clip.kind == ClipKind.Audio) {
+            SectionLabel("背景音乐自动闪避人声")
+            SegmentedControl(
+                options = listOf(0.20f, 0.35f, 0.50f),
+                selected = duckRatio,
+                label = { "人声时压到 ${(it * 100).roundToInt()}%" },
+                onSelect = { duckRatio = it },
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                AccentButton(
+                    if (duckBusy) "正在分析人声…" else if (hasVolumeKeys) "重算自动闪避" else "自动闪避人声",
+                    onClick = {
+                        duckBusy = true
+                        onAutoDuck(duckRatio.toDouble()) { duckBusy = false }
+                    },
+                    enabled = !duckBusy,
+                    height = 38.dp,
+                    modifier = Modifier.weight(1.3f),
+                )
+                if (hasVolumeKeys) {
+                    GhostButton(
+                        "清除闪避",
+                        onClick = onClearDuck,
+                        height = 38.dp,
+                        modifier = Modifier.weight(0.9f),
+                    )
+                }
+            }
+        }
         SectionLabel("变声（音色）")
         OptionRow(
             options = VOICE_PRESETS,
@@ -441,7 +578,7 @@ fun panSpoken(pan: Double): String {
     }
 }
 
-/** Marks on a clip's own time: add one where the preview stands, or take them off. */
+/** Marks on a clip's own time: add manually, auto-detect beats (F-W8), jump, or clear. */
 @Composable
 fun MarkersPanel(
     clip: Clip,
@@ -451,55 +588,203 @@ fun MarkersPanel(
     onRemove: (ClipMarker) -> Unit,
     onClear: () -> Unit,
     onClose: () -> Unit,
+    onAutoBeats: (Int, () -> Unit) -> Unit = { _, done -> done() },
 ) {
-    ToolPanel("标记", onClose = onClose) {
-        Text(
-            if (clip.markers.isEmpty()) "还没有标记。" else "共 ${clip.markers.size} 个标记。",
-            style = ConcatType.body,
-            color = ConcatColors.fg,
-        )
-        ChoiceChip(
-            "在当前位置加标记",
-            selected = false,
-            onClick = {
-                val at = playhead() - clip.start
-                val next = (clip.markers.mapNotNull { it.name.removePrefix("标记 ").toIntOrNull() }.maxOrNull() ?: 0) + 1
-                onAdd(at, "标记 $next")
-            },
-            action = true,
-        )
-        for (marker in clip.markers.sortedBy { it.at }) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier.weight(1f)
-                        .clickable(
-                            role = androidx.compose.ui.semantics.Role.Button,
-                            onClickLabel = "跳到这个标记",
-                        ) { onSeek(clip.start + marker.at) }
-                        .semantics { contentDescription = "跳到${marker.name}，${spokenSeconds(marker.at)}" }
-                        .padding(vertical = 8.dp),
-                ) {
+    var sensitivity by remember(clip.id) { mutableIntStateOf(1) }
+    var beatBusy by remember(clip.id) { mutableStateOf(false) }
+    val sortedMarkers = remember(clip.markers) { clip.markers.sortedBy { it.at } }
+    ToolPanel("标记与卡点", onClose = onClose, scroll = false) {
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
+            item(key = "header") {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     Text(
-                        "${marker.name}，${spokenSeconds(marker.at)}",
+                        if (sortedMarkers.isEmpty()) "还没有标记。" else "共 ${sortedMarkers.size} 个标记。",
                         style = ConcatType.body,
                         color = ConcatColors.fg,
-                        modifier = Modifier.clearAndSetSemantics {},
                     )
+                    ChoiceChip(
+                        "在当前位置加标记",
+                        selected = false,
+                        onClick = {
+                            val at = playhead() - clip.start
+                            val next = (clip.markers.mapNotNull { it.name.removePrefix("标记 ").toIntOrNull() }.maxOrNull() ?: 0) + 1
+                            onAdd(at, "标记 $next")
+                        },
+                        action = true,
+                    )
+                    if (clip.kind.hasSound) {
+                        SectionLabel("音乐自动卡点")
+                        SegmentedControl(
+                            options = listOf(0, 1, 2),
+                            selected = sensitivity,
+                            label = { when (it) { 0 -> "稀疏重拍"; 2 -> "密集鼓点"; else -> "标准节奏" } },
+                            onSelect = { sensitivity = it },
+                        )
+                        AccentButton(
+                            if (beatBusy) "正在检测鼓点…" else "一键自动卡点打标记",
+                            onClick = {
+                                beatBusy = true
+                                onAutoBeats(sensitivity) { beatBusy = false }
+                            },
+                            enabled = !beatBusy,
+                            height = 44.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
-                ChoiceChip("删除", selected = false, onClick = { onRemove(marker) }, action = true, speak = "删除${marker.name}")
+            }
+            items(sortedMarkers, key = { it.id }) { marker ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.weight(1f)
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button) { onSeek(clip.start + marker.at) }
+                            .semantics { contentDescription = "跳到${marker.name}，${spokenSeconds(marker.at)}" }
+                            .padding(vertical = 10.dp),
+                    ) {
+                        Text(
+                            "${marker.name}，${spokenSeconds(marker.at)}",
+                            style = ConcatType.body,
+                            color = ConcatColors.fg,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
+                    ChoiceChip("删除", selected = false, onClick = { onRemove(marker) }, action = true, speak = "删除${marker.name}")
+                }
+            }
+            if (sortedMarkers.isNotEmpty()) {
+                item(key = "clear-all") {
+                    ChoiceChip("清除全部标记", selected = false, onClick = onClear, action = true)
+                }
             }
         }
-        if (clip.markers.isNotEmpty()) {
-            ChoiceChip("清除全部标记", selected = false, onClick = onClear, action = true)
+    }
+}
+
+/**
+ * F-W2: Dedicated GPU colour-grading dock backed by the built-in `concat.adjust`
+ * package (exposure, brightness, contrast, highlights, shadows, saturation,
+ * temperature, tint, sharpen, fade, vignette), with clip/track/film scope.
+ */
+@Composable
+fun ColorAdjustPanel(
+    clip: Clip,
+    editor: EditorViewModel,
+    onClose: () -> Unit,
+) {
+    var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
+    var tab by remember { mutableIntStateOf(0) }
+    val link = clip.videoEffects.firstOrNull { it.id == "concat.adjust" }
+    val snap = link?.raw?.toString().orEmpty()
+    fun init(key: String, def: Double): Float = (link?.params?.get(key) ?: def).toFloat()
+
+    var exposure by remember(clip.id, snap) { mutableFloatStateOf(init("exposure", 0.0)) }
+    var brightness by remember(clip.id, snap) { mutableFloatStateOf(init("brightness", 0.0)) }
+    var contrast by remember(clip.id, snap) { mutableFloatStateOf(init("contrast", 0.0)) }
+    var highlights by remember(clip.id, snap) { mutableFloatStateOf(init("highlights", 0.0)) }
+    var shadows by remember(clip.id, snap) { mutableFloatStateOf(init("shadows", 0.0)) }
+    var saturation by remember(clip.id, snap) { mutableFloatStateOf(init("saturation", 0.0)) }
+    var temperature by remember(clip.id, snap) { mutableFloatStateOf(init("temperature", 6500.0)) }
+    var tint by remember(clip.id, snap) { mutableFloatStateOf(init("tint", 0.0)) }
+    var sharpen by remember(clip.id, snap) { mutableFloatStateOf(init("sharpen", 0.0)) }
+    var fade by remember(clip.id, snap) { mutableFloatStateOf(init("fade", 0.0)) }
+    var vignette by remember(clip.id, snap) { mutableFloatStateOf(init("vignette", 0.0)) }
+
+    fun commit() {
+        editor.upsertEffectPackage(
+            scope = scope,
+            packageId = "concat.adjust",
+            label = "调色",
+            params = mapOf(
+                "exposure" to exposure.toDouble(),
+                "brightness" to brightness.toDouble(),
+                "contrast" to contrast.toDouble(),
+                "highlights" to highlights.toDouble(),
+                "shadows" to shadows.toDouble(),
+                "saturation" to saturation.toDouble(),
+                "temperature" to temperature.toDouble(),
+                "tint" to tint.toDouble(),
+                "sharpen" to sharpen.toDouble(),
+                "fade" to fade.toDouble(),
+                "vignette" to vignette.toDouble(),
+            ),
+        )
+    }
+
+    fun reset() {
+        exposure = 0f
+        brightness = 0f
+        contrast = 0f
+        highlights = 0f
+        shadows = 0f
+        saturation = 0f
+        temperature = 6500f
+        tint = 0f
+        sharpen = 0f
+        fade = 0f
+        vignette = 0f
+        editor.upsertEffectPackage(scope, "concat.adjust", "调色", remove = true)
+    }
+
+    ToolPanel(
+        "调色",
+        onClose = onClose,
+        scope = "作用于：${scope.spoken}的画面色彩",
+        footer = if (link != null) ({
+            GhostButton("重置全部调色", onClick = ::reset, modifier = Modifier.fillMaxWidth())
+        }) else null,
+    ) {
+        ScopePicker(scope) { scope = it }
+        SegmentedControl(
+            options = listOf(0, 1),
+            selected = tab,
+            label = { if (it == 0) "光影明暗" else "色彩与质感" },
+            onSelect = { tab = it },
+        )
+        if (tab == 0) {
+            ValueSlider("曝光", exposure, -3f..3f, { "%+.2f EV".format(it) }, onChange = { exposure = it }, stepSize = 0.05f, onDone = ::commit)
+            ValueSlider("亮度", brightness, -100f..100f, { "%+.0f%%".format(it) }, onChange = { brightness = it }, stepSize = 5f, onDone = ::commit)
+            ValueSlider("对比度", contrast, -100f..100f, { "%+.0f%%".format(it) }, onChange = { contrast = it }, stepSize = 5f, onDone = ::commit)
+            ValueSlider("高光", highlights, -100f..100f, { "%+.0f%%".format(it) }, onChange = { highlights = it }, stepSize = 5f, onDone = ::commit)
+            ValueSlider("阴影", shadows, -100f..100f, { "%+.0f%%".format(it) }, onChange = { shadows = it }, stepSize = 5f, onDone = ::commit)
+        } else {
+            ValueSlider("饱和度", saturation, -100f..100f, { "%+.0f%%".format(it) }, onChange = { saturation = it }, stepSize = 5f, onDone = ::commit)
+            ValueSlider("色温", temperature, 2000f..11000f, { "${it.roundToInt()} K" }, onChange = { temperature = it }, stepSize = 100f, onDone = ::commit)
+            ValueSlider("色调", tint, -100f..100f, { "%+.0f%%".format(it) }, onChange = { tint = it }, stepSize = 5f, onDone = ::commit)
+            ValueSlider("锐化", sharpen, 0f..100f, { "${it.roundToInt()}%" }, onChange = { sharpen = it }, stepSize = 5f, onDone = ::commit)
+            ValueSlider("褪色", fade, 0f..100f, { "${it.roundToInt()}%" }, onChange = { fade = it }, stepSize = 5f, onDone = ::commit)
+            ValueSlider("暗角", vignette, 0f..100f, { "${it.roundToInt()}%" }, onChange = { vignette = it }, stepSize = 5f, onDone = ::commit)
         }
     }
 }
 
 /** Where the picture sits in the frame, how big and which way round. */
+private data class LayoutPreset(
+    val label: String,
+    val scale: Float,
+    val offsetX: Float,
+    val offsetY: Float,
+    val rotation: Float = 0f,
+)
+
+private val LAYOUT_PRESETS = listOf(
+    LayoutPreset("铺满", 1.0f, 0.0f, 0.0f),
+    LayoutPreset("居中画中画", 0.55f, 0.0f, 0.0f),
+    LayoutPreset("右上角", 0.38f, 0.28f, -0.28f),
+    LayoutPreset("左上角", 0.38f, -0.28f, -0.28f),
+    LayoutPreset("右下角", 0.38f, 0.28f, 0.28f),
+    LayoutPreset("左半屏", 0.5f, -0.25f, 0.0f),
+    LayoutPreset("右半屏", 0.5f, 0.25f, 0.0f),
+    LayoutPreset("上半屏", 0.5f, 0.0f, -0.25f),
+    LayoutPreset("下半屏", 0.5f, 0.0f, 0.25f),
+)
+
 @Composable
 fun TransformPanel(
     clip: Clip,
@@ -521,6 +806,25 @@ fun TransformPanel(
         scope = "作用于：${scope.spoken}的画面",
     ) {
         ScopePicker(scope) { scope = it }
+        SectionLabel("快捷排版")
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            for (preset in LAYOUT_PRESETS) {
+                val active = abs(scale - preset.scale) < 0.02f &&
+                    abs(x - preset.offsetX) < 0.02f &&
+                    abs(y - preset.offsetY) < 0.02f &&
+                    abs(turn - preset.rotation) < 0.5f
+                ChoiceChip(preset.label, selected = active, onClick = {
+                    scale = preset.scale
+                    x = preset.offsetX
+                    y = preset.offsetY
+                    turn = preset.rotation
+                    send()
+                })
+            }
+        }
         ValueSlider("缩放", scale, 0.2f..3f, { "${(it * 100).toInt()}%" }, onChange = { scale = it }, onDone = { send() })
         ValueSlider("横向位置", x, -1f..1f, { "${(it * 100).toInt()}%" }, onChange = { x = it }, onDone = { send() })
         ValueSlider("纵向位置", y, -1f..1f, { "${(it * 100).toInt()}%" }, onChange = { y = it }, onDone = { send() })
@@ -548,20 +852,137 @@ fun DenoisePanel(
     defaultScope: ApplyScope = ApplyScope.Film,
 ) {
     var scope by remember { mutableStateOf(defaultScope) }
-    var value by remember(scope) { mutableFloatStateOf((strengths[scope] ?: 50).toFloat()) }
+    var value by remember(scope, strengths[scope]) { mutableFloatStateOf((strengths[scope] ?: 50).toFloat()) }
     val enabled = covers[scope] == true
+    val coveredByFilm = scope != ApplyScope.Film && covers[ApplyScope.Film] == true && enabled
     ToolPanel(
         "降噪",
         onClose = onClose,
-        scope = "作用于：所选范围",
+        scope = "作用于：${scope.spoken}的声音",
     ) {
         ScopePicker(scope) { scope = it }
-        ToggleChip("降噪", checked = enabled, onToggle = { onToggle(scope) })
+        SettingSwitchRow(
+            title = "语音降噪",
+            subtitle = when {
+                working -> "正在后台重算声音，这期间预览的是原声"
+                coveredByFilm -> "当前已受全片降噪覆盖，开关会同步影响覆盖范围"
+                enabled -> "已开启，拖动下方滑块调节强度"
+                else -> "开启后自动消除环境底噪与杂音"
+            },
+            checked = enabled,
+            onToggle = { onToggle(scope) },
+        )
         if (enabled) {
-            if (working) {
-                Text("正在处理声音，这期间预览的是原声。", style = ConcatType.body, color = ConcatColors.fg)
-            }
             ValueSlider("降噪强度", value, 0f..100f, { "${it.toInt()}%" }, onChange = { value = it }, steps = 19, onDone = { onApply(scope, value.toInt()) })
+        }
+    }
+}
+
+/** F-W6: Shared high-frequency Chinese short-video text & caption style presets. */
+internal data class TextStylePreset(
+    val name: String,
+    val color: String,
+    val fontWeight: Double = 700.0,
+    val strokeWidth: Double = 0.0,
+    val strokeColor: String = "#000000",
+    val background: String = "",
+    val shadow: Boolean = false,
+    val fontSize: Double? = null,
+)
+
+internal val TEXT_STYLE_PRESETS = listOf(
+    TextStylePreset("白字黑边", color = "#ffffff", fontWeight = 700.0, strokeWidth = 0.005, strokeColor = "#000000"),
+    TextStylePreset("综艺黄字", color = "#ffd60a", fontWeight = 900.0, strokeWidth = 0.007, strokeColor = "#000000", shadow = true),
+    TextStylePreset("黑底胶囊", color = "#ffffff", fontWeight = 700.0, background = "#000000bb"),
+    TextStylePreset("荧光强调", color = "#cbf53f", fontWeight = 900.0, strokeWidth = 0.006, strokeColor = "#000000", shadow = true),
+    TextStylePreset("新闻红条", color = "#ffffff", fontWeight = 900.0, background = "#d92d20ee"),
+    TextStylePreset("暖橙爆款", color = "#ff9f0a", fontWeight = 900.0, strokeWidth = 0.007, strokeColor = "#000000", shadow = true),
+    TextStylePreset("蓝底白字", color = "#ffffff", fontWeight = 700.0, background = "#0a84ffee"),
+    TextStylePreset("浅底黑字", color = "#111114", fontWeight = 900.0, background = "#ffffffea"),
+    TextStylePreset("极简投影", color = "#ffffff", fontWeight = 700.0, shadow = true),
+    TextStylePreset("大字标题", color = "#ffffff", fontWeight = 900.0, strokeWidth = 0.008, strokeColor = "#000000", shadow = true, fontSize = 0.095),
+)
+
+internal fun applyTextStylePreset(target: JSONObject, preset: TextStylePreset) {
+    target.put("color", preset.color)
+    target.put("fontWeight", preset.fontWeight)
+    target.put("strokeWidth", preset.strokeWidth)
+    target.put("strokeColor", preset.strokeColor)
+    target.put("shadow", preset.shadow)
+    target.put("background", preset.background)
+    if (preset.background.isNotBlank()) {
+        target.put("backgroundRadius", 0.02)
+        target.put("backgroundPaddingX", 0.022)
+        target.put("backgroundPaddingY", 0.01)
+    }
+    preset.fontSize?.let { target.put("fontSize", it) }
+}
+
+@Composable
+internal fun TextPresetRow(current: JSONObject, onPick: (TextStylePreset) -> Unit) {
+    val curColor = current.optString("color", "#ffffff")
+    val curBg = current.optString("background", "")
+    val curStroke = current.optDouble("strokeWidth", 0.0)
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+    ) {
+        for (preset in TEXT_STYLE_PRESETS) {
+            val matched = curColor.equals(preset.color, ignoreCase = true) &&
+                curBg.equals(preset.background, ignoreCase = true) &&
+                abs(curStroke - preset.strokeWidth) < 0.002 &&
+                (preset.fontSize == null || abs(current.optDouble("fontSize", 0.07) - preset.fontSize) < 0.01)
+            val cardShape = RoundedCornerShape(Radii.md)
+            val previewBg = if (preset.background.isNotBlank()) colourOf(preset.background) else ConcatColors.controlWell
+            Column(
+                Modifier
+                    .width(74.dp)
+                    .clip(cardShape)
+                    .background(ConcatColors.controlWell)
+                    .border(
+                        width = if (matched) 1.5.dp else 1.dp,
+                        color = if (matched) ConcatColors.accent else ConcatColors.line,
+                        shape = cardShape,
+                    )
+                    .clickable(role = androidx.compose.ui.semantics.Role.Button) { onPick(preset) }
+                    .semantics {
+                        contentDescription = "花字预设：${preset.name}"
+                        if (matched) stateDescription = "已选"
+                    }
+                    .padding(vertical = 6.dp, horizontal = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(Radii.sm))
+                        .background(previewBg)
+                        .border(
+                            width = if (preset.strokeWidth > 0.0005) 1.dp else 0.dp,
+                            color = if (preset.strokeWidth > 0.0005) Color.Black else Color.Transparent,
+                            shape = RoundedCornerShape(Radii.sm),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "花字",
+                        color = colourOf(preset.color),
+                        fontSize = 13.sp,
+                        fontWeight = if (preset.fontWeight >= 800) FontWeight.Black else FontWeight.Bold,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+                Text(
+                    preset.name,
+                    style = ConcatType.caption.copy(fontSize = 10.sp),
+                    color = if (matched) ConcatColors.fgHot else ConcatColors.fgMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
         }
     }
 }
@@ -610,6 +1031,7 @@ fun TextPanel(
     var line by remember(existing?.id) { mutableFloatStateOf((base?.optDouble("lineHeight", 1.2) ?: 1.2).toFloat()) }
     var pickingFont by remember { mutableStateOf(false) }
     var runsOpen by remember { mutableStateOf(false) }
+    var emptyError by remember { mutableStateOf(false) }
     var families by remember { mutableStateOf<List<String>>(emptyList()) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(existing?.id) { if (existing == null) focus.requestFocus() }
@@ -622,13 +1044,15 @@ fun TextPanel(
         line = next.optDouble("lineHeight", line.toDouble()).toFloat()
     }
     fun save() {
-        if (content.isNotBlank()) {
-            val next = JSONObject(style.toString())
-                .put("content", content.trim())
-                .put("fontSize", size.toDouble())
-                .put("lineHeight", line.toDouble())
-            onSave(next)
+        if (content.isBlank()) {
+            emptyError = true
+            return
         }
+        val next = JSONObject(style.toString())
+            .put("content", content.trim())
+            .put("fontSize", size.toDouble())
+            .put("lineHeight", line.toDouble())
+        onSave(next)
         onClose()
     }
     val weight = style.optDouble("fontWeight", 700.0)
@@ -647,7 +1071,7 @@ fun TextPanel(
     ) {
         BasicTextField(
             value = content,
-            onValueChange = { content = it },
+            onValueChange = { content = it; emptyError = false },
             textStyle = ConcatType.title.copy(color = ConcatColors.fg),
             cursorBrush = SolidColor(ConcatColors.accent),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -655,7 +1079,8 @@ fun TextPanel(
             modifier = Modifier.fillMaxWidth().focusRequester(focus),
             decorationBox = { field ->
                 Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.md)).background(ConcatColors.launchField)
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.md)).background(ConcatColors.controlWell)
+                        .border(1.dp, if (emptyError) ConcatColors.danger else ConcatColors.lineStrong, RoundedCornerShape(Radii.md))
                         .padding(horizontal = Spacing.md, vertical = 10.dp),
                 ) {
                     if (content.isEmpty()) Text("输入文字", style = ConcatType.title, color = ConcatColors.fgDim)
@@ -663,6 +1088,18 @@ fun TextPanel(
                 }
             },
         )
+        if (emptyError) {
+            Text(
+                "请输入文字内容后再保存。",
+                style = ConcatType.caption,
+                color = ConcatColors.danger,
+                modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+            )
+        }
+        SectionLabel("花字预设")
+        TextPresetRow(style) { preset ->
+            put { applyTextStylePreset(it, preset) }
+        }
         SectionLabel("字体")
         OutlinedButton(onClick = { pickingFont = true }, modifier = Modifier.fillMaxWidth()) {
             Text("字体：${style.optString("fontFamily").ifBlank { "默认" }}")
@@ -686,21 +1123,28 @@ fun TextPanel(
         }
         ValueSlider("大小", size, 0.03f..0.2f, { "${(it * 100).toInt()}%" }, onChange = { size = it })
         SectionLabel("颜色")
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             for (hex in TEXT_COLOURS) {
                 val picked = hex.equals(colour, ignoreCase = true)
                 Box(
-                    Modifier.size(32.dp).clip(CircleShape)
-                        .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, CircleShape)
-                        .padding(if (picked) 4.dp else 0.dp)
+                    Modifier
+                        .size(44.dp)
                         .clip(CircleShape)
-                        .background(colourOf(hex))
                         .clickable(role = androidx.compose.ui.semantics.Role.Button) { put { it.put("color", hex) } }
                         .semantics {
                             contentDescription = colourName(hex)
                             if (picked) stateDescription = "已选"
                         },
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(30.dp).clip(CircleShape)
+                            .border(if (picked) 2.dp else 1.dp, if (picked) ConcatColors.accent else ConcatColors.lineStrong, CircleShape)
+                            .padding(if (picked) 3.dp else 0.dp)
+                            .clip(CircleShape)
+                            .background(colourOf(hex)),
+                    )
+                }
             }
         }
         SectionLabel("描边")
@@ -831,6 +1275,7 @@ fun PackagePanel(
             items(offered, key = { it.id }) { pkg ->
                 PackageTileSmall(
                     name = zhPackageName(pkg.id, pkg.name),
+                    packageId = pkg.id,
                     tint = tileColour(pkg),
                     selected = pkg.id in applied,
                     enabled = clip != null || shelf == Shelf.Transitions,
@@ -856,7 +1301,7 @@ fun PackagePanel(
 fun EffectsPanel(
     catalogue: CatalogueViewModel,
     editor: EditorViewModel,
-    onMore: (Shelf) -> Unit,
+    onMore: (Shelf, ApplyScope) -> Unit,
     onClose: () -> Unit,
 ) {
     var tab by remember { mutableStateOf(EffectsTab.Effects) }
@@ -876,24 +1321,26 @@ fun EffectsPanel(
         shelf,
         catalogue,
         editor,
-        onMore = { onMore(shelf) },
+        onMore = { onMore(shelf, scope) },
         onClose = onClose,
         title = "效果与滤镜",
         showApplied = tab == EffectsTab.Applied,
         scope = if (tab == EffectsTab.Applied) null else scope,
         leading = {
-            OptionRow(
-                options = tabs,
-                selected = tab,
-                label = {
-                    when (it) {
-                        EffectsTab.Effects -> "特效"
-                        EffectsTab.Filters -> "滤镜"
-                        EffectsTab.Applied -> "已加效果（$count）"
-                    }
-                },
-                onSelect = { tab = it },
-            )
+            Box(Modifier.padding(horizontal = Spacing.lg)) {
+                SegmentedControl(
+                    options = tabs,
+                    selected = tab,
+                    label = {
+                        when (it) {
+                            EffectsTab.Effects -> "特效"
+                            EffectsTab.Filters -> "滤镜"
+                            EffectsTab.Applied -> "已加效果（$count）"
+                        }
+                    },
+                    onSelect = { tab = it },
+                )
+            }
             if (tab != EffectsTab.Applied && clip != null) {
                 Box(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)) {
                     ScopePicker(scope) { scope = it }
@@ -915,9 +1362,20 @@ private fun LinkStrength(
     knob: app.concat.editor.api.ParamInfo,
     editor: EditorViewModel,
 ) {
-    var value by remember(clip.id, field, index, link.id) { mutableFloatStateOf((link.params[knob.key] ?: knob.default).toFloat()) }
+    var value by remember(clip.id, field, index, link.id, link.params[knob.key]) { mutableFloatStateOf((link.params[knob.key] ?: knob.default).toFloat()) }
     val low = knob.min.toFloat()
     val high = knob.max.toFloat().coerceAtLeast(low + 1e-3f)
+    fun commit() {
+        val next = value.toDouble()
+        if (clip.kind == ClipKind.Transition) {
+            val params = JSONObject()
+            link.params.forEach { (key, was) -> params.put(key, was) }
+            params.put(knob.key, next)
+            editor.setTransitionParams(clip.id, params)
+        } else {
+            editor.setLink(clip.id, field, index, link.withParam(knob.key, next))
+        }
+    }
     Column(Modifier.padding(horizontal = Spacing.lg)) {
         ValueSlider(
             // The effect's name says what its strength is; another knob is named after it.
@@ -925,18 +1383,8 @@ private fun LinkStrength(
             value,
             low..high,
             { if (knob.type == "int" || knob.step >= 1) "%.0f%s".format(it, knob.unit) else "%.2f%s".format(it, knob.unit) },
-            onChange = {
-                value = it
-                if (clip.kind == ClipKind.Transition) {
-                    // A transition's knobs are the clip itself: the whole set goes with the one moved.
-                    val params = JSONObject()
-                    link.params.forEach { (key, was) -> params.put(key, was) }
-                    params.put(knob.key, it.toDouble())
-                    editor.setTransitionParams(clip.id, params)
-                } else {
-                    editor.setLink(clip.id, field, index, link.withParam(knob.key, it.toDouble()))
-                }
-            },
+            onChange = { value = it },
+            onDone = ::commit,
         )
     }
 }
@@ -947,7 +1395,15 @@ private fun tileColour(pkg: PackageInfo): Brush {
 }
 
 @Composable
-private fun PackageTileSmall(name: String, tint: Brush?, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun PackageTileSmall(
+    name: String,
+    tint: Brush?,
+    selected: Boolean,
+    enabled: Boolean,
+    packageId: String? = null,
+    onClick: () -> Unit,
+) {
+    val card = rememberPackageCard(packageId)
     Column(
         Modifier.width(64.dp)
             .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
@@ -964,11 +1420,27 @@ private fun PackageTileSmall(name: String, tint: Brush?, selected: Boolean, enab
                 .border(if (selected) 2.dp else 0.dp, if (selected) ConcatColors.accent else Color.Transparent, shape),
             contentAlignment = Alignment.Center,
         ) {
+            if (card != null) {
+                Image(
+                    bitmap = card,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().alpha(if (enabled) 1f else 0.45f),
+                )
+            }
             if (tint == null) {
                 ConcatIcon(ConcatIcons.EyeOff, tint = ConcatColors.fgMuted, size = 22.dp)
             } else if (selected) {
-                Box(Modifier.size(22.dp).clip(CircleShape).background(ConcatColors.accent), contentAlignment = Alignment.Center) {
-                    ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 14.dp)
+                Box(
+                    Modifier
+                        .align(if (card != null) Alignment.TopEnd else Alignment.Center)
+                        .padding(if (card != null) 4.dp else 0.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(ConcatColors.accent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 13.dp)
                 }
             }
         }
@@ -1039,7 +1511,7 @@ fun BackgroundPanel(current: JSONObject?, onPick: (JSONObject) -> Unit, onPictur
     val pickPicture = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
     ) { uri -> if (uri != null) onPicture(uri) }
-    ToolPanel("画布背景", onClose = onClose, scope = "作用于：全片画布的最底层") {
+    ToolPanel("画布背景", onClose = onClose, modifier = Modifier.imePadding(), scope = "作用于：全片画布的最底层") {
         PanelLabel("画面没铺满时露出它。")
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             ChoiceChip("无", selected = kind == "none" || kind.isBlank(), onClick = { onPick(JSONObject().put("kind", "none")) })
@@ -1070,12 +1542,21 @@ fun BackgroundPanel(current: JSONObject?, onPick: (JSONObject) -> Unit, onPictur
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             androidx.compose.material3.OutlinedTextField(
                 value = hex,
-                onValueChange = { hex = it.trim() },
+                onValueChange = { hex = Presets.normalizeHex(it) },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
+                isError = hex.isNotEmpty() && !valid,
                 placeholder = { Text("任意颜色 #RRGGBB") },
             )
-            ChoiceChip("用这个", selected = false, onClick = { if (valid) onPick(JSONObject().put("kind", "color").put("color", hex)) }, action = true)
+            ChoiceChip("用这个", selected = false, enabled = valid, onClick = { if (valid) onPick(JSONObject().put("kind", "color").put("color", hex)) }, action = true)
+        }
+        if (hex.isNotEmpty() && !valid) {
+            Text(
+                "请输入 6 位十六进制色值，如 #1A2B3C。",
+                style = ConcatType.caption,
+                color = ConcatColors.danger,
+                modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+            )
         }
     }
 }

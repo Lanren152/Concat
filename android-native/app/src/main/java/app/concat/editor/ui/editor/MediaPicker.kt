@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,7 +46,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,11 +77,13 @@ import androidx.core.content.ContextCompat
 import app.concat.editor.ui.components.AccentButton
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.IconAction
+import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.icons.ConcatIcons
 import app.concat.editor.ui.theme.ConcatColors
 import app.concat.editor.ui.theme.ConcatType
 import app.concat.editor.ui.theme.Radii
 import app.concat.editor.ui.theme.Spacing
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -119,7 +123,7 @@ private fun queryMedia(context: Context, videos: Boolean): List<MediaRow> {
         val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
         val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
         val durCol = if (videos) cursor.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
-        while (cursor.moveToNext() && rows.size < 2000) {
+        while (cursor.moveToNext() && rows.size < 5000) {
             val id = cursor.getLong(idCol)
             rows += MediaRow(
                 uri = ContentUris.withAppendedId(collection, id),
@@ -166,11 +170,25 @@ private fun loadThumb(context: Context, uri: Uri, isVideo: Boolean): Bitmap? = t
     null
 }
 
+private val thumbCache: LruCache<String, Bitmap> by lazy {
+    val maxKb = ((Runtime.getRuntime().maxMemory() / 1024L) / 16L).toInt().coerceIn(4096, 24 * 1024)
+    object : LruCache<String, Bitmap>(maxKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+}
+
+internal fun clearMediaPickerThumbCache() = thumbCache.evictAll()
+
 @Composable
 private fun rememberThumb(uri: Uri, isVideo: Boolean): Bitmap? {
     val context = LocalContext.current
-    return produceState<Bitmap?>(initialValue = null, uri, isVideo) {
-        value = withContext(Dispatchers.IO) { loadThumb(context, uri, isVideo) }
+    val key = "${if (isVideo) "v" else "i"}:$uri"
+    val cached = remember(key) { thumbCache.get(key) }
+    return produceState(initialValue = cached, key) {
+        if (value != null) return@produceState
+        val loaded = withContext(Dispatchers.IO) { loadThumb(context, uri, isVideo) }
+        if (loaded != null) thumbCache.put(key, loaded)
+        value = loaded
     }.value
 }
 
@@ -198,6 +216,8 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
     var granted by remember { mutableStateOf(hasMediaPermission(context)) }
     var picked by remember { mutableStateOf<Set<Uri>>(emptySet()) }
     var original by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
     var previewIndex by remember { mutableStateOf<Int?>(null) }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         granted = hasMediaPermission(context)
@@ -209,6 +229,11 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
         loading = true
         rows = withContext(Dispatchers.IO) { runCatching { queryMedia(context, videos) }.getOrDefault(emptyList()) }
         loading = false
+    }
+
+    val filteredRows = remember(rows, query) {
+        val q = query.trim()
+        if (q.isEmpty()) rows else rows.filter { it.name.contains(q, ignoreCase = true) }
     }
 
     fun toggle(uri: Uri) {
@@ -228,16 +253,35 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
                 .clickable(remember { MutableInteractionSource() }, indication = null) {}
                 .clearAndSetSemantics {},
         )
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().imePadding()) {
                 Row(
                     Modifier.fillMaxWidth().height(56.dp).padding(horizontal = Spacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconAction(ConcatIcons.Close, "关闭", onDismiss, size = 20.dp, box = 40.dp)
+                    IconAction(ConcatIcons.Close, "关闭", onDismiss, size = 20.dp, box = 44.dp)
                     Spacer(Modifier.weight(1f))
                     Text("选择素材", style = ConcatType.title, color = ConcatColors.fg)
                     Spacer(Modifier.weight(1f))
-                    Spacer(Modifier.size(40.dp))
+                    IconAction(
+                        icon = if (searching) ConcatIcons.Close else ConcatIcons.Search,
+                        label = if (searching) "关闭搜索" else "按文件名搜索素材",
+                        onClick = {
+                            searching = !searching
+                            if (!searching) query = ""
+                        },
+                        size = 20.dp,
+                        box = 44.dp,
+                        tint = if (searching) ConcatColors.accent else ConcatColors.fg,
+                    )
+                }
+                if (searching) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it; previewIndex = null },
+                        singleLine = true,
+                        placeholder = { Text("输入文件名关键词筛选") },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                    )
                 }
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = Spacing.md),
@@ -266,14 +310,18 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
                         loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("正在读取…", style = ConcatType.body, color = ConcatColors.fgMuted)
                         }
-                        rows.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("没有找到", style = ConcatType.body, color = ConcatColors.fgMuted)
+                        filteredRows.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                if (query.isNotBlank()) "没有匹配「${query.trim()}」的素材" else "没有找到",
+                                style = ConcatType.body,
+                                color = ConcatColors.fgMuted,
+                            )
                         }
                         grid -> {
                             // Grouped by the day each was taken: a reader
                             // can jump by heading instead of counting
                             // squares down a month.
-                            val days = remember(rows) { rowsByDay(rows) }
+                            val days = remember(filteredRows) { rowsByDay(filteredRows) }
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(4),
                                 modifier = Modifier.fillMaxSize(),
@@ -296,24 +344,24 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
                                         )
                                     }
                                     items(items.size, key = { items[it].first.toString() }) { at ->
-                                        val (index, row) = items[at]
+                                        val (filteredIdx, row) = items[at]
                                         MediaGridItem(
                                             row = row,
                                             picked = row.uri in picked,
                                             onClick = { toggle(row.uri) },
-                                            onLongClick = { previewIndex = index },
+                                            onLongClick = { previewIndex = filteredIdx },
                                         )
                                     }
                                 }
                             }
                         }
                         else -> LazyColumn(Modifier.fillMaxSize()) {
-                            itemsIndexed(rows, key = { _, row -> row.uri.toString() }) { index, row ->
+                            itemsIndexed(filteredRows, key = { _, row -> row.uri.toString() }) { filteredIdx, row ->
                                 MediaRowItem(
                                     row = row,
                                     picked = row.uri in picked,
                                     onClick = { toggle(row.uri) },
-                                    onLongClick = { previewIndex = index },
+                                    onLongClick = { previewIndex = filteredIdx },
                                 )
                             }
                         }
@@ -326,7 +374,7 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
                     PickerTab("原画", original, role = androidx.compose.ui.semantics.Role.Switch) { original = !original }
                     if (picked.size == 1) {
                         Spacer(Modifier.size(8.dp))
-                        TextButton(onClick = { previewIndex = rows.indexOfFirst { it.uri in picked }.takeIf { it >= 0 } }) {
+                        TextButton(onClick = { previewIndex = filteredRows.indexOfFirst { it.uri in picked }.takeIf { it >= 0 } }) {
                             Text("预览")
                         }
                     }
@@ -335,18 +383,18 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
                         text = "确定（${picked.size}）",
                         onClick = { onPicked(picked.toList(), original) },
                         enabled = picked.isNotEmpty(),
-                        height = 40.dp,
+                        height = 44.dp,
                     )
                 }
             }
 
             previewIndex?.let { index ->
-            rows.getOrNull(index)?.let { row ->
+            filteredRows.getOrNull(index)?.let { row ->
                 MediaPreview(
                     row = row,
                     onClose = { previewIndex = null },
                     onPrev = if (index > 0) ({ previewIndex = index - 1 }) else null,
-                    onNext = if (index < rows.lastIndex) ({ previewIndex = index + 1 }) else null,
+                    onNext = if (index < filteredRows.lastIndex) ({ previewIndex = index + 1 }) else null,
                 )
             }
         }
@@ -363,9 +411,7 @@ private fun PickerTab(
     val shape = RoundedCornerShape(16.dp)
     Box(
         Modifier
-            .height(36.dp)
-            .clip(shape)
-            .background(if (active) ConcatColors.accentSoft else ConcatColors.raised)
+            .heightIn(min = 44.dp)
             .clickable(role = role, onClick = onClick)
             .semantics {
                 contentDescription = label
@@ -376,11 +422,19 @@ private fun PickerTab(
                 } else if (active) {
                     stateDescription = "已选"
                 }
-            }
-            .padding(horizontal = 14.dp),
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, style = ConcatType.label, color = if (active) ConcatColors.accent else ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
+        Box(
+            Modifier
+                .height(34.dp)
+                .clip(shape)
+                .background(if (active) ConcatColors.accentSoft else ConcatColors.raised)
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(label, style = ConcatType.label, color = if (active) ConcatColors.accent else ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
+        }
     }
 }
 
@@ -653,20 +707,17 @@ private fun VideoPreview(uri: Uri) {
                 size = 22.dp,
                 box = 44.dp,
             )
-            Slider(
+            ValueSlider(
+                label = "预览进度",
                 value = position.toFloat().coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
-                onValueChange = { at ->
+                range = 0f..duration.coerceAtLeast(1L).toFloat(),
+                describe = { "${clockText(it.toLong())} / ${clockText(duration)}" },
+                onChange = { at ->
                     player?.seekTo(at.toInt())
                     position = at.toLong()
                 },
-                valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-                modifier = Modifier.weight(1f).semantics { contentDescription = "预览进度" },
-            )
-            Spacer(Modifier.width(Spacing.sm))
-            Text(
-                "${clockText(position)} / ${clockText(duration)}",
-                style = ConcatType.caption,
-                color = ConcatColors.fgMuted,
+                stepSize = 1000f,
+                modifier = Modifier.weight(1f),
             )
         }
     }

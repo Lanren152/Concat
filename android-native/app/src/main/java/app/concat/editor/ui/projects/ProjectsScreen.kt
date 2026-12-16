@@ -6,6 +6,7 @@ package app.concat.editor.ui.projects
 import android.app.Application
 import android.graphics.BitmapFactory
 import android.text.format.DateUtils
+import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -68,10 +69,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.concat.editor.api.ProjectInfo
+import app.concat.editor.api.TemplateInfo
 import app.concat.editor.concat
 import app.concat.editor.export.ExportState
+import app.concat.editor.ui.components.AccentButton
 import app.concat.editor.ui.components.ChoiceChip
+import app.concat.editor.ui.components.ConcatBottomSheet
 import app.concat.editor.ui.components.ConcatIcon
+import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.IconAction
 import app.concat.editor.ui.icons.ConcatIcons
 import app.concat.editor.ui.secondsLabel
@@ -94,8 +99,12 @@ import org.json.JSONObject
 /** One project's card: its recents entry, its frame and its length when the editor left them. */
 data class ProjectCard(val info: ProjectInfo, val thumbnail: ImageBitmap?, val duration: Double?)
 
+/** One saved template bundle with its optional poster frame (F-W11). */
+data class TemplateCard(val info: TemplateInfo, val poster: ImageBitmap?)
+
 data class ProjectsUi(
     val projects: List<ProjectCard> = emptyList(),
+    val templates: List<TemplateCard> = emptyList(),
     val loading: Boolean = true,
     val message: String? = null,
     val fake: Boolean = false,
@@ -111,6 +120,27 @@ enum class Aspect(val label: String, val width: Int, val height: Int) {
 private const val THUMBNAIL = ".concat-thumb.png"
 private const val CARD = ".concat-card.json"
 
+/** P-07: In-memory downsampled cover cache keyed by file path + mtime so returning home never re-decodes. */
+private val projectThumbCache = object : LruCache<String, ImageBitmap>(12 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int = ((value.width * value.height * 4) / 1024).coerceAtLeast(1)
+}
+
+internal fun clearProjectThumbCache() = projectThumbCache.evictAll()
+
+private fun decodeProjectThumb(file: File, maxSide: Int = 480): ImageBitmap? {
+    val cacheKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+    projectThumbCache.get(cacheKey)?.let { return it }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxSide * 2) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val decoded = BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap() ?: return null
+    projectThumbCache.put(cacheKey, decoded)
+    return decoded
+}
+
 class ProjectsViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application.concat
     private val _ui = MutableStateFlow(ProjectsUi())
@@ -120,13 +150,47 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 val list = app.api.listProjects()
-                val cards = withContext(Dispatchers.IO) {
-                    list.filter { File(it.path).isDirectory }.map { info -> card(info) }
+                val rawTemplates = runCatching { app.api.listTemplates() }.getOrDefault(emptyList())
+                val (cards, templates) = withContext(Dispatchers.IO) {
+                    val pCards = list.filter { File(it.path).isDirectory }.map { info -> card(info) }
+                    val tCards = rawTemplates.filter { File(it.path).isDirectory }.map { tpl ->
+                        val posterFile = File(tpl.path, "poster.jpg")
+                        val poster = if (tpl.hasPoster && posterFile.isFile) runCatching { decodeProjectThumb(posterFile, 320) }.getOrNull() else null
+                        TemplateCard(tpl, poster)
+                    }
+                    pCards to tCards
                 }
-                _ui.update { it.copy(projects = cards, loading = false, fake = app.api.engine.isFake) }
+                _ui.update { it.copy(projects = cards, templates = templates, loading = false, fake = app.api.engine.isFake) }
             } catch (error: Exception) {
                 _ui.update { it.copy(loading = false, message = error.message) }
             }
+        }
+    }
+
+    /** Creates a new project from a saved template bundle and opens it (F-W11). */
+    fun createFromTemplate(template: TemplateInfo, name: String, onOpen: (String) -> Unit) {
+        if (template.slots.isNotEmpty()) {
+            _ui.update { it.copy(message = "该模板包含 ${template.slots.size} 个占位槽位，当前手机端暂仅支持直接套用无空槽位的自建模板。") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val path = app.api.instantiateTemplate(template.path, app.projectsDir.absolutePath, name.trim())
+                onOpen(path)
+            } catch (error: Exception) {
+                _ui.update { it.copy(message = error.message ?: "套用模板失败。") }
+            }
+        }
+    }
+
+    /** Deletes a saved template folder from disk. */
+    fun deleteTemplate(template: TemplateInfo) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { File(template.path).deleteRecursively() }.getOrDefault(false)
+            }
+            _ui.update { it.copy(message = if (ok) "已删除模板「${template.name}」。" else "删除模板失败。") }
+            reload()
         }
     }
 
@@ -142,7 +206,7 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
         }
         val image = if (thumb.exists()) {
             try {
-                BitmapFactory.decodeFile(thumb.absolutePath)?.asImageBitmap()
+                decodeProjectThumb(thumb)
             } catch (_: Exception) {
                 null
             }
@@ -171,30 +235,41 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
     /** A new name: open, `project.save` with the name, close. */
     fun rename(project: ProjectInfo, name: String) {
         viewModelScope.launch {
+            var opened = false
             try {
                 app.api.open(project.path)
+                opened = true
                 app.api.rename(project.path, name.trim())
-                app.api.close(project.path, save = false)
             } catch (error: Exception) {
-                _ui.update { it.copy(message = error.message) }
+                _ui.update { it.copy(message = error.message ?: "重命名失败。") }
+            } finally {
+                if (opened) runCatching { app.api.close(project.path, save = false) }
             }
             reload()
         }
     }
 
+    private var duplicating = false
+
     /** The folder copied beside itself, then renamed as a project of its own. */
     fun duplicate(project: ProjectInfo) {
+        if (duplicating) return
+        duplicating = true
         viewModelScope.launch {
+            var openedPath: String? = null
             try {
                 val source = File(project.path)
                 val name = uniqueName("${project.name} copy")
                 val target = File(source.parentFile, name.replace(Regex("[^A-Za-z0-9 _.-]"), "_"))
                 withContext(Dispatchers.IO) { source.copyRecursively(target, overwrite = false) }
                 app.api.open(target.absolutePath)
+                openedPath = target.absolutePath
                 app.api.rename(target.absolutePath, name)
-                app.api.close(target.absolutePath, save = false)
             } catch (error: Exception) {
-                _ui.update { it.copy(message = error.message ?: "The copy did not work.") }
+                _ui.update { it.copy(message = error.message ?: "复制项目失败。") }
+            } finally {
+                openedPath?.let { runCatching { app.api.close(it, save = false) } }
+                duplicating = false
             }
             reload()
         }
@@ -296,6 +371,9 @@ fun ProjectsScreen(
     var creating by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<ProjectInfo?>(null) }
     var deleting by remember { mutableStateOf<ProjectInfo?>(null) }
+    var templatesOpen by remember { mutableStateOf(false) }
+    var applyingTemplate by remember { mutableStateOf<TemplateInfo?>(null) }
+    var deletingTemplate by remember { mutableStateOf<TemplateInfo?>(null) }
     LaunchedEffect(Unit) { model.reload() }
     val shown = ui.projects.filter { query.isBlank() || it.info.name.contains(query.trim(), ignoreCase = true) }
 
@@ -308,8 +386,14 @@ fun ProjectsScreen(
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                     Text("Concat", style = ConcatType.display, color = ConcatColors.fg, modifier = Modifier.weight(1f))
+                    GhostButton(
+                        if (ui.templates.isEmpty()) "我的模板" else "模板 ${ui.templates.size}",
+                        onClick = { templatesOpen = true },
+                        icon = ConcatIcons.Slot,
+                        height = 36.dp,
+                    )
                     IconAction(ConcatIcons.Settings, "设置", onSettings)
                 }
                 if (ui.fake) {
@@ -320,8 +404,9 @@ fun ProjectsScreen(
         item(span = { GridItemSpan(maxLineSpan) }) { NewProjectCard { creating = "" } }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                QuickAction(ConcatIcons.Rows, "新建并做字幕", Modifier.weight(1f)) { creating = "captions" }
-                QuickAction(ConcatIcons.Waveform, "新建并做朗读", Modifier.weight(1f)) { creating = "speech" }
+                QuickAction(ConcatIcons.Razor, "剪口播", Modifier.weight(1f)) { creating = "talkcut" }
+                QuickAction(ConcatIcons.Captions, "做字幕", Modifier.weight(1f)) { creating = "captions" }
+                QuickAction(ConcatIcons.Mic, "文字朗读", Modifier.weight(1f)) { creating = "speech" }
             }
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -397,10 +482,49 @@ fun ProjectsScreen(
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("保留") } },
         )
     }
+    if (templatesOpen) {
+        TemplatesSheet(
+            templates = ui.templates,
+            onApply = { tpl ->
+                templatesOpen = false
+                applyingTemplate = tpl
+            },
+            onDelete = { tpl -> deletingTemplate = tpl },
+            onDismiss = { templatesOpen = false },
+        )
+    }
+    applyingTemplate?.let { tpl ->
+        val defaultProjectName = "${tpl.name} " + SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date())
+        NameDialog("从模板新建项目", defaultProjectName, "创建并打开", onDismiss = { applyingTemplate = null }) { projectName ->
+            applyingTemplate = null
+            model.createFromTemplate(tpl, projectName) { path -> onOpen(path, null) }
+        }
+    }
+    deletingTemplate?.let { tpl ->
+        AlertDialog(
+            onDismissRequest = { deletingTemplate = null },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("删除模板「${tpl.name}」？", style = ConcatType.title, color = ConcatColors.fgHot) },
+            text = {
+                Text(
+                    "删除后模板文件会从手机移除，已用它创建的项目不受影响。",
+                    style = ConcatType.body,
+                    color = ConcatColors.fgMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    model.deleteTemplate(tpl)
+                    deletingTemplate = null
+                }) { Text("删除模板", color = ConcatColors.danger) }
+            },
+            dismissButton = { TextButton(onClick = { deletingTemplate = null }) { Text("保留") } },
+        )
+    }
     ui.message?.let { message ->
         AlertDialog(
             onDismissRequest = model::dismissMessage,
-            containerColor = ConcatColors.launchRaised,
+            containerColor = ConcatColors.dialogSurface,
             confirmButton = { TextButton(onClick = model::dismissMessage) { Text("确定") } },
             text = { Text(message) },
         )
@@ -408,24 +532,106 @@ fun ProjectsScreen(
 }
 
 @Composable
+private fun TemplatesSheet(
+    templates: List<TemplateCard>,
+    onApply: (TemplateInfo) -> Unit,
+    onDelete: (TemplateInfo) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ConcatBottomSheet(
+        title = "我的模板",
+        scope = "在编辑器的「画布与项目 → 存为我的模板」里保存常用片头、字幕样式与配乐",
+        onDismiss = onDismiss,
+    ) {
+        if (templates.isEmpty()) {
+            Text(
+                "还没有保存过模板。打开任意项目，点底栏「画布与项目 → 存为我的模板」，就能把固定片头、比例、花字样式和配乐一键打包复用。",
+                style = ConcatType.bodySmall,
+                color = ConcatColors.fgMuted,
+                modifier = Modifier.padding(vertical = Spacing.md),
+            )
+            return@ConcatBottomSheet
+        }
+        for (card in templates) {
+            val tpl = card.info
+            val shape = RoundedCornerShape(Radii.lg)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(ConcatColors.controlWell)
+                    .border(1.dp, ConcatColors.line, shape)
+                    .padding(Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                Box(
+                    Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(Radii.sm))
+                        .background(ConcatColors.chrome),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (card.poster != null) {
+                        Image(card.poster, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    } else {
+                        ConcatIcon(ConcatIcons.Slot, tint = ConcatColors.fgMuted, size = 22.dp)
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        tpl.name,
+                        style = ConcatType.body,
+                        color = ConcatColors.fgHot,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val slotNote = if (tpl.slots.isEmpty()) "直接套用" else "${tpl.slots.size} 个占位槽"
+                    Text(
+                        "${tpl.width}×${tpl.height} · $slotNote",
+                        style = ConcatType.caption,
+                        color = ConcatColors.fgMuted,
+                    )
+                }
+                AccentButton(
+                    "套用",
+                    onClick = { onApply(tpl) },
+                    height = 36.dp,
+                    modifier = Modifier.semantics { contentDescription = "套用模板 ${tpl.name}" },
+                )
+                IconAction(
+                    ConcatIcons.Trash,
+                    "删除模板 ${tpl.name}",
+                    { onDelete(tpl) },
+                    tint = ConcatColors.danger,
+                    size = 18.dp,
+                    box = 44.dp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun NewProjectCard(onClick: () -> Unit) {
+    val shape = RoundedCornerShape(Radii.xl)
     Box(
-        Modifier.fillMaxWidth().height(128.dp).clip(RoundedCornerShape(Radii.xl))
-            .background(Brush.linearGradient(listOf(Color(0xFF2A3A10), ConcatColors.launchRaised, ConcatColors.launchPanel)))
-            .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.xl))
+        Modifier.fillMaxWidth().height(104.dp).clip(shape)
+            .background(Brush.linearGradient(listOf(ConcatColors.accentSoft, ConcatColors.dockSurface, ConcatColors.chrome)))
+            .border(1.dp, ConcatColors.rimHighlight, shape)
             .clickable(onClick = onClick)
             .semantics { contentDescription = "新建项目，视频、照片和声音，在手机上剪辑" },
         contentAlignment = Alignment.CenterStart,
     ) {
-        Row(Modifier.padding(horizontal = Spacing.xl), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(56.dp).clip(CircleShape).background(ConcatColors.accent), contentAlignment = Alignment.Center) {
-                ConcatIcon(ConcatIcons.Plus, tint = ConcatColors.onAccent, size = 28.dp)
+        Row(Modifier.padding(horizontal = Spacing.lg), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(50.dp).clip(CircleShape).background(ConcatColors.accent), contentAlignment = Alignment.Center) {
+                ConcatIcon(ConcatIcons.Plus, tint = ConcatColors.onAccent, size = 26.dp)
             }
-            Spacer(Modifier.width(Spacing.lg))
+            Spacer(Modifier.width(Spacing.md))
             Column {
-                Text("新建项目", style = ConcatType.title.copy(fontSize = ConcatType.title.fontSize * 1.15f), color = ConcatColors.fg, modifier = Modifier.clearAndSetSemantics {})
+                Text("新建项目", style = ConcatType.title.copy(fontSize = ConcatType.title.fontSize * 1.1f), color = ConcatColors.fgHot, modifier = Modifier.clearAndSetSemantics {})
                 Spacer(Modifier.height(2.dp))
-                Text("视频、照片和声音，在手机上剪辑", style = ConcatType.label, color = ConcatColors.fgMuted, modifier = Modifier.clearAndSetSemantics {})
+                Text("视频、照片和声音，在手机上剪辑", style = ConcatType.caption, color = ConcatColors.fgMuted, modifier = Modifier.clearAndSetSemantics {})
             }
         }
     }
@@ -433,24 +639,27 @@ private fun NewProjectCard(onClick: () -> Unit) {
 
 @Composable
 private fun QuickAction(icon: ImageVector, label: String, modifier: Modifier, note: String? = null, enabled: Boolean = true, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(Radii.lg)
     Column(
-        modifier.height(88.dp).clip(RoundedCornerShape(Radii.lg)).background(ConcatColors.launchPanel)
+        modifier.height(78.dp).clip(shape)
+            .background(ConcatColors.dockSurface)
+            .border(1.dp, ConcatColors.line, shape)
             .clickable(enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = if (note != null) "$label，$note" else label }
+            .semantics { contentDescription = if (note != null) "新建并$label，$note" else "新建并$label" }
             .padding(Spacing.md),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(32.dp).clip(CircleShape).background(ConcatColors.raised), contentAlignment = Alignment.Center) {
-                ConcatIcon(icon, tint = if (enabled) ConcatColors.accent else ConcatColors.fgDim, size = 18.dp)
+            Box(Modifier.size(30.dp).clip(CircleShape).background(ConcatColors.controlFill), contentAlignment = Alignment.Center) {
+                ConcatIcon(icon, tint = if (enabled) ConcatColors.accent else ConcatColors.fgDim, size = 16.dp)
             }
             Spacer(Modifier.weight(1f))
             if (note != null) {
                 Text(note, style = ConcatType.badge, color = ConcatColors.fgDim,
-                    modifier = Modifier.clip(RoundedCornerShape(Radii.xs)).background(ConcatColors.raised).padding(horizontal = 5.dp, vertical = 2.dp).clearAndSetSemantics {})
+                    modifier = Modifier.clip(RoundedCornerShape(Radii.xs)).background(ConcatColors.controlFill).padding(horizontal = 5.dp, vertical = 2.dp).clearAndSetSemantics {})
             }
         }
-        Text(label, style = ConcatType.label, color = if (enabled) ConcatColors.fg else ConcatColors.fgDim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clearAndSetSemantics {})
+        Text(label, style = ConcatType.label, color = if (enabled) ConcatColors.fgHot else ConcatColors.fgDim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -521,7 +730,7 @@ private fun ProjectTile(card: ProjectCard, onOpen: () -> Unit, onRename: () -> U
                     .clip(RoundedCornerShape(Radii.xs)).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 5.dp, vertical = 2.dp).clearAndSetSemantics {},
             )
             Box(Modifier.align(Alignment.TopEnd)) {
-                IconAction(ConcatIcons.More, "${project.name}，更多操作", { menu = true }, tint = Color.White, size = 18.dp, box = 36.dp)
+                IconAction(ConcatIcons.More, "${project.name}，更多操作", { menu = true }, tint = Color.White, size = 18.dp, box = 44.dp)
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = ConcatColors.launchRaised) {
                     DropdownMenuItem(text = { Text("重命名") }, leadingIcon = { ConcatIcon(ConcatIcons.TextMark, size = 18.dp) }, onClick = {
                         menu = false

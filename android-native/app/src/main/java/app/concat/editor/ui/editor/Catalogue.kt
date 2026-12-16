@@ -4,6 +4,10 @@
 package app.concat.editor.ui.editor
 
 import android.app.Application
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,12 +48,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -67,8 +77,14 @@ import app.concat.editor.api.ClipKind
 import app.concat.editor.api.PackageInfo
 import app.concat.editor.api.ParamInfo
 import app.concat.editor.concat
-import app.concat.editor.ui.Palette
+import app.concat.editor.ui.components.ApplyScope
+import app.concat.editor.ui.components.ConcatBottomSheet
+import app.concat.editor.ui.components.ScopePicker
+import app.concat.editor.ui.components.SegmentedControl
 import app.concat.editor.ui.components.ValueSlider
+import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.theme.ConcatType
+import androidx.compose.foundation.layout.imePadding
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -124,12 +140,20 @@ fun Shelf.kinds(clip: Clip?): List<String> = when (this) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorViewModel, adjustFirst: Boolean, onDismiss: () -> Unit) {
+fun CatalogueSheet(
+    shelf: Shelf,
+    catalogue: CatalogueViewModel,
+    editor: EditorViewModel,
+    adjustFirst: Boolean,
+    onDismiss: () -> Unit,
+    scope: ApplyScope = ApplyScope.Clip,
+) {
     val state by catalogue.ui.collectAsStateWithLifecycle()
     val editorUi by editor.ui.collectAsStateWithLifecycle()
     val clip = editorUi.view?.clip(editorUi.selected)
     val kinds = shelf.kinds(clip)
     var tab by remember { mutableStateOf(if (adjustFirst) 1 else 0) }
+    var activeScope by remember(scope) { mutableStateOf(scope) }
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { catalogue.load() }
@@ -142,12 +166,26 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
     }
     val categories = offered.map { it.category }.distinct().sorted()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SheetTitle(shelf.title)
-            TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("浏览") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("调整") }, enabled = clip != null)
+    ConcatBottomSheet(
+        title = shelf.title,
+        scope = if (shelf == Shelf.Transitions) "作用于：当前转场切点" else "作用于：${activeScope.spoken}",
+        scroll = false,
+        onDismiss = onDismiss,
+    ) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().imePadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val tabs = if (clip != null) listOf(0, 1) else listOf(0)
+            if (tab !in tabs) tab = 0
+            SegmentedControl(
+                options = tabs,
+                selected = tab,
+                label = { if (it == 0) "浏览" else "调整" },
+                onSelect = { tab = it },
+            )
+            if (tab == 0 && shelf != Shelf.Transitions && clip != null) {
+                ScopePicker(activeScope) { activeScope = it }
             }
             if (tab == 0) {
                 OutlinedTextField(
@@ -167,34 +205,84 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
                 if (shelf != Shelf.Transitions && clip == null) SectionLabel("先选中一个片段再应用。")
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(92.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     for ((group, packages) in shown.groupBy { it.category }.toSortedMap()) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "header-$group") {
-                            Text(zhCategory(group), color = Palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                            Text(zhCategory(group), style = ConcatType.sectionTitle, color = ConcatColors.fgMuted, modifier = Modifier.padding(top = 6.dp))
                         }
                         items(packages, key = { it.id }) { pkg ->
                             PackageTile(pkg, enabled = clip != null || shelf == Shelf.Transitions) {
-                                editor.applyPackage(pkg.kind, pkg.id, zhPackageName(pkg.id, pkg.name))
+                                editor.applyPackage(pkg.kind, pkg.id, zhPackageName(pkg.id, pkg.name), activeScope)
                                 if (pkg.params.any { it.sliderable }) tab = 1
                             }
                         }
                     }
                 }
             } else {
-                AdjustChain(clip, kinds, catalogue, editor)
+                AdjustChain(clip, kinds, catalogue, editor, fill = true)
             }
-            Spacer(Modifier.navigationBarsPadding().padding(bottom = 8.dp))
         }
     }
+}
+
+/** F-W1: In-memory cache for the 132 pre-rendered effect/filter/transition cards in assets/cards/. */
+private object PackageCardCache {
+    private val cache = object : LruCache<String, ImageBitmap>(16 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = ((value.width * value.height * 4) / 1024).coerceAtLeast(1)
+    }
+    @Volatile private var available: Set<String>? = null
+
+    fun hasAsset(context: Context, id: String): Boolean {
+        val set = available ?: synchronized(this) {
+            available ?: (runCatching { context.assets.list("cards")?.toSet() }.getOrNull() ?: emptySet())
+                .also { available = it }
+        }
+        return "$id.jpg" in set
+    }
+
+    fun peek(id: String): ImageBitmap? = cache.get(id)
+
+    fun clear() = cache.evictAll()
+
+    fun load(context: Context, id: String): ImageBitmap? {
+        cache.get(id)?.let { return it }
+        if (!hasAsset(context, id)) return null
+        val decoded = runCatching {
+            context.assets.open("cards/$id.jpg").use { stream ->
+                BitmapFactory.decodeStream(stream)?.asImageBitmap()
+            }
+        }.getOrNull() ?: return null
+        cache.put(id, decoded)
+        return decoded
+    }
+}
+
+internal fun clearPackageCardCache() = PackageCardCache.clear()
+
+@Composable
+internal fun rememberPackageCard(packageId: String?): ImageBitmap? {
+    if (packageId.isNullOrBlank()) return null
+    val context = LocalContext.current.applicationContext
+    val cached = remember(packageId) { PackageCardCache.peek(packageId) }
+    val state = produceState(initialValue = cached, key1 = packageId) {
+        if (value == null) {
+            // P1-7: Always run assets.list and bitmap decode on Dispatchers.IO.
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                PackageCardCache.load(context, packageId)
+            }
+        }
+    }
+    return state.value
 }
 
 @Composable
 private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit) {
     val name = zhPackageName(pkg.id, pkg.name)
     val hue = (pkg.id.hashCode() and 0xff) * 360f / 256f
+    val card = rememberPackageCard(pkg.id)
     Column(
         Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = name }.padding(4.dp),
@@ -205,10 +293,19 @@ private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit)
                 .background(Color.hsv(hue, 0.45f, if (enabled) 0.55f else 0.3f)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(name.take(2), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clearAndSetSemantics {})
+            if (card != null) {
+                Image(
+                    bitmap = card,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).alpha(if (enabled) 1f else 0.45f),
+                )
+            } else {
+                Text(name.take(2), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clearAndSetSemantics {})
+            }
         }
         Spacer(Modifier.height(4.dp))
-        Text(name, color = Palette.text, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
+        Text(name, style = ConcatType.caption, color = ConcatColors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -252,11 +349,11 @@ internal fun ColumnScope.AdjustChain(
 
 @Composable
 private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect, pkg: PackageInfo?, editor: EditorViewModel, removable: Boolean) {
-    // The sheet's own copy of the knobs, so a drag is not pulled back by replies still on their way.
-    val values = remember(clip.id, field, index, link.id) {
+    val rawKey = link.raw.toString()
+    val values = remember(clip.id, field, index, link.id, rawKey) {
         mutableStateMapOf<String, Double>().apply { putAll(link.params) }
     }
-    var enabled by remember(clip.id, field, index, link.id) { mutableStateOf(link.enabled) }
+    var enabled by remember(clip.id, field, index, link.id, rawKey) { mutableStateOf(link.enabled) }
     fun send() {
         val params = JSONObject()
         values.forEach { (key, value) -> params.put(key, value) }
@@ -270,12 +367,12 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
         editor.setLink(clip.id, field, index, out)
     }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.raised).padding(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ConcatColors.controlWell).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val name = zhPackageName(link.id, pkg?.name ?: link.id)
-            Text(name, color = Palette.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(name, style = ConcatType.body.copy(fontWeight = FontWeight.SemiBold), color = ConcatColors.fgHot, modifier = Modifier.weight(1f))
             if (clip.kind != ClipKind.Transition) {
                 Switch(
                     checked = enabled,
@@ -290,30 +387,40 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
                 TextButton(
                     onClick = { editor.removeLink(clip.id, field, index) },
                     modifier = Modifier.semantics { contentDescription = "移除$name" },
-                ) { Text("移除", modifier = Modifier.clearAndSetSemantics {}) }
+                ) { Text("移除", color = ConcatColors.danger, modifier = Modifier.clearAndSetSemantics {}) }
             }
         }
         val params = pkg?.params?.filter { it.sliderable }.orEmpty()
         if (params.isEmpty()) SectionLabel(pkg?.description?.ifBlank { null } ?: "没有可调整的。")
         for (param in params) {
-            ParamControl(param, values[param.key] ?: param.default) {
-                values[param.key] = it
-                send()
-            }
+            ParamControl(
+                param = param,
+                value = values[param.key] ?: param.default,
+                onChange = { values[param.key] = it },
+                onDone = ::send,
+            )
         }
     }
 }
 
-/** One knob: a slider for a number, a switch for a flag, chips for a choice. */
+/** One knob: a slider for a number (commits on release, P-02), a switch for a flag, chips for a choice. */
 @Composable
-private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> Unit) {
+private fun ParamControl(
+    param: ParamInfo,
+    value: Double,
+    onChange: (Double) -> Unit,
+    onDone: () -> Unit,
+) {
     val label = zhLabel(param.label)
     when (param.type) {
         "bool" -> Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            Text(label, style = ConcatType.bodySmall, color = ConcatColors.fg, modifier = Modifier.weight(1f))
             Switch(
                 checked = value != 0.0,
-                onCheckedChange = { onChange(if (it) 1.0 else 0.0) },
+                onCheckedChange = {
+                    onChange(if (it) 1.0 else 0.0)
+                    onDone()
+                },
                 modifier = Modifier.semantics { contentDescription = label },
             )
         }
@@ -321,7 +428,10 @@ private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> 
             SectionLabel(label)
             val options = param.values.indices.toList()
             val current = param.values.indexOfFirst { it == value }.coerceAtLeast(0)
-            ChoiceChips(options, current, { param.labels.getOrNull(it)?.let(::zhOption) ?: param.values[it].toString() }) { onChange(param.values[it]) }
+            ChoiceChips(options, current, { param.labels.getOrNull(it)?.let(::zhOption) ?: param.values[it].toString() }) {
+                onChange(param.values[it])
+                onDone()
+            }
         }
         else -> Column {
             val low = param.min.toFloat()
@@ -338,6 +448,7 @@ private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> 
                     if (step > 0) next = param.min + ((next - param.min) / step).roundToInt() * step
                     onChange(next.coerceIn(param.min, param.max))
                 },
+                onDone = onDone,
                 steps = steps,
             )
         }

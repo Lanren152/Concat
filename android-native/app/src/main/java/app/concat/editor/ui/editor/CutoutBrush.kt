@@ -69,7 +69,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipKind
+import app.concat.editor.ui.components.SegmentedControl
+import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.theme.ConcatType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -188,6 +191,7 @@ fun CutoutBrushDialog(
             }
             seedJob = job
             var failed = false
+            var timedOut = true
             var waited = 0
             while (waited < 300) {
                 delay(400)
@@ -195,6 +199,7 @@ fun CutoutBrushDialog(
                 val state = runCatching { editor.jobState(job) }.getOrDefault("done")
                 if (state != "running") {
                     failed = state == "failed"
+                    timedOut = false
                     break
                 }
             }
@@ -202,7 +207,11 @@ fun CutoutBrushDialog(
             maskRaw = loadMask()
             busy = false
             trouble = failed
-            note = if (failed) "这一笔没有识别出来，换一块再涂。" else "已框出这一笔选中的区域。"
+            note = when {
+                failed -> "这一笔没有识别出来，换一块再涂。"
+                timedOut -> "识别耗时较长，点「完成」后会在后台继续跟帧。"
+                else -> "已框出这一笔选中的区域。"
+            }
             if (pendingRead) {
                 pendingRead = false
                 startSeedRead()
@@ -240,7 +249,15 @@ fun CutoutBrushDialog(
         return Offset((content.x - rect.left) / rect.width, (content.y - rect.top) / rect.height)
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // P0-5: Run full-clip tracking on any exit path (including back button) when smart strokes exist.
+    fun finishAndDismiss() {
+        if (strokes.any { it.optString("tool").startsWith("smart") }) {
+            editor.readCutoutRegions(mediaPath, after = seedJob) { job -> cuts.adoptJob(editor, clip, job) }
+        }
+        onDismiss()
+    }
+
+    Dialog(onDismissRequest = ::finishAndDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(color = ConcatColors.page, modifier = Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -252,14 +269,7 @@ fun CutoutBrushDialog(
                     if (strokes.isNotEmpty()) {
                         TextButton(onClick = { writeStrokes(emptyList()) }) { Text("清除") }
                     }
-                    TextButton(onClick = {
-                        // Every stroke is already in the document; this asks
-                        // for the walk along the clip the seeds left over.
-                        if (strokes.any { it.optString("tool").startsWith("smart") }) {
-                            editor.readCutoutRegions(mediaPath, after = seedJob) { job -> cuts.adoptJob(clip, job) }
-                        }
-                        onDismiss()
-                    }) { Text("完成") }
+                    TextButton(onClick = ::finishAndDismiss) { Text("完成") }
                 }
                 Column(
                     Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ConcatColors.well),
@@ -377,25 +387,34 @@ fun CutoutBrushDialog(
                         }
                     }
                 }
-                Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ChoiceChips(
-                        listOf("tint", "black"),
-                        maskView,
-                        { if (it == "tint") "着色" else "黑底" },
-                    ) { maskView = it }
-                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SegmentedControl(
+                        options = listOf("tint", "black"),
+                        selected = maskView,
+                        label = { if (it == "tint") "着色叠加" else "黑底预览" },
+                        onSelect = { maskView = it },
+                    )
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = ConcatColors.accent, trackColor = ConcatColors.controlFill)
                     if (note.isNotEmpty()) {
                         Text(
                             note,
                             color = if (trouble) ConcatColors.warn else ConcatColors.fgMuted,
-                            fontSize = 12.sp,
+                            style = ConcatType.caption,
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     }
-                    ChoiceChips(
-                        listOf("smartBrush", "brush", "smartEraser", "eraser"),
-                        tool,
-                        {
+                    SegmentedControl(
+                        options = listOf("smartBrush", "brush", "smartEraser", "eraser"),
+                        selected = tool,
+                        label = {
+                            when (it) {
+                                "smartBrush" -> "智能选"
+                                "brush" -> "精确选"
+                                "smartEraser" -> "智能擦"
+                                else -> "精确擦"
+                            }
+                        },
+                        speak = {
                             when (it) {
                                 "smartBrush" -> "智能选择"
                                 "brush" -> "精确选择"
@@ -403,25 +422,27 @@ fun CutoutBrushDialog(
                                 else -> "精确擦除"
                             }
                         },
-                    ) { tool = it }
+                        onSelect = { tool = it },
+                    )
                     if (tool == "brush" || tool == "eraser") {
-                        Text("笔刷直径 ${(brush * 100).roundToInt()}%", color = ConcatColors.fgMuted, fontSize = 12.sp)
-                        Slider(
+                        ValueSlider(
+                            label = "笔刷直径",
                             value = brush,
-                            onValueChange = { brush = it },
-                            valueRange = 0.01f..0.25f,
-                            modifier = Modifier.fillMaxWidth(),
+                            range = 0.01f..0.25f,
+                            describe = { "${(it * 100).roundToInt()}%" },
+                            onChange = { brush = it },
+                            stepSize = 0.01f,
                         )
                     }
                     Text(
                         when (tool) {
                             "smartBrush", "smartEraser" ->
-                                "涂抹或点一下画面上的东西，松手后模型自动框出它整块，视频里会跟着它走；涂一笔看一笔。首次使用要下载模型（约 40MB）。红色是选中的，用擦除把红色去掉。"
+                                "点按或涂抹目标，松手自动识别并跟帧；红色为选中，擦除可去掉红色。"
                             else ->
-                                "拖动涂画：红色是选中的，用精确擦除把红色去掉。放大画面后笔在屏幕上不会变粗。"
+                                "拖动涂画：红色为选中，精确擦除可去掉红色；双指可缩放画布。"
                         },
                         color = ConcatColors.fgMuted,
-                        fontSize = 12.sp,
+                        style = ConcatType.caption,
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         if (zoom > 1.01f) {

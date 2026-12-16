@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.concat.editor.api.ShapeCard
+import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.PanelLabel
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.theme.ConcatColors
@@ -70,10 +71,21 @@ fun stickerName(card: ShapeCard): String = LOOKS[card.id]?.label ?: card.id
  * first free lane above it, and selects it.
  */
 @Composable
-fun StickersPanel(cards: List<ShapeCard>, onPick: (ShapeCard) -> Unit, onClose: () -> Unit) {
+fun StickersPanel(
+    cards: List<ShapeCard>,
+    onPick: (ShapeCard) -> Unit,
+    onClose: () -> Unit,
+    error: String? = null,
+    onRetry: () -> Unit = {},
+) {
     ToolPanel("图形贴纸", onClose = onClose, scope = "作用于：当前项目（贴纸落在当前位置的上层轨）") {
+        if (error != null) {
+            PanelLabel(error)
+            GhostButton("重新加载贴纸", onClick = onRetry, height = 36.dp)
+            return@ToolPanel
+        }
         if (cards.isEmpty()) {
-            PanelLabel("贴纸即将推出。")
+            PanelLabel("暂无可用贴纸。")
             return@ToolPanel
         }
         LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {

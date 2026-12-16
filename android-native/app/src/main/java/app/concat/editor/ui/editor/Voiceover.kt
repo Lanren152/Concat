@@ -25,14 +25,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,9 +57,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.concat.editor.concat
-import app.concat.editor.ui.Palette
+import app.concat.editor.ui.components.AccentButton
+import app.concat.editor.ui.components.DangerButton
+import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.theme.ConcatType
+import app.concat.editor.ui.theme.Spacing
 import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -89,7 +98,7 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
     fun start(editor: EditorViewModel) {
         if (session?.isActive == true) return
         editor.pause()
-        at = editor.ui.value.position
+        at = editor.playhead.value
         session = viewModelScope.launch {
             for (n in 3 downTo 1) {
                 _ui.update { it.copy(state = VoiceoverState.CountIn(n), error = null) }
@@ -188,9 +197,30 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
             ask.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
+    var confirmDiscard by remember { mutableStateOf(false) }
     val close = {
-        voiceover.discard()
-        onDismiss()
+        if (ui.state is VoiceoverState.Recording) {
+            confirmDiscard = true
+        } else {
+            voiceover.discard()
+            onDismiss()
+        }
+    }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("正在录音", style = ConcatType.title, color = ConcatColors.fgHot) },
+            text = { Text("现在关闭会丢弃正在录制的这段配音，确认丢弃吗？", style = ConcatType.bodySmall, color = ConcatColors.fgMuted) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDiscard = false
+                    voiceover.discard()
+                    onDismiss()
+                }) { Text("丢弃并关闭", color = ConcatColors.danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("继续录音") } },
+        )
     }
 
     ToolPanel(
@@ -207,14 +237,31 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
         scroll = false,
         padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
         scope = "作用于：当前项目（录音落在当前位置）",
+        footer = when (ui.state) {
+            is VoiceoverState.CountIn -> ({
+                GhostButton("取消倒计时", voiceover::discard, modifier = Modifier.fillMaxWidth())
+            })
+            is VoiceoverState.Recording -> ({
+                AccentButton(
+                    "停止并放入时间轴",
+                    onClick = {
+                        voiceover.stop(editor)
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                DangerButton("丢弃本次录音", voiceover::discard, modifier = Modifier.fillMaxWidth())
+            })
+            else -> null
+        },
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(16.dp),
+            Modifier.fillMaxWidth().padding(Spacing.lg),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             ui.error?.let {
-                Text(it, color = ConcatColors.warn, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Text(it, style = ConcatType.label, color = ConcatColors.warn, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
             when (val state = ui.state) {
                 VoiceoverState.Idle -> {
@@ -222,31 +269,25 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
                     Button(
                         onClick = ::begin,
                         shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF375F)),
+                        colors = ButtonDefaults.buttonColors(containerColor = ConcatColors.danger),
                         modifier = Modifier.size(84.dp),
-                    ) { Text("录音", fontWeight = FontWeight.Bold) }
+                    ) { Text("录音", style = ConcatType.heading, color = ConcatColors.fgHot) }
                 }
                 is VoiceoverState.CountIn -> {
-                    Text("${state.seconds}", fontSize = 64.sp, fontWeight = FontWeight.Bold, color = Palette.text, modifier = Modifier.clearAndSetSemantics {
+                    Text("${state.seconds}", fontSize = 64.sp, fontWeight = FontWeight.Bold, color = ConcatColors.fgHot, modifier = Modifier.clearAndSetSemantics {
                         liveRegion = LiveRegionMode.Polite
                         contentDescription = "${state.seconds} 秒后开始录音"
                     })
-                    OutlinedButton(onClick = voiceover::discard) { Text("取消") }
                 }
                 is VoiceoverState.Recording -> {
                     val whole = state.elapsed.toLong()
                     Text(
                         "REC %d:%02d.%d".format(whole / 60, whole % 60, ((state.elapsed - whole) * 10).toInt()),
-                        color = Color(0xFFFF375F),
+                        color = ConcatColors.danger,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 20.sp,
                     )
                     LevelMeter(state.level)
-                    Button(onClick = {
-                        voiceover.stop(editor)
-                        onDismiss()
-                    }, modifier = Modifier.fillMaxWidth()) { Text("停止并放入") }
-                    OutlinedButton(onClick = voiceover::discard, modifier = Modifier.fillMaxWidth()) { Text("丢弃") }
                 }
             }
             Spacer(Modifier.height(4.dp).navigationBarsPadding())
@@ -257,13 +298,13 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
 /** The microphone's level, as a bar that fills: green, amber near the top, red at it. */
 @Composable
 private fun LevelMeter(level: Float) {
-    Box(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp)).background(Palette.raised)) {
+    Box(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp)).background(ConcatColors.controlFill)) {
         // Amplitude is linear; a square root reads more like loudness.
         val shown = kotlin.math.sqrt(level.toDouble()).toFloat().coerceIn(0f, 1f)
         val colour = when {
-            shown > 0.92f -> Color(0xFFFF375F)
-            shown > 0.75f -> Color(0xFFFFD60A)
-            else -> Color(0xFF30D158)
+            shown > 0.92f -> ConcatColors.meterHigh
+            shown > 0.75f -> ConcatColors.meterMid
+            else -> ConcatColors.meterLow
         }
         Box(Modifier.fillMaxWidth(shown).fillMaxHeight().background(colour))
     }

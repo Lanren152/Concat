@@ -3,26 +3,12 @@
 
 package app.concat.editor.ui
 
-import androidx.compose.ui.graphics.Color
-import app.concat.editor.api.ClipKind
-import app.concat.editor.ui.theme.ConcatColors
-import app.concat.editor.ui.theme.KindColors
 
 /**
  * The older screens' names for the theme's tokens (ui.theme): the sheets
  * and settings read these, so they follow the design without each being
  * rewritten.
  */
-object Palette {
-    val background get() = ConcatColors.page
-    val surface get() = ConcatColors.launchPanel
-    val raised get() = ConcatColors.raised
-    val accent get() = ConcatColors.accent
-    val text get() = ConcatColors.fg
-    val muted get() = ConcatColors.fgMuted
-
-    fun clip(kind: ClipKind): Color = KindColors.of(kind).color
-}
 
 /** `mm:ss.ff` at the project's rate. */
 fun timecode(seconds: Double, fps: Double): String {

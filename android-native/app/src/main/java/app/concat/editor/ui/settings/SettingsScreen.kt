@@ -9,7 +9,11 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,12 +28,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,10 +68,13 @@ import app.concat.editor.api.ModelInfo
 import app.concat.editor.api.VersionInfo
 import app.concat.editor.concat
 import app.concat.editor.models.sizeLabel
-import app.concat.editor.ui.Palette
+import app.concat.editor.ui.components.IconAction
 import app.concat.editor.ui.editor.ModelFacts
 import app.concat.editor.ui.icons.ConcatIcons
 import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.theme.ConcatType
+import app.concat.editor.ui.theme.Radii
+import app.concat.editor.ui.theme.Spacing
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -243,16 +249,24 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
     LaunchedEffect(Unit) { model.load() }
     BackHandler(onBack = onBack)
 
-    Column(Modifier.fillMaxSize().background(Palette.background).safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
-                Icon(ConcatIcons.ChevronLeft, contentDescription = "返回", tint = Palette.text)
-            }
-            Text("设置", color = Palette.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(ConcatColors.page)
+            .clickable(remember { MutableInteractionSource() }, indication = null) {}
+            .safeDrawingPadding(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().height(52.dp).background(ConcatColors.chrome).padding(horizontal = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconAction(ConcatIcons.ChevronLeft, "返回", onBack, box = 44.dp)
+            Text("设置", style = ConcatType.title, color = ConcatColors.fgHot)
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(ConcatColors.line))
         LazyColumn(
-            Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxSize().padding(horizontal = Spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
         ) {
             item { Heading("编辑与播报") }
             item { BehaviorSection() }
@@ -264,7 +278,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             items(models.info.speech, key = { "s-${it.id}" }) { info ->
                 ModelRow(info, models.downloads[info.id]?.fraction, onDownload = { model.models.download(info) }, onDelete = { deleting = info })
             }
-            if (!models.loaded) item { Text("加载中…", color = Palette.muted, fontSize = 12.sp) }
+            if (!models.loaded) item { Text("加载中…", color = ConcatColors.fgMuted, style = ConcatType.caption) }
             item { Heading("云端语音（小米 MiMo）") }
             item {
                 val context = LocalContext.current
@@ -275,13 +289,16 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
                 val view = androidx.compose.ui.platform.LocalView.current
                 Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.lg))
+                        .background(ConcatColors.dockSurface)
+                        .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.lg))
+                        .padding(Spacing.md),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         if (hasKey) "已保存 API Key，输入新的可以替换。" else "填入小米 MiMo 开放平台的 API Key，云端朗读才会启用。",
-                        color = Palette.muted,
-                        fontSize = 12.sp,
+                        color = ConcatColors.fgMuted,
+                        style = ConcatType.caption,
                     )
                     OutlinedTextField(
                         value = value,
@@ -331,8 +348,8 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                             enabled = !testing && (value.isNotBlank() || hasKey),
                         ) { Text(if (testing) "正在测试…" else "测试") }
                     }
-                    testNote?.let { Text(it, color = Palette.muted, fontSize = 12.sp) }
-                    Text("Key 用系统密钥库加密，只存在这台手机；云端朗读会把文字发到小米服务器。", color = Palette.muted, fontSize = 11.sp)
+                    testNote?.let { Text(it, color = ConcatColors.fgMuted, style = ConcatType.caption) }
+                    Text("Key 用系统密钥库加密，只存在这台手机；云端朗读会把文字发到小米服务器。", color = ConcatColors.fgMuted, style = ConcatType.caption)
                 }
             }
             item { Heading("存储管理") }
@@ -340,7 +357,10 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             item { Heading("关于") }
             item {
                 Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.lg))
+                        .background(ConcatColors.dockSurface)
+                        .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.lg))
+                        .padding(Spacing.md),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     About("应用", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
@@ -356,7 +376,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                 OutlinedButton(onClick = { noLog = !shareLatestLog(context) }, modifier = Modifier.fillMaxWidth()) {
                     Text("分享日志")
                 }
-                if (noLog) Text("还没有日志。", color = Palette.muted, fontSize = 12.sp)
+                if (noLog) Text("还没有日志。", color = ConcatColors.fgMuted, style = ConcatType.caption)
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
@@ -365,11 +385,12 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
     deleting?.let { info ->
         AlertDialog(
             onDismissRequest = { deleting = null },
+            containerColor = ConcatColors.dialogSurface,
             confirmButton = {
                 TextButton(onClick = {
                     model.models.delete(info)
                     deleting = null
-                }) { Text("删除") }
+                }) { Text("删除", color = ConcatColors.danger) }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("保留") } },
             text = { Text("删除 ${info.localLabel}？可释放 ${sizeLabel(info.sizeBytes)}，之后可以重新下载。") },
@@ -378,6 +399,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
     models.error?.let { message ->
         AlertDialog(
             onDismissRequest = model.models::dismissError,
+            containerColor = ConcatColors.dialogSurface,
             confirmButton = { TextButton(onClick = model.models::dismissError) { Text("确定") } },
             text = { Text(message) },
         )
@@ -393,26 +415,29 @@ private fun StorageSection(model: SettingsViewModel) {
     var result by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { if (model.storage.value == null) model.scanStorage() }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.lg))
+            .background(ConcatColors.dockSurface)
+            .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.lg))
+            .padding(Spacing.md),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (report == null) {
-            Text(if (scanning) "正在计算占用…" else "还没有计算。", color = Palette.muted, fontSize = 12.sp)
+            Text(if (scanning) "正在计算占用…" else "还没有计算。", color = ConcatColors.fgMuted, style = ConcatType.caption)
         }
         report?.let { r ->
-            Text("工程文件夹：${storageLabel(r.folderBytes)}", color = Palette.text, fontSize = 13.sp)
-            Text("素材库：${r.mediaCount} 个文件 · ${storageLabel(r.mediaBytes)}", color = Palette.text, fontSize = 13.sp)
+            Text("工程文件夹：${storageLabel(r.folderBytes)}", color = ConcatColors.fg, style = ConcatType.bodySmall)
+            Text("素材库：${r.mediaCount} 个文件 · ${storageLabel(r.mediaBytes)}", color = ConcatColors.fg, style = ConcatType.bodySmall)
             Text(
                 if (r.complete) "没有被任何工程使用：${r.unusedCount} 个 · ${storageLabel(r.unusedBytes)}"
                 else "有工程读不出来，为了安全暂时不能清理。",
-                color = if (r.complete) Palette.muted else Palette.accent,
-                fontSize = 12.sp,
+                color = if (r.complete) ConcatColors.fgMuted else ConcatColors.warn,
+                style = ConcatType.caption,
             )
             for (p in r.projects) {
                 Text(
                     "${p.name} · 工程 ${storageLabel(p.folderBytes)} · 引用素材 ${p.mediaCount} 个 · ${storageLabel(p.mediaBytes)}",
-                    color = Palette.muted,
-                    fontSize = 12.sp,
+                    color = ConcatColors.fgMuted,
+                    style = ConcatType.caption,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -422,14 +447,14 @@ private fun StorageSection(model: SettingsViewModel) {
                 OutlinedButton(
                     onClick = { confirming = true },
                     enabled = !scanning && r.complete && r.unusedCount > 0,
-                ) { Text("清理未使用素材") }
+                ) { Text("永久清理闲置文件") }
             }
         }
         result?.let {
             Text(
                 it,
-                color = Palette.muted,
-                fontSize = 12.sp,
+                color = ConcatColors.fgMuted,
+                style = ConcatType.caption,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
@@ -438,8 +463,9 @@ private fun StorageSection(model: SettingsViewModel) {
         val r = report!!
         AlertDialog(
             onDismissRequest = { confirming = false },
-            title = { Text("清理未使用素材") },
-            text = { Text("永久删除 ${r.unusedCount} 个没有被任何工程使用的素材？可释放 ${storageLabel(r.unusedBytes)}，删除后不可恢复。") },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("永久清理闲置文件", style = ConcatType.title, color = ConcatColors.fgHot) },
+            text = { Text("永久删除 ${r.unusedCount} 个没有被任何工程使用的文件？可释放 ${storageLabel(r.unusedBytes)}，删除后不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirming = false
@@ -461,7 +487,10 @@ private fun BehaviorSection() {
     var announce by remember { mutableStateOf(EditorPrefs.announce(context)) }
     var toast by remember { mutableStateOf(EditorPrefs.toastHints(context)) }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.lg))
+            .background(ConcatColors.dockSurface)
+            .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.lg))
+            .padding(Spacing.md),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         SettingSwitch(
@@ -505,12 +534,19 @@ private fun SettingSwitch(title: String, hint: String, checked: Boolean, onToggl
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = Palette.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(hint, color = Palette.muted, fontSize = 11.sp)
+            Text(title, color = ConcatColors.fg, style = ConcatType.body.copy(fontWeight = FontWeight.Medium))
+            Text(hint, color = ConcatColors.fgMuted, style = ConcatType.caption)
         }
         Switch(
             checked = checked,
             onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = ConcatColors.onAccent,
+                checkedTrackColor = ConcatColors.accent,
+                uncheckedThumbColor = ConcatColors.fgMuted,
+                uncheckedTrackColor = ConcatColors.controlFill,
+                uncheckedBorderColor = ConcatColors.lineStrong,
+            ),
             modifier = Modifier.clearAndSetSemantics {},
         )
     }
@@ -520,38 +556,47 @@ private fun SettingSwitch(title: String, hint: String, checked: Boolean, onToggl
 private fun Heading(text: String) =
     Text(
         text,
-        color = Palette.muted,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp).semantics { heading() },
+        color = ConcatColors.fgMuted,
+        style = ConcatType.sectionTitle,
+        modifier = Modifier.padding(top = 14.dp, bottom = 4.dp).semantics { heading() },
     )
 
 @Composable
 private fun About(label: String, value: String) {
     Row {
-        Text(label, color = Palette.muted, fontSize = 13.sp, modifier = Modifier.width(88.dp))
-        Text(value, color = Palette.text, fontSize = 13.sp)
+        Text(label, color = ConcatColors.fgMuted, style = ConcatType.bodySmall, modifier = Modifier.width(88.dp))
+        Text(value, color = ConcatColors.fg, style = ConcatType.bodySmall)
     }
 }
 
 @Composable
 private fun ModelRow(info: ModelInfo, progress: Float?, onDownload: () -> Unit, onDelete: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp)) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.lg))
+            .background(ConcatColors.dockSurface)
+            .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.lg))
+            .padding(Spacing.md),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(info.localLabel, color = Palette.text, fontWeight = FontWeight.Medium)
+                Text(info.localLabel, color = ConcatColors.fgHot, style = ConcatType.body.copy(fontWeight = FontWeight.Medium))
                 ModelFacts(info)
             }
             when {
-                progress != null -> Text("${(progress * 100).toInt()}%", color = Palette.accent, fontSize = 12.sp)
+                progress != null -> Text("${(progress * 100).toInt()}%", color = ConcatColors.accent, style = ConcatType.timecode)
                 info.downloaded && info.sizeBytes > 0 -> OutlinedButton(onClick = onDelete) { Text("删除") }
-                info.downloaded -> Text("已就绪", color = Palette.muted, fontSize = 12.sp)
+                info.downloaded -> Text("已就绪", color = ConcatColors.fgMuted, style = ConcatType.caption)
                 else -> OutlinedButton(onClick = onDownload) { Text("下载") }
             }
         }
         if (progress != null) {
             Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                color = ConcatColors.accent,
+                trackColor = ConcatColors.controlFill,
+            )
         }
     }
 }

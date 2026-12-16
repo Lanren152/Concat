@@ -16,8 +16,57 @@ import java.io.File
 /** A file's sound outline: `media.peaks`. */
 class Peaks(val min: FloatArray, val max: FloatArray, val perSecond: Float)
 
-/** A refusal from the API: its `code` ("refused", "notOpen", ...) and the sentence to show. */
+/** A refusal from the API: its `code` ("refused", "notOpen", ...) and a Chinese sentence to show. */
 class ApiException(val code: String, override val message: String) : Exception(message)
+
+/** One placeholder media slot inside a saved template (`template.list`). */
+data class TemplateSlot(
+    val mediaId: String,
+    val name: String,
+    val kind: String,
+    val seconds: Double,
+)
+
+/** One saved project template bundle (`template.list` / `template.save`). */
+data class TemplateInfo(
+    val path: String,
+    val name: String,
+    val width: Int,
+    val height: Int,
+    val rateNum: Long,
+    val rateDen: Long,
+    val slots: List<TemplateSlot>,
+    val hasPoster: Boolean,
+) {
+    companion object {
+        fun from(json: JSONObject): TemplateInfo {
+            val slotsArray = json.optJSONArray("slots")
+            val slots = if (slotsArray == null) {
+                emptyList()
+            } else {
+                (0 until slotsArray.length()).mapNotNull { i ->
+                    val s = slotsArray.optJSONObject(i) ?: return@mapNotNull null
+                    TemplateSlot(
+                        mediaId = s.optString("mediaId"),
+                        name = s.optString("name"),
+                        kind = s.optString("kind"),
+                        seconds = s.optDouble("seconds", 0.0),
+                    )
+                }
+            }
+            return TemplateInfo(
+                path = json.optString("path"),
+                name = json.optString("name"),
+                width = json.optInt("width", 1080),
+                height = json.optInt("height", 1920),
+                rateNum = json.optLong("rateNum", 30),
+                rateDen = json.optLong("rateDen", 1),
+                slots = slots,
+                hasPoster = json.optBoolean("hasPoster", false),
+            )
+        }
+    }
+}
 
 /**
  * The API's requests as Kotlin calls, each one JSON object through
@@ -38,13 +87,15 @@ class ConcatApi(val engine: EngineBridge) {
         }
     }
 
-    /** Sends one request; its `result`, or the error thrown. */
+    /** Sends one request; its `result`, or the error thrown (translated to Chinese via ErrorMessages). */
     suspend fun request(request: JSONObject): Any = withContext(Dispatchers.IO) {
         val text = request.toString()
         val reply = JSONObject(engine.call(text))
         reply.optJSONObject("error")?.let { error ->
             Log.w(TAG, "${request.optString("method")} refused: $error")
-            throw ApiException(error.optString("code", "failed"), error.optString("message", "the editor said no"))
+            val code = error.optString("code", "failed")
+            val raw = error.optString("message", "")
+            throw ApiException(code, ErrorMessages.zh(raw, code))
         }
         reply.opt("result") ?: JSONObject()
     }
@@ -54,17 +105,60 @@ class ConcatApi(val engine: EngineBridge) {
     suspend fun listProjects(): List<ProjectInfo> =
         (request(method("project.list")) as? JSONArray)?.objects()?.map(ProjectInfo::from) ?: emptyList()
 
+    /** Saved template bundles (`template.list`). */
+    suspend fun listTemplates(): List<TemplateInfo> =
+        (request(method("template.list")) as? JSONArray)?.objects()?.map(TemplateInfo::from) ?: emptyList()
+
+    /** Packs an open project into a reusable template bundle (`template.save`). */
+    suspend fun saveTemplate(path: String, name: String): TemplateInfo =
+        TemplateInfo.from(
+            request(method("template.save").put("path", path).put("name", name.trim())) as JSONObject,
+        )
+
+    /** Instantiates a template into a new project folder under [location] and returns its path. */
+    suspend fun instantiateTemplate(
+        templatePath: String,
+        location: String,
+        name: String,
+        fills: List<Pair<String, String>> = emptyList(),
+    ): String {
+        val trimmed = name.trim()
+        val fillArray = JSONArray().apply {
+            fills.forEach { (mediaId, file) -> put(JSONObject().put("mediaId", mediaId).put("file", file)) }
+        }
+        request(
+            method("template.instantiate")
+                .put("template", templatePath)
+                .put("location", location)
+                .put("name", trimmed)
+                .put("fills", fillArray),
+        )
+        return findCreatedProject(location, trimmed)
+            ?: throw ApiException("failed", "模板创建的新工程未出现在列表里。")
+    }
+
     /** Makes a project folder named after [name] under [location], opens it and says where it is. */
     suspend fun createProject(location: String, name: String, width: Int, height: Int, fps: Int): String {
+        val trimmed = name.trim()
         request(
             method("project.create")
                 .put("location", location)
-                .put("name", name)
+                .put("name", trimmed)
                 .put("video", JSONObject().put("width", width).put("height", height).put("rateNum", fps).put("rateDen", 1)),
         )
-        // The reply is the editor view, which names no folder; recents put
-        // the new project first.
-        return listProjects().firstOrNull()?.path ?: throw ApiException("failed", "the new project is not in recents")
+        return findCreatedProject(location, trimmed)
+            ?: throw ApiException("failed", "新建工程未出现在项目列表中，请刷新重试。")
+    }
+
+    /** P1-5: Prefer matching the created project by location + name before falling back to recents head. */
+    private suspend fun findCreatedProject(location: String, name: String): String? {
+        val projects = listProjects()
+        val locCanonical = runCatching { File(location).canonicalPath }.getOrDefault(location)
+        val matched = projects.firstOrNull { info ->
+            val parent = runCatching { File(info.path).parentFile?.canonicalPath }.getOrNull()
+            info.name == name && (parent == null || parent == locCanonical)
+        } ?: projects.firstOrNull { it.name == name }
+        return matched?.path ?: projects.firstOrNull()?.path
     }
 
     suspend fun open(path: String) = view(method("project.open").put("path", path))
@@ -131,7 +225,7 @@ class ConcatApi(val engine: EngineBridge) {
 
     private fun decodePicture(reply: JSONObject): ByteArray {
         val text = reply.optString("png").ifEmpty { reply.optString("pngBase64") }
-        if (text.isEmpty()) throw ApiException("failed", "no picture in the reply")
+        if (text.isEmpty()) throw ApiException("failed", "画面帧数据为空，请重试。")
         return android.util.Base64.decode(text, android.util.Base64.DEFAULT)
     }
     suspend fun close(path: String, save: Boolean) = request(method("project.close").put("path", path).put("save", save))

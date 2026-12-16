@@ -21,6 +21,7 @@ import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.OptionRow
 import app.concat.editor.ui.components.PanelLabel
 import app.concat.editor.ui.components.ScopePicker
+import app.concat.editor.ui.components.SegmentedControl
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.theme.Spacing
@@ -50,10 +51,11 @@ private fun JSONObject?.number(name: String, default: Double): Double =
 fun CropPanel(clip: Clip, onApply: (ApplyScope, JSONObject) -> Unit, onClose: () -> Unit) {
     var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
     val crop = clip.crop
-    var left by remember(clip.id) { mutableFloatStateOf(crop.number("left", 0.0).toFloat()) }
-    var top by remember(clip.id) { mutableFloatStateOf(crop.number("top", 0.0).toFloat()) }
-    var right by remember(clip.id) { mutableFloatStateOf(crop.number("right", 0.0).toFloat()) }
-    var bottom by remember(clip.id) { mutableFloatStateOf(crop.number("bottom", 0.0).toFloat()) }
+    val cropKey = crop?.toString()
+    var left by remember(clip.id, cropKey) { mutableFloatStateOf(crop.number("left", 0.0).toFloat()) }
+    var top by remember(clip.id, cropKey) { mutableFloatStateOf(crop.number("top", 0.0).toFloat()) }
+    var right by remember(clip.id, cropKey) { mutableFloatStateOf(crop.number("right", 0.0).toFloat()) }
+    var bottom by remember(clip.id, cropKey) { mutableFloatStateOf(crop.number("bottom", 0.0).toFloat()) }
     fun send() {
         val none = left <= 0f && top <= 0f && right <= 0f && bottom <= 0f
         onApply(
@@ -182,10 +184,12 @@ fun MaskPanel(
             ValueSlider("羽化", feather, 0f..1f, ::percent, onChange = { feather = it }, onDone = ::send)
             ValueSlider("外扩", expand, -0.5f..0.5f, ::percent, onChange = { expand = it }, onDone = ::send)
             ValueSlider("强度", opacity, 0f..1f, ::percent, onChange = { opacity = it }, onDone = ::send)
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                ChoiceChip("保留内部", !invert, onClick = { invert = false; send() })
-                ChoiceChip("保留外部", invert, onClick = { invert = true; send() })
-            }
+            SegmentedControl(
+                options = listOf(false, true),
+                selected = invert,
+                label = { if (it) "保留外部" else "保留内部" },
+                onSelect = { invert = it; send() },
+            )
             if (masks.size > 1) {
                 PanelLabel("与上一层的关系")
                 Chips(MASK_MODES, mode to MASK_MODES.firstOrNull { it.first == mode }?.second.orEmpty(), { it.second }) { (value, _) ->
@@ -240,14 +244,15 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
     var phase by remember(clip.id) { mutableStateOf(Phase.Enter) }
     // Per phase: the move's name (null for none) and its seconds.
     val motion = clip.motion
-    val kinds = remember(clip.id) {
+    val motionKey = motion?.toString()
+    val kinds = remember(clip.id, motionKey) {
         Phase.entries.associateWith { motion?.optJSONObject(it.field)?.optString("kind")?.ifEmpty { null } }.toMutableMap()
     }
-    val seconds = remember(clip.id) {
+    val seconds = remember(clip.id, motionKey) {
         Phase.entries.associateWith { (motion?.optJSONObject(it.field)).number("seconds", if (it == Phase.Loop) 1.0 else 0.5).toFloat() }.toMutableMap()
     }
-    var shown by remember(clip.id) { mutableStateOf(kinds[Phase.Enter]) }
-    var length by remember(clip.id) { mutableFloatStateOf(seconds.getValue(Phase.Enter)) }
+    var shown by remember(clip.id, motionKey, phase) { mutableStateOf(kinds[phase]) }
+    var length by remember(clip.id, motionKey, phase) { mutableFloatStateOf(seconds.getValue(phase)) }
     fun send() {
         kinds[phase] = shown
         seconds[phase] = length
@@ -263,15 +268,17 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
     // An entrance and an exit share the clip; each may take up to half of it.
     val most = if (phase == Phase.Loop) 4f else (clip.duration / 2).coerceIn(0.1, 3.0).toFloat()
     ToolPanel("出入与循环动画", onClose = onClose) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            for (each in Phase.entries) {
-                ChoiceChip(each.title + if (kinds[each] != null) " •" else "", phase == each, onClick = {
-                    phase = each
-                    shown = kinds[each]
-                    length = seconds.getValue(each)
-                })
-            }
-        }
+        SegmentedControl(
+            options = Phase.entries.toList(),
+            selected = phase,
+            label = { each -> each.title + if (kinds[each] != null) " •" else "" },
+            speak = { each -> each.title + if (kinds[each] != null) "，已设置" else "" },
+            onSelect = { each ->
+                phase = each
+                shown = kinds[each]
+                length = seconds.getValue(each)
+            },
+        )
         PanelLabel(if (phase == Phase.Loop) "全程" else if (phase == Phase.Enter) "进入时" else "退出时")
         Chips(listOf<String?>(null) + if (phase == Phase.Loop) LOOPS else ENTRANCES, shown, ::moveLabel) {
             shown = it
