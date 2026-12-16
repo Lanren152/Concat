@@ -3,9 +3,7 @@
 
 package app.concat.editor.ui.editor
 
-import android.app.ActivityManager
 import android.app.Application
-import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -337,12 +335,7 @@ fun CutoutSheet(
     }
     val elsewhere = running && ui.jobClip != null && ui.jobClip != clip.id
     val context = LocalContext.current
-    val highPrecision = remember {
-        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val info = ActivityManager.MemoryInfo()
-        manager.getMemoryInfo(info)
-        info.totalMem >= 7_000_000L * 1024
-    }
+    val highPrecision = remember(context) { app.concat.editor.models.SherpaModels.isHighRamDevice(context) }
     LaunchedEffect(clip.id) { cutout.adopt(clip) }
     val view by editor.ui.collectAsStateWithLifecycle()
     val targets = remember(scope, clip.id, view.view) {

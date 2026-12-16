@@ -108,7 +108,7 @@ class SherpaAsr(private val context: Context) {
 
     private fun threadsFor(arch: AsrArch): Int {
         val cores = Runtime.getRuntime().availableProcessors()
-        val highMem = SherpaModels.deviceRamGb(context) >= 7
+        val highMem = SherpaModels.isHighRamDevice(context)
         return when (arch) {
             AsrArch.Qwen3 -> if (cores >= 8 && highMem) 4 else 3
             AsrArch.FireRedCtc, AsrArch.Transducer -> if (cores >= 8 && highMem) 4 else cores.coerceIn(2, 3)

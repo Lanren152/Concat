@@ -142,10 +142,17 @@ object SherpaModels {
             ),
             languages = emptyList(),
             hasWordTimestamps = true,
-            minRamGb = 6,
+            minRamGb = 7,
             englishOnly = true,
         ),
     )
+
+    /**
+     * Unified flagship-RAM threshold across Kotlin and Rust (`cutout.rs`):
+     * nominal 8 GB Android phones report ~7.2–7.6 GiB in `MemoryInfo.totalMem`,
+     * while 6 GB phones (e.g. Redmi 10X) report ~5.4–5.6 GiB.
+     */
+    const val HIGH_RAM_BYTES = 7_000_000L * 1024L
 
     fun find(id: String): SherpaModel? = ALL.firstOrNull { it.id == id }
 
@@ -157,11 +164,27 @@ object SherpaModels {
         (info.totalMem / (1024L * 1024L * 1024L)).toInt().coerceAtLeast(1)
     }.getOrDefault(4)
 
+    /** True on nominal 8 GB+ devices (e.g. Snapdragon 8 Gen 2) where heavy AI models are enabled. */
+    fun isHighRamDevice(context: Context): Boolean = runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching false
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        info.totalMem >= HIGH_RAM_BYTES
+    }.getOrDefault(false)
+
     /** Best default model id for this phone's RAM tier (8G2+ -> FireRed v2, entry -> SenseVoice). */
-    fun recommendedId(context: Context): String = recommendedIdForRam(deviceRamGb(context))
+    fun recommendedId(context: Context): String = recommendedIdForRam(if (isHighRamDevice(context)) 8 else deviceRamGb(context))
 
     internal fun recommendedIdForRam(ramGb: Int): String =
         if (ramGb >= 7) FIRERED2 else SENSEVOICE
+
+    /**
+     * Models shown to the user for a device's RAM tier: devices under 8 GB RAM
+     * hide un-downloaded heavy models to prevent OOM crashes, while keeping any
+     * previously installed model visible so the user can still delete it.
+     */
+    internal fun availableForRam(ramGb: Int, installedIds: Set<String> = emptySet()): List<SherpaModel> =
+        ALL.filter { ramGb >= it.minRamGb || it.id in installedIds }
 
     /**
      * Picks the best already-downloaded model for the current device and task.
@@ -200,17 +223,21 @@ object SherpaModels {
     fun installed(context: Context, model: SherpaModel): Boolean =
         File(dir(context, model), ".ready").isFile && model.files.all { File(dir(context, model), it.path).isFile }
 
-    /** The catalog as the model pickers see it. */
-    fun entries(context: Context): List<ModelInfo> = ALL.map { model ->
-        ModelInfo(
-            id = model.id,
-            label = model.label,
-            blurb = model.blurb,
-            family = "sherpa",
-            englishOnly = model.englishOnly,
-            sizeBytes = model.totalBytes,
-            downloaded = installed(context, model),
-        )
+    /** The catalog as the model pickers see it (gated by device RAM tier). */
+    fun entries(context: Context): List<ModelInfo> {
+        val ramTier = if (isHighRamDevice(context)) 8 else deviceRamGb(context)
+        val installedIds = ALL.filter { installed(context, it) }.mapTo(HashSet()) { it.id }
+        return availableForRam(ramTier, installedIds).map { model ->
+            ModelInfo(
+                id = model.id,
+                label = model.label,
+                blurb = model.blurb,
+                family = "sherpa",
+                englishOnly = model.englishOnly,
+                sizeBytes = model.totalBytes,
+                downloaded = model.id in installedIds,
+            )
+        }
     }
 
     /** The VAD model the engine ships, copied beside the recognisers the first time it is wanted. */

@@ -64,4 +64,17 @@ class SherpaModelsTest {
         val lowRamPick = SherpaModels.preferredInstalledForRam(6, withFireRed, requireWordTimestamps = false)
         assertEquals(SherpaModels.SENSEVOICE, lowRamPick?.id)
     }
+
+    @Test fun lowRamDevicesHideHeavyModelsUnlessAlreadyInstalled() {
+        val lowRamFresh = SherpaModels.availableForRam(ramGb = 6).map { it.id }
+        assertEquals(listOf(SherpaModels.SENSEVOICE), lowRamFresh)
+
+        val lowRamWithLegacy = SherpaModels.availableForRam(ramGb = 6, installedIds = setOf(SherpaModels.QWEN3)).map { it.id }
+        assertEquals(listOf(SherpaModels.SENSEVOICE, SherpaModels.QWEN3), lowRamWithLegacy)
+
+        val flagship = SherpaModels.availableForRam(ramGb = 8).map { it.id }
+        assertEquals(4, flagship.size)
+        assertTrue(SherpaModels.FIRERED2 in flagship)
+        assertTrue(SherpaModels.PARAKEET in flagship)
+    }
 }
