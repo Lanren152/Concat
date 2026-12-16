@@ -169,6 +169,9 @@ fn extra_mirrors(file: &str) -> &'static [&'static str] {
             "https://huggingface.co/jellybox/isnet-general-use/resolve/bc3706ce4ee38a3db2c3c58082a92582fcdfcfdc/isnet-general-use_1024.onnx",
             "https://huggingface.co/skillsafe-ai/isnet-general-use/resolve/63a3042f10276918a44e1a3f397440a7107ee398/isnet-general-use.onnx",
         ],
+        "rvm-resnet50.onnx" => &[
+            "https://huggingface.co/PotterWhite/AlphaMattingModels/resolve/0c91c39fd43d85e36ed130cb63b7dec3775674f5/RobustVideoMatting/onnx/rvm_resnet50_fp32.onnx",
+        ],
         _ => &[],
     }
 }
@@ -746,6 +749,21 @@ mod tests {
         // and a file with no known copy is left as it was
         let list = sources_for("model.onnx", "https://elsewhere.example/model.onnx", SourcePreference::Auto, "");
         assert_eq!(list.len(), 2);
+    }
+
+    #[test]
+    fn the_resnet50_person_model_has_a_hugging_face_copy_for_hf_mirror() {
+        let list = sources_for(
+            "rvm-resnet50.onnx",
+            "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx",
+            SourcePreference::HfMirror,
+            "",
+        );
+        assert!(
+            list[0].starts_with("https://hf-mirror.com/PotterWhite/AlphaMattingModels/"),
+            "{list:?}"
+        );
+        assert!(list.iter().any(|url| url.starts_with("https://huggingface.co/PotterWhite/AlphaMattingModels/")));
     }
 
     #[test]

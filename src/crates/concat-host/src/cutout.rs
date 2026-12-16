@@ -33,7 +33,7 @@ use concat_doc::model::{Model, Subject};
 use concat_export::ClipKind;
 use concat_media::{DecodeOptions, Decoder, FrameSource};
 use concat_vision::segment::Kind;
-use concat_vision::{MASK_RATE, MaskStore, ModelId, Segmenter, mask_dir, models};
+use concat_vision::{MASK_RATE, MaskStore, ModelId, Segmenter, MODEL_ID, mask_dir, models};
 
 use crate::jobs::{SingleFlight, Tripwire};
 
@@ -77,6 +77,7 @@ pub struct Cutouts {
     data: PathBuf,
     selfie: OnceLock<Result<Arc<Segmenter>, String>>,
     person: Mutex<Option<Arc<Segmenter>>>,
+    person_quality: Mutex<Option<Arc<Segmenter>>>,
     object: Mutex<Option<Arc<Segmenter>>>,
     quality: Mutex<Option<Arc<Segmenter>>>,
 }
@@ -89,6 +90,7 @@ impl Cutouts {
             data: data.to_path_buf(),
             selfie: OnceLock::new(),
             person: Mutex::new(None),
+            person_quality: Mutex::new(None),
             object: Mutex::new(None),
             quality: Mutex::new(None),
         }
@@ -124,6 +126,7 @@ impl Cutouts {
     ) -> Result<Arc<Segmenter>, Halt> {
         let slot = match id {
             ModelId::Person => &self.person,
+            ModelId::PersonQuality => &self.person_quality,
             ModelId::Object => &self.object,
             ModelId::ObjectQuality => &self.quality,
             _ => return Err("not a segmenting model".into()),
@@ -136,7 +139,7 @@ impl Cutouts {
             fetch(id, &file, cancel, progress)?;
         }
         let segmenter = Arc::new(match id {
-            ModelId::Person => Segmenter::person(&file)?,
+            ModelId::Person | ModelId::PersonQuality => Segmenter::person(&file, id)?,
             ModelId::Object => Segmenter::object(&file)?,
             ModelId::ObjectQuality => Segmenter::quality(&file)?,
             _ => return Err("not a segmenting model".into()),
@@ -153,7 +156,7 @@ impl Cutouts {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Arc<Segmenter>, Halt> {
-        or_built_in(self.downloaded(ModelId::Person, cancel, progress), || {
+        or_built_in(self.downloaded(person_model(), cancel, progress), || {
             self.selfie()
         })
     }
@@ -241,10 +244,9 @@ impl Cutouts {
         let stale = match (&request.subject, store.model()) {
             (_, None) => false,
             (Subject::Person, Some(model)) => {
-                matches!(
-                    model,
-                    "isnet-1024" | "rmbg-2.0"
-                )
+                // The compiled-in model is the fallback a failed download
+                // leaves behind, and is kept rather than retried forever.
+                model != person_model().name() && model != MODEL_ID
             }
             (Subject::Object, Some(model)) if request.still => {
                 model != still_object_model().name()
@@ -254,7 +256,9 @@ impl Cutouts {
                 model != still_object_model().name()
             }
             (Subject::Auto | Subject::Unknown(_), Some(model)) => {
-                model == ModelId::ObjectQuality.name()
+                model != person_model().name()
+                    && model != ModelId::Object.name()
+                    && model != MODEL_ID
             }
         };
         if stale {
@@ -359,7 +363,7 @@ impl Cutouts {
                     person.begin();
                     let mask = person.mask(&frame_with(&person)?)?;
                     if mask.is_blank() {
-                        self.downloaded(ModelId::ObjectQuality, &cancel, progress)?
+                        self.downloaded(still_object_model(), &cancel, progress)?
                     } else {
                         store.set_model(person.name())?;
                         store.put(0, &mask)?;
@@ -514,14 +518,13 @@ pub(crate) fn fetch(
     Ok(())
 }
 
-/// The object model a still is cut with. The high-precision model wants
-/// around two gigabytes while it runs, which a phone with 6 GB of memory
-/// has no room for; there the fast model answers, and the mask store
-/// remembers which one did.
-fn still_object_model() -> ModelId {
+/// The device's total memory in kB from `/proc/meminfo` on Android. No
+/// limit elsewhere: a desktop machine takes the high-precision models.
+/// A phone whose memory cannot be read takes the fast ones.
+fn device_memory_kb() -> u64 {
     #[cfg(target_os = "android")]
     {
-        let total = std::fs::read_to_string("/proc/meminfo")
+        std::fs::read_to_string("/proc/meminfo")
             .ok()
             .and_then(|text| {
                 text.lines().find_map(|line| {
@@ -529,12 +532,35 @@ fn still_object_model() -> ModelId {
                     rest.trim().split_whitespace().next()?.parse::<u64>().ok()
                 })
             })
-            .unwrap_or(0);
-        if total < 7_000_000 {
-            return ModelId::Object;
-        }
+            .unwrap_or(0)
     }
-    ModelId::ObjectQuality
+    #[cfg(not(target_os = "android"))]
+    {
+        u64::MAX
+    }
+}
+
+/// The object model a still is cut with. The high-precision model wants
+/// more memory while it runs than a phone with 6 GB has room for; there
+/// the fast model answers, and the mask store remembers which one did.
+fn still_object_model() -> ModelId {
+    if device_memory_kb() < 7_000_000 {
+        ModelId::Object
+    } else {
+        ModelId::ObjectQuality
+    }
+}
+
+/// The person model a clip is cut with. ResNet50 reads the same tensors as
+/// MobileNetV3 at the same working size, and gives the finer edge, at a
+/// larger download and more time per frame: phones with at least 7 GB of
+/// memory take it, smaller phones and a failed memory read keep MobileNetV3.
+fn person_model() -> ModelId {
+    if device_memory_kb() < 7_000_000 {
+        ModelId::Person
+    } else {
+        ModelId::PersonQuality
+    }
 }
 
 /// The model a download brought, or the one `built_in` gives when the

@@ -543,8 +543,11 @@ fun CutoutSheet(
                     }
                     SectionLabel(
                         when {
-                            clip.kind != ClipKind.Image -> "视频用跟帧模型；人像走 RVM，物体走 IS-Net。"
-                            highPrecision -> "照片用 RMBG-2.0，模型按需下载（约 365MB），单张分析要几分钟（视芯片）。"
+                            clip.kind != ClipKind.Image && highPrecision ->
+                                "视频用跟帧模型；人像走 RVM ResNet50，物体走 IS-Net。"
+                            clip.kind != ClipKind.Image ->
+                                "视频用跟帧模型；人像走 RVM MobileNetV3，物体走 IS-Net。"
+                            highPrecision -> "照片用 BiRefNet（INT8，模型按需下载约 42MB），单张分析要几分钟（视芯片）。"
                             else -> "这台设备内存偏小，照片改用快速模型（IS-Net）。"
                         },
                     )

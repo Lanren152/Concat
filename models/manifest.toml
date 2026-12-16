@@ -45,6 +45,17 @@ sha256 = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
 licence = "GPL-3.0"
 upstream = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx"
 
+# RVM ResNet50: the higher-precision person matting model for phones with at
+# least 7 GB of memory and for desktops. Same tensors as MobileNetV3.
+[[model]]
+id = "cutout-person-quality"
+family = "cutout"
+file = "rvm-resnet50.onnx"
+bytes = 107479165
+sha256 = "25db300fcb6ee27f941a1b52c97856e8d1f13c7f35817f81a612f89af0e8a85c"
+licence = "GPL-3.0"
+upstream = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx"
+
 [[model]]
 id = "cutout-object"
 family = "cutout"
@@ -54,16 +65,15 @@ sha256 = "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a"
 licence = "Apache-2.0"
 upstream = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx"
 
-# RMBG-2.0: the stills model. Non-commercial use only, which is what this
-# app's own use is; the weights themselves are CC-BY-NC-4.0.
+# BiRefNet V2 lite (DIS5K, int8): the stills model, MIT licensed.
 [[model]]
 id = "cutout-object-quality"
 family = "cutout"
-file = "rmbg-2.0-int8.onnx"
-bytes = 365031295
-sha256 = "b6c9da4c4e1e90a9c5cb0731f5ec33d96baed9d7510e4aa312fa907bd47c798c"
-licence = "CC-BY-NC-4.0"
-upstream = "https://huggingface.co/yamura4/RMBG-2.0-ONNX/resolve/fcd7830ebd0cc92c5e6262da225a7cc41f2a9afd/onnx/model_int8.onnx"
+file = "birefnet-v2-lite-int8.onnx"
+bytes = 41714418
+sha256 = "d30230ccb9b4f31dc8711f8eb0d90ccb995b539671b74787c7d1261025e75089"
+licence = "MIT"
+upstream = "https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K/resolve/467ee245366e9c8d7c3bc0cfb0e2b47ce7c4a0bd/onnx/model_int8.onnx"
 
 [[model]]
 id = "cutout-brush-encoder"

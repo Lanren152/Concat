@@ -8,15 +8,17 @@
 //! - **Selfie**: MediaPipe's selfie segmentation, compiled into the binary
 //!   (see `models/NOTICE.md`). A person, at 256 × 256, in a few
 //!   milliseconds; the answer when nothing has been downloaded.
-//! - **Person**: Robust Video Matting on MobileNetV3. A person with a true
-//!   alpha edge - hair, motion blur - at the picture's own aspect, carrying
-//!   a recurrent state from one frame to the next so an outline does not
-//!   flicker. Frames must therefore arrive in order: [`Segmenter::begin`]
-//!   starts a run.
+//! - **Person**: Robust Video Matting, on ResNet50 for machines with at
+//!   least 7 GB of memory and on MobileNetV3 below that. A person with a
+//!   true alpha edge - hair, motion blur - at the picture's own aspect,
+//!   carrying a recurrent state from one frame to the next so an outline
+//!   does not flicker. Frames must therefore arrive in order:
+//!   [`Segmenter::begin`] starts a run.
 //! - **Object**: IS-Net. The one thing the picture is of, whatever it is,
 //!   at 1024 × 1024; fast enough to follow footage.
-//! - **ObjectQuality**: RMBG-2.0. The same subject at 1024 × 1024 with a
-//!   much larger backbone; tens of seconds a frame, so stills only.
+//! - **ObjectQuality**: BiRefNet V2 lite (DIS5K, int8). The same subject at
+//!   1024 × 1024, with a finer edge; its output is in logits, so it goes
+//!   through a sigmoid. Tens of seconds a frame, so stills only.
 //!
 //! A source of any shape is resampled to the model's size on the way in
 //! and the mask is read as covering the whole source on the way out, which
@@ -62,6 +64,9 @@ pub enum Kind {
 /// take a frame across the cores, so one per process is enough.
 pub struct Segmenter {
     kind: Kind,
+    /// The model this segmenter actually loaded, as a mask store records
+    /// it. The two person models share a [`Kind`] but not a name.
+    name: &'static str,
     model: Mutex<Model>,
     /// The person model's recurrent state from the frame before, within
     /// one run.
@@ -73,6 +78,7 @@ impl Segmenter {
     pub fn selfie() -> Result<Segmenter, String> {
         Ok(Segmenter {
             kind: Kind::Selfie,
+            name: MODEL_ID,
             model: Mutex::new(Model::from_bytes(SELFIE)?),
             state: Mutex::new(None),
         })
@@ -83,10 +89,18 @@ impl Segmenter {
         Segmenter::selfie()
     }
 
-    /// The person matting model, from its downloaded file.
-    pub fn person(file: &Path) -> Result<Segmenter, String> {
+    /// A downloaded person matting model: [`ModelId::Person`] for
+    /// MobileNetV3 or [`ModelId::PersonQuality`] for ResNet50. Both share
+    /// [`Kind::Person`] and the same input and output tensors; only the
+    /// name recorded for the mask store differs.
+    pub fn person(file: &Path, id: ModelId) -> Result<Segmenter, String> {
+        let name = match id {
+            ModelId::Person | ModelId::PersonQuality => id.name(),
+            _ => return Err("not a person model".to_owned()),
+        };
         Ok(Segmenter {
             kind: Kind::Person,
+            name,
             model: Mutex::new(Model::from_file_on_cpu(file)?),
             state: Mutex::new(None),
         })
@@ -96,6 +110,7 @@ impl Segmenter {
     pub fn object(file: &Path) -> Result<Segmenter, String> {
         Ok(Segmenter {
             kind: Kind::Object,
+            name: ModelId::Object.name(),
             model: Mutex::new(Model::from_file_on_cpu(file)?),
             state: Mutex::new(None),
         })
@@ -110,6 +125,7 @@ impl Segmenter {
     pub fn quality(file: &Path) -> Result<Segmenter, String> {
         Ok(Segmenter {
             kind: Kind::ObjectQuality,
+            name: ModelId::ObjectQuality.name(),
             model: Mutex::new(Model::from_file_on_cpu(file)?),
             state: Mutex::new(None),
         })
@@ -122,12 +138,7 @@ impl Segmenter {
 
     /// The name a mask store records for this model's masks.
     pub fn name(&self) -> &'static str {
-        match self.kind {
-            Kind::Selfie => MODEL_ID,
-            Kind::Person => ModelId::Person.name(),
-            Kind::Object => ModelId::Object.name(),
-            Kind::ObjectQuality => ModelId::ObjectQuality.name(),
-        }
+        self.name
     }
 
     /// The size to decode a source of `width` × `height` to for this
@@ -223,8 +234,10 @@ impl Segmenter {
         Ok(mask.shrunk(OBJECT_SHRINK))
     }
 
-    /// RMBG-2.0: the picture normalised as its training recipe says, and
-    /// a probability already in `0..=1` back.
+    /// BiRefNet V2 lite: the picture normalised as its training recipe
+    /// says, then its `input_image` read for `output_image`. The answer is
+    /// in logits rather than probabilities, so it goes through a sigmoid
+    /// before it becomes the mask.
     fn quality_mask(&self, mut planes: Vec<f32>, width: u32, height: u32) -> Result<Mask, String> {
         const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
         const STD: [f32; 3] = [0.229, 0.224, 0.225];
@@ -235,12 +248,17 @@ impl Segmenter {
             }
         }
         let input = Input {
-            name: "pixel_values",
+            name: "input_image",
             dims: vec![1, 3, height as usize, width as usize],
             data: planes.into(),
         };
-        let outputs = self.run(vec![input], &["alphas"])?;
-        let mask = probabilities(&outputs[0].data, size, width, height)?;
+        let outputs = self.run(vec![input], &["output_image"])?;
+        let logits = &outputs[0].data[..size.min(outputs[0].data.len())];
+        let scores: Vec<f32> = logits
+            .iter()
+            .map(|&logit| 1.0 / (1.0 + (-logit).exp()))
+            .collect();
+        let mask = probabilities(&scores, size, width, height)?;
         Ok(mask.shrunk(OBJECT_SHRINK))
     }
 
@@ -377,6 +395,7 @@ mod tests {
     fn the_person_model_works_at_the_pictures_shape() {
         let segmenter = Segmenter {
             kind: Kind::Person,
+            name: ModelId::Person.name(),
             model: Mutex::new(Model::from_bytes(SELFIE).expect("loads")),
             state: Mutex::new(None),
         };

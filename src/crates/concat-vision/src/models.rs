@@ -23,14 +23,20 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ModelId {
     /// Robust Video Matting on MobileNetV3: a person, with a true alpha
-    /// edge, carrying state from one frame to the next.
+    /// edge, carrying state from one frame to the next. The light model for
+    /// phones with less than 7 GB of memory.
     Person,
+    /// Robust Video Matting on ResNet50: the same person matting, with the
+    /// larger backbone, for phones with at least 7 GB of memory and for
+    /// desktops. Same inputs and outputs as [`ModelId::Person`].
+    PersonQuality,
     /// IS-Net from the DIS paper: the one thing a picture is of, whatever
     /// it is, fast enough to follow footage.
     Object,
-    /// RMBG-2.0, a BiRefNet with a large Swin backbone: the same one thing,
-    /// at a much higher precision and a much higher cost. Stills only: a
-    /// frame takes tens of seconds on a desktop CPU.
+    /// BiRefNet V2 lite (DIS5K, int8, MIT): the same one thing, at
+    /// 1024 × 1024 with a higher-precision edge. Stills only: the ONNX
+    /// output is in logits, and a frame takes tens of seconds on a desktop
+    /// CPU.
     ObjectQuality,
     /// SlimSAM's image encoder: a picture into the embeddings the brush
     /// decoder reads.
@@ -69,13 +75,21 @@ pub struct ModelSpec {
 }
 
 /// Every downloadable model.
-pub const MODELS: [ModelSpec; 8] = [
+pub const MODELS: [ModelSpec; 9] = [
     ModelSpec {
         id: ModelId::Person,
         file: "rvm-mobilenetv3.onnx",
         upstream: "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx",
         bytes: 14_975_696,
         sha256: "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828",
+        licence: "GPL-3.0",
+    },
+    ModelSpec {
+        id: ModelId::PersonQuality,
+        file: "rvm-resnet50.onnx",
+        upstream: "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx",
+        bytes: 107_479_165,
+        sha256: "25db300fcb6ee27f941a1b52c97856e8d1f13c7f35817f81a612f89af0e8a85c",
         licence: "GPL-3.0",
     },
     ModelSpec {
@@ -88,11 +102,11 @@ pub const MODELS: [ModelSpec; 8] = [
     },
     ModelSpec {
         id: ModelId::ObjectQuality,
-        file: "rmbg-2.0-int8.onnx",
-        upstream: "https://huggingface.co/yamura4/RMBG-2.0-ONNX/resolve/fcd7830ebd0cc92c5e6262da225a7cc41f2a9afd/onnx/model_int8.onnx",
-        bytes: 365_031_295,
-        sha256: "b6c9da4c4e1e90a9c5cb0731f5ec33d96baed9d7510e4aa312fa907bd47c798c",
-        licence: "CC-BY-NC-4.0",
+        file: "birefnet-v2-lite-int8.onnx",
+        upstream: "https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K/resolve/467ee245366e9c8d7c3bc0cfb0e2b47ce7c4a0bd/onnx/model_int8.onnx",
+        bytes: 41_714_418,
+        sha256: "d30230ccb9b4f31dc8711f8eb0d90ccb995b539671b74787c7d1261025e75089",
+        licence: "MIT",
     },
     ModelSpec {
         id: ModelId::BrushEncoder,
@@ -152,8 +166,9 @@ impl ModelId {
     pub fn name(self) -> &'static str {
         match self {
             ModelId::Person => "rvm-mobilenetv3",
+            ModelId::PersonQuality => "rvm-resnet50",
             ModelId::Object => "isnet-1024",
-            ModelId::ObjectQuality => "rmbg-2.0",
+            ModelId::ObjectQuality => "birefnet-v2-lite",
             ModelId::BrushEncoder => "slimsam-77-encoder",
             ModelId::BrushDecoder => "slimsam-77-decoder",
             ModelId::Enhance => "realesr-general-x4v3",
