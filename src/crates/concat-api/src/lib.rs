@@ -60,10 +60,10 @@ use concat_host::{ProjectInfo, Session, Titles, lock, media, projects};
 pub use wire::{Command, VideoSettings};
 
 pub use message::{
-    API_VERSION, ApiError, CaptionSegment, ClipBounds, Dirs, Done, EditorView, ErrorCode, Event,
-    ExportSpec, Fill, FontFamilies, JobState, JobStatus, ModelInfo, ModelsInfo, PackageInfo,
-    ParamInfo, PathList, PeaksInfo, Picture, Reply, Request, Response, SettingsView, ShapeCard,
-    SoundFile, Started, VersionInfo, VoiceItem, Written,
+    API_VERSION, ApiError, BeatPoint, BeatsInfo, CaptionSegment, ClipBounds, Dirs, Done,
+    EditorView, ErrorCode, Event, ExportSpec, Fill, FontFamilies, JobState, JobStatus, ModelInfo,
+    ModelsInfo, PackageInfo, ParamInfo, PathList, PeaksInfo, Picture, Reply, Request, Response,
+    SettingsView, ShapeCard, SoundFile, Started, VersionInfo, VoiceItem, Written,
 };
 
 /// The export sheet's middle quality, and what an export gets when the
@@ -641,6 +641,13 @@ impl Api {
                     project.as_deref(),
                     per_second,
                 )?))
+            }
+            Request::MediaBeats { path, file, stream } => {
+                let project = match path.as_deref() {
+                    Some(path) => Some(self.session(path)?.path().to_owned()),
+                    None => None,
+                };
+                Ok(Reply::Beats(beats(&file, stream, project.as_deref())?))
             }
             Request::ModelsDownload { kind, id } => {
                 Ok(Reply::Started(self.download_model(&kind, id)?))
@@ -2235,6 +2242,11 @@ pub fn media_alone(request: &Request) -> Option<Response> {
                 .map(Reply::Peaks)
                 .into(),
         ),
+        Request::MediaBeats { path, file, stream } => Some(
+            beats(file, *stream, path.as_deref())
+                .map(Reply::Beats)
+                .into(),
+        ),
         _ => None,
     }
 }
@@ -2279,6 +2291,78 @@ fn peaks(
         &peaks.max,
         peaks.buckets_per_second,
         per_second.unwrap_or(20.0),
+    ))
+}
+
+/// [`Request::MediaBeats`]: beat and downbeat positions from Beat This! small0,
+/// cached beside the project's artwork files when `project` is given.
+#[cfg(feature = "beats")]
+fn beats(file: &str, stream: Option<u32>, project: Option<&str>) -> Result<BeatsInfo, ApiError> {
+    use concat_speech::beats::{Beats, VERSION};
+    use std::sync::atomic::AtomicBool;
+
+    let cache_file = project.and_then(|proj| {
+        let meta = std::fs::metadata(file).ok()?;
+        let changed = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_secs());
+        let suffix = stream.map_or_else(String::new, |s| format!("-s{s}"));
+        let key = format!(
+            "{:016x}-{}-{changed}{suffix}-v{VERSION}.beats",
+            media::fnv1a(file.as_bytes()),
+            meta.len()
+        );
+        media::artwork_file(proj, &key).ok()
+    });
+    if let Some(cached) = &cache_file
+        && let Ok(bytes) = std::fs::read(cached)
+        && let Some(found) = Beats::decode(&bytes)
+    {
+        return Ok(beats_info(found));
+    }
+    let found = concat_speech::beats::analyse_file(
+        Path::new(file),
+        stream.map(|s| s as usize),
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .map_err(|halt| match halt {
+        Halt::Cancelled => ApiError::new(ErrorCode::Cancelled, "beat detection cancelled"),
+        Halt::Failed(why) => ApiError::failed(why),
+    })?;
+    if let Some(cached) = &cache_file {
+        if let Some(parent) = cached.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(cached, found.encode());
+    }
+    Ok(beats_info(found))
+}
+
+#[cfg(feature = "beats")]
+fn beats_info(found: concat_speech::beats::Beats) -> BeatsInfo {
+    BeatsInfo {
+        beats: found
+            .beats
+            .into_iter()
+            .map(|b| BeatPoint {
+                time: b.time,
+                confidence: b.confidence,
+                downbeat: b.downbeat,
+            })
+            .collect(),
+        tempo: found.tempo,
+        seconds: found.seconds,
+    }
+}
+
+#[cfg(not(feature = "beats"))]
+fn beats(_file: &str, _stream: Option<u32>, _project: Option<&str>) -> Result<BeatsInfo, ApiError> {
+    Err(ApiError::new(
+        ErrorCode::Refused,
+        "beat detection is not enabled in this build",
     ))
 }
 

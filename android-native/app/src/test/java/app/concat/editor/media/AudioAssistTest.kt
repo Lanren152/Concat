@@ -3,6 +3,7 @@
 
 package app.concat.editor.media
 
+import app.concat.editor.api.BeatPoint
 import app.concat.editor.api.Peaks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -131,5 +132,18 @@ class AudioAssistTest {
         assertEquals(1, spans.size)
         assertEquals(1.0, spans[0].first, 0.06)
         assertEquals(3.5, spans[0].second, 0.06)
+    }
+
+    @Test fun selectNeuralBeatsFiltersDownbeatsAndRespectsClipWindow() {
+        val raw = (0 until 16).map { i ->
+            BeatPoint(time = 1.0 + i * 0.5, confidence = 0.9f, downbeat = i % 4 == 0)
+        }
+        // Clip spans source 2.0..6.0 (duration 4.0s at 1x)
+        val bars = AudioAssist.selectNeuralBeats(raw, sourceStart = 2.0, clipDuration = 4.0, speed = 1.0, sensitivity = 0)
+        val all = AudioAssist.selectNeuralBeats(raw, sourceStart = 2.0, clipDuration = 4.0, speed = 1.0, sensitivity = 2)
+        assertTrue(bars.isNotEmpty())
+        assertTrue(bars.all { it.second })
+        assertTrue(all.size > bars.size)
+        assertTrue(all.all { it.first in 0.05..3.95 })
     }
 }

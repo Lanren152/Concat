@@ -28,6 +28,8 @@ schemars = { workspace = true, optional = true }
 # A JSON Schema for every request, generated from the types and their doc
 # comments: what concat-mcp gives an agent for each tool's arguments.
 schema = ["dep:schemars", "concat-host/schema"]
+# Beat This! small0 beat detection for `media.beats`.
+beats = ["concat-speech/beats"]
 
 [dev-dependencies]
 tempfile = "3"

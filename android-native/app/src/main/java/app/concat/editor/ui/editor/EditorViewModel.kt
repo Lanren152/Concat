@@ -1817,40 +1817,61 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
-     * F-W8: One-tap beat marker generation from `media.peaks` on the selected
-     * audio/video clip. Replaces previous "卡点 " markers in one undo step while
-     * preserving manual markers.
+     * F-W8: One-tap beat marker generation on the selected audio/video clip.
+     * Uses neural Beat This! small0 (`media.beats`) when enabled in the engine,
+     * and falls back seamlessly to waveform onset detection (`media.peaks`).
+     * Replaces previous "卡点 " markers in one undo step while preserving manual markers.
      */
-    fun autoBeatMarkers(sensitivity: Int = 1, onDone: () -> Unit = {}) {
-        val view = _ui.value.view ?: return onDone()
-        val clip = selectedClip() ?: return onDone()
-        // P1-8: Curved speed clips cannot map source peaks linearly onto timeline time.
+    fun autoBeatMarkers(sensitivity: Int = 1, onDone: (Double?) -> Unit = {}) {
+        val view = _ui.value.view ?: return onDone(null)
+        val clip = selectedClip() ?: return onDone(null)
+        // P1-8: Curved speed clips cannot map source beats linearly onto timeline time.
         if (clip.speedCurve.isNotEmpty()) {
             say("变速曲线片段暂不支持自动卡点，请先切回匀速。")
-            return onDone()
+            return onDone(null)
         }
         val file = view.mediaOf(clip)?.path
         if (file.isNullOrBlank()) {
             say("这个片段没有可分析的音频。")
-            return onDone()
+            return onDone(null)
         }
+        val speed = clip.speed.takeIf { it > 0.0 } ?: 1.0
         viewModelScope.launch {
+            var detectedTempo: Double? = null
             try {
-                val peaks = withContext(Dispatchers.IO) {
-                    runCatching { api.mediaPeaks(path, file, perSecond = 20) }.getOrNull()
+                val neural = withContext(Dispatchers.IO) {
+                    runCatching { api.mediaBeats(path, file, clip.audioStream) }.getOrNull()
                 }
-                if (peaks == null) {
-                    say("没有读取到这段音频的波形。")
-                    return@launch
+                val markers: List<Pair<Double, String>> = if (neural != null) {
+                    detectedTempo = neural.tempo?.let { it * speed }
+                    val selected = AudioAssist.selectNeuralBeats(
+                        beats = neural.beats,
+                        sourceStart = clip.sourceStart,
+                        clipDuration = clip.duration,
+                        speed = speed,
+                        sensitivity = sensitivity,
+                    )
+                    selected.mapIndexed { idx, (at, downbeat) ->
+                        val label = if (downbeat && sensitivity != 0) "卡点 ${idx + 1} · 重拍" else "卡点 ${idx + 1}"
+                        at to label
+                    }
+                } else {
+                    val peaks = withContext(Dispatchers.IO) {
+                        runCatching { api.mediaPeaks(path, file, perSecond = 20) }.getOrNull()
+                    }
+                    if (peaks == null) {
+                        say("没有读取到这段音频的波形。")
+                        return@launch
+                    }
+                    AudioAssist.detectBeats(
+                        peaks = peaks,
+                        sourceStart = clip.sourceStart,
+                        clipDuration = clip.duration,
+                        speed = speed,
+                        sensitivity = sensitivity,
+                    ).mapIndexed { idx, at -> at to "卡点 ${idx + 1}" }
                 }
-                val beats = AudioAssist.detectBeats(
-                    peaks = peaks,
-                    sourceStart = clip.sourceStart,
-                    clipDuration = clip.duration,
-                    speed = clip.speed.takeIf { it > 0.0 } ?: 1.0,
-                    sensitivity = sensitivity,
-                )
-                if (beats.isEmpty()) {
+                if (markers.isEmpty()) {
                     say("没有检测到明显鼓点，可以调高灵敏度再试。")
                     return@launch
                 }
@@ -1858,17 +1879,18 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     clip.markers.filter { it.name.startsWith("卡点") }.forEach { old ->
                         add(Commands.removeMarker(clip.id, old.id))
                     }
-                    beats.forEachIndexed { idx, at ->
-                        add(Commands.addMarker(clip.id, at, "卡点 ${idx + 1}"))
+                    for ((at, label) in markers) {
+                        add(Commands.addMarker(clip.id, at, label))
                     }
                 }
+                val tempoNote = detectedTempo?.let { "（约 ${it.toInt()} BPM）" }.orEmpty()
                 change("自动卡点") {
                     apply(Commands.batch(cmds)).also {
-                        say("已打好 ${beats.size} 个音乐卡点，一步撤销。")
+                        say("已打好 ${markers.size} 个音乐卡点$tempoNote，一步撤销。")
                     }
                 }
             } finally {
-                onDone()
+                onDone(detectedTempo)
             }
         }
     }

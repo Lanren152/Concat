@@ -94,6 +94,7 @@ class FakeEngineBridge(context: Context) : EngineBridge {
         "project.setVideo" -> session(request).let { session -> edit(session) { setVideo(session, request.getJSONObject("video")) } }
         "media.filmstrip" -> FakePictures.filmstrip(request)
         "media.peaks" -> FakePictures.peaks(request, mediaDuration(request.getString("file")))
+        "media.beats" -> fakeBeats(mediaDuration(request.getString("file")))
         "preview.frame" -> previewFrame(request)
         "project.cover" -> projectCover(request)
         "project.close" -> {
@@ -186,6 +187,24 @@ class FakeEngineBridge(context: Context) : EngineBridge {
         } catch (_: Exception) {
             5.0
         }
+    }
+
+    /** Synthetic 120 BPM beat grid for the in-memory fake engine (`media.beats`). */
+    private fun fakeBeats(duration: Double): JSONObject {
+        val list = JSONArray()
+        var idx = 0
+        var t = 0.5
+        while (t < duration - 0.05) {
+            list.put(
+                JSONObject()
+                    .put("time", t)
+                    .put("confidence", 0.92)
+                    .put("downbeat", idx % 4 == 0),
+            )
+            t += 0.5
+            idx++
+        }
+        return JSONObject().put("beats", list).put("tempo", 120.0).put("seconds", duration)
     }
 
     /** The placeholder picture at an instant: what the preview paints, as a PNG. */

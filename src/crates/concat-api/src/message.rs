@@ -362,6 +362,19 @@ pub enum Request {
         #[serde(default)]
         per_second: Option<f32>,
     },
+    /// Beat and downbeat positions detected in a file's sound by Beat This!
+    /// Cached in the project's folder when `path` names an open project.
+    #[serde(rename = "media.beats")]
+    MediaBeats {
+        /// The open project whose cache keeps the beats, if any.
+        #[serde(default)]
+        path: Option<String>,
+        /// The file.
+        file: String,
+        /// Which of its sound streams, by index; the first when absent.
+        #[serde(default)]
+        stream: Option<u32>,
+    },
     /// The project's cover as a PNG: the picture `edit.apply` `setCover`
     /// chose, the frame it names, or with none a frame early in the edit.
     /// What a projects screen's card and a phone's cover square show.
@@ -745,6 +758,34 @@ pub enum Reply {
     Bounds(Vec<ClipBounds>),
     /// [`Request::MediaPeaks`].
     Peaks(PeaksInfo),
+    /// [`Request::MediaBeats`].
+    Beats(BeatsInfo),
+}
+
+/// One detected musical beat from [`Request::MediaBeats`].
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeatPoint {
+    /// Seconds from the start of the audio stream.
+    pub time: f64,
+    /// Model confidence in 0.5..=1.0.
+    pub confidence: f32,
+    /// True when this beat starts a musical bar (downbeat).
+    pub downbeat: bool,
+}
+
+/// [`Request::MediaBeats`]: beat positions and estimated tempo for an audio stream.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeatsInfo {
+    /// Detected beats in ascending time order.
+    pub beats: Vec<BeatPoint>,
+    /// Estimated tempo in BPM, or null when fewer than two beats were found.
+    pub tempo: Option<f64>,
+    /// Analysed audio duration in seconds.
+    pub seconds: f64,
 }
 
 /// [`Request::ProjectMedia`]: the files a project's document refers to.

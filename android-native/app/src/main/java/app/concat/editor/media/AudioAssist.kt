@@ -3,6 +3,7 @@
 
 package app.concat.editor.media
 
+import app.concat.editor.api.BeatPoint
 import app.concat.editor.api.Peaks
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -214,6 +215,51 @@ object AudioAssist {
                 .take(maxMarkers)
                 .map { it.first }
                 .sorted()
+        }
+    }
+
+    /**
+     * Maps neural Beat This! detections onto a clip's timeline span and filters
+     * by density:
+     * - 0 (bar / downbeats): downbeats only (falls back to every 2nd beat if none).
+     * - 1 (standard): every second beat when dense (median gap < 0.45s), else all beats.
+     * - 2 (all beats): every detected beat.
+     */
+    fun selectNeuralBeats(
+        beats: List<BeatPoint>,
+        sourceStart: Double,
+        clipDuration: Double,
+        speed: Double = 1.0,
+        sensitivity: Int = 1,
+        maxMarkers: Int = 240,
+    ): List<Pair<Double, Boolean>> {
+        if (beats.isEmpty() || clipDuration <= 0.1 || speed <= 0.0) return emptyList()
+        val from = sourceStart.coerceAtLeast(0.0)
+        val inClip = beats.mapNotNull { b ->
+            val at = (b.time - from) / speed
+            if (at >= 0.05 && at <= clipDuration - 0.05) Triple(at, b.downbeat, b.confidence) else null
+        }.sortedBy { it.first }
+        if (inClip.isEmpty()) return emptyList()
+        val picked = when (sensitivity.coerceIn(0, 2)) {
+            0 -> {
+                val bars = inClip.filter { it.second }
+                bars.ifEmpty { inClip.filterIndexed { i, _ -> i % 2 == 0 } }
+            }
+            1 -> {
+                val gaps = inClip.zipWithNext { a, b -> b.first - a.first }.sorted()
+                val medianGap = gaps.getOrNull(gaps.size / 2) ?: 0.6
+                if (medianGap < 0.45) inClip.filterIndexed { i, _ -> i % 2 == 0 } else inClip
+            }
+            else -> inClip
+        }
+        return if (picked.size <= maxMarkers) {
+            picked.map { it.first to it.second }
+        } else {
+            val stride = picked.size.toDouble() / maxMarkers
+            (0 until maxMarkers).map { i ->
+                val item = picked[(i * stride).toInt().coerceIn(0, picked.lastIndex)]
+                item.first to item.second
+            }
         }
     }
 

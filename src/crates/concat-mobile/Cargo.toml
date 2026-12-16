@@ -14,13 +14,13 @@ description = "Spike: the engine behind a native phone shell (Kotlin + Compose),
 crate-type = ["cdylib"]
 
 [dependencies]
-concat-api.workspace = true
+concat-api = { workspace = true, features = ["beats"] }
 concat-core.workspace = true
 concat-host = { workspace = true, features = ["gpu"] }
 concat-doc.workspace = true
 concat-export.workspace = true
 concat-media.workspace = true
-concat-speech.workspace = true
+concat-speech = { workspace = true, features = ["beats"] }
 uniffi = "=0.32.2"
 thiserror.workspace = true
 log = "0.4"

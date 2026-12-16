@@ -13,8 +13,8 @@ use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Map, Value, json};
 
 use crate::message::{
-    API_VERSION, ApiError, ClipBounds, Done, ErrorCode, Event, JobStatus, ModelsInfo, PackageInfo,
-    PeaksInfo, Picture, Request, ShapeCard, SoundFile, Started, VersionInfo, Written,
+    API_VERSION, ApiError, BeatsInfo, ClipBounds, Done, ErrorCode, Event, JobStatus, ModelsInfo,
+    PackageInfo, PeaksInfo, Picture, Request, ShapeCard, SoundFile, Started, VersionInfo, Written,
 };
 
 /// Where the published document lives: the website (ConcatApp/website)
@@ -102,6 +102,7 @@ fn reply_schema(method: &str, generator: &mut SchemaGenerator) -> Option<Value> 
         "clips.bounds" => of::<Vec<ClipBounds>>(generator),
         "media.filmstrip" | "cutout.mask" => of::<Picture>(generator),
         "media.peaks" => of::<PeaksInfo>(generator),
+        "media.beats" => of::<BeatsInfo>(generator),
         "export.status" => of::<JobStatus>(generator),
         "preview.frame" => json!({
             "description": "The file written when the request names an `output`; the picture itself when it does not.",

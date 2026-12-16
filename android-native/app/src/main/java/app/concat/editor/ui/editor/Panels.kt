@@ -588,10 +588,11 @@ fun MarkersPanel(
     onRemove: (ClipMarker) -> Unit,
     onClear: () -> Unit,
     onClose: () -> Unit,
-    onAutoBeats: (Int, () -> Unit) -> Unit = { _, done -> done() },
+    onAutoBeats: (Int, (Double?) -> Unit) -> Unit = { _, done -> done(null) },
 ) {
     var sensitivity by remember(clip.id) { mutableIntStateOf(1) }
     var beatBusy by remember(clip.id) { mutableStateOf(false) }
+    var tempoBpm by remember(clip.id) { mutableStateOf<Double?>(null) }
     val sortedMarkers = remember(clip.markers) { clip.markers.sortedBy { it.at } }
     ToolPanel("标记与卡点", onClose = onClose, scroll = false) {
         LazyColumn(
@@ -600,8 +601,9 @@ fun MarkersPanel(
         ) {
             item(key = "header") {
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    val bpmNote = tempoBpm?.let { " · 约 ${it.roundToInt()} BPM" }.orEmpty()
                     Text(
-                        if (sortedMarkers.isEmpty()) "还没有标记。" else "共 ${sortedMarkers.size} 个标记。",
+                        if (sortedMarkers.isEmpty()) "还没有标记。" else "共 ${sortedMarkers.size} 个标记$bpmNote。",
                         style = ConcatType.body,
                         color = ConcatColors.fg,
                     )
@@ -620,14 +622,17 @@ fun MarkersPanel(
                         SegmentedControl(
                             options = listOf(0, 1, 2),
                             selected = sensitivity,
-                            label = { when (it) { 0 -> "稀疏重拍"; 2 -> "密集鼓点"; else -> "标准节奏" } },
+                            label = { when (it) { 0 -> "小节重拍"; 2 -> "全部鼓点"; else -> "标准节拍" } },
                             onSelect = { sensitivity = it },
                         )
                         AccentButton(
-                            if (beatBusy) "正在检测鼓点…" else "一键自动卡点打标记",
+                            if (beatBusy) "正在分析节拍…" else "一键自动卡点打标记",
                             onClick = {
                                 beatBusy = true
-                                onAutoBeats(sensitivity) { beatBusy = false }
+                                onAutoBeats(sensitivity) { bpm ->
+                                    if (bpm != null) tempoBpm = bpm
+                                    beatBusy = false
+                                }
                             },
                             enabled = !beatBusy,
                             height = 44.dp,

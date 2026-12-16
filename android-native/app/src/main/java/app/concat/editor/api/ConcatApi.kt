@@ -16,6 +16,12 @@ import java.io.File
 /** A file's sound outline: `media.peaks`. */
 class Peaks(val min: FloatArray, val max: FloatArray, val perSecond: Float)
 
+/** One detected musical beat from `media.beats` (Beat This! small0). */
+data class BeatPoint(val time: Double, val confidence: Float, val downbeat: Boolean)
+
+/** `media.beats` result: beat times, optional BPM tempo, and analysed duration. */
+data class BeatsInfo(val beats: List<BeatPoint>, val tempo: Double?, val seconds: Double)
+
 /** A refusal from the API: its `code` ("refused", "notOpen", ...) and a Chinese sentence to show. */
 class ApiException(val code: String, override val message: String) : Exception(message)
 
@@ -216,6 +222,31 @@ class ConcatApi(val engine: EngineBridge) {
             return FloatArray(array.length()) { array.optDouble(it).toFloat() }
         }
         return Peaks(floats("min"), floats("max"), reply.optDouble("perSecond", perSecond.toDouble()).toFloat())
+    }
+
+    /** `media.beats`: Beat This! small0 musical beats & downbeats for [file]. */
+    suspend fun mediaBeats(path: String?, file: String, stream: Int? = null): BeatsInfo {
+        val reply = request(
+            method("media.beats")
+                .put("path", path ?: JSONObject.NULL)
+                .put("file", file)
+                .put("stream", stream ?: JSONObject.NULL),
+        ) as JSONObject
+        val arr = reply.optJSONArray("beats")
+        val beats = if (arr == null) {
+            emptyList()
+        } else {
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                BeatPoint(
+                    time = obj.optDouble("time", 0.0),
+                    confidence = obj.optDouble("confidence", 0.0).toFloat(),
+                    downbeat = obj.optBoolean("downbeat", false),
+                )
+            }
+        }
+        val tempo = if (reply.isNull("tempo")) null else reply.optDouble("tempo").takeIf { !it.isNaN() && it > 0.0 }
+        return BeatsInfo(beats, tempo, reply.optDouble("seconds", 0.0))
     }
 
     /** `preview.frame`: the true frame at [time], written to [output] as a PNG. */
