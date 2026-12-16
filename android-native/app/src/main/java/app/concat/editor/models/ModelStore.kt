@@ -12,11 +12,13 @@ import app.concat.editor.api.errorMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /** How far one model's download is. */
 data class ModelDownload(val received: Long, val total: Long, val unpacking: Boolean) {
@@ -40,6 +42,7 @@ data class ModelsState(
 class ModelStore(private val context: Context, private val api: ConcatApi, private val scope: CoroutineScope) {
     private val _state = MutableStateFlow(ModelsState())
     val state: StateFlow<ModelsState> = _state
+    private val localJobs = ConcurrentHashMap<String, Job>()
 
     init {
         scope.launch { api.rawEvents.collect(::handle) }
@@ -100,7 +103,7 @@ class ModelStore(private val context: Context, private val api: ConcatApi, priva
     }
 
     private fun downloadLocal(local: SherpaModel, model: ModelInfo) {
-        scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO) {
             try {
                 SherpaModels.install(context, local) { received, total, unpacking ->
                     _state.update {
@@ -110,11 +113,26 @@ class ModelStore(private val context: Context, private val api: ConcatApi, priva
                 _state.update { it.copy(downloads = it.downloads - model.id) }
                 refresh()
             } catch (error: CancellationException) {
+                _state.update { it.copy(downloads = it.downloads - model.id) }
                 throw error
+            } catch (_: InterruptedException) {
+                _state.update { it.copy(downloads = it.downloads - model.id) }
             } catch (error: Exception) {
                 Log.w(TAG, "could not install ${model.id}", error)
                 _state.update { it.copy(downloads = it.downloads - model.id, error = error.message ?: "模型下载失败。") }
+            } finally {
+                localJobs.remove(model.id)
             }
+        }
+        localJobs[model.id] = job
+    }
+
+    /** Cancels an active local Sherpa model download and clears its progress entry. */
+    fun cancelDownload(modelId: String) {
+        val job = localJobs.remove(modelId)
+        job?.cancel()
+        if (job != null) {
+            _state.update { it.copy(downloads = it.downloads - modelId) }
         }
     }
 

@@ -375,15 +375,13 @@ data class ModelInfo(
 ) {
     /** The engine names its models in English; the phone says them in Chinese. */
     val localLabel: String
-        get() = when (id) {
+        get() = app.concat.editor.models.SherpaModels.find(id)?.label ?: when (id) {
             "tiny.en" -> "微型（英文）"
             "tiny" -> "微型（多语言）"
             "base.en" -> "基础（英文）"
             "base" -> "基础（多语言）"
             "small.en" -> "小型（英文）"
             "small" -> "小型（多语言）"
-            "sensevoice" -> "SenseVoice 中文增强"
-            "qwen3-asr" -> "Qwen3-ASR 高精度"
             "system-voice" -> "手机语音"
             "chatterbox-turbo-q8" -> "录音室语音"
             "kokoro", "kokoro-82m-v1.0" -> "多音色"
@@ -391,15 +389,13 @@ data class ModelInfo(
         }
 
     val localBlurb: String
-        get() = when (id) {
+        get() = app.concat.editor.models.SherpaModels.find(id)?.blurb ?: when (id) {
             "tiny.en" -> "最快草稿，人名和标点容易出错。"
             "tiny" -> "最快草稿，支持任意语言。"
             "base.en" -> "速度与质量较平衡，约为实时的 10 倍。"
             "base" -> "质量更稳，支持任意语言。"
             "small.en" -> "措辞明显更好，但慢几倍。"
             "small" -> "内置模型里质量最好，支持任意语言。"
-            "sensevoice" -> "中英日韩粤，中文最准，约为实时的十六倍。约 238 MB 下载。"
-            "qwen3-asr" -> "三十多种语言与汉语方言，最准但较慢。约 986 MB 下载。"
             "system-voice" -> "用手机自带的语音，立即可用，无需下载。"
             "chatterbox-turbo-q8" -> "最接近录音室；可用内置音色或你自己的声音样本。英文，较慢，约 1 GB。"
             "kokoro", "kokoro-82m-v1.0" -> "54 种音色，其中 8 种中文。离线合成，随包内置。"
@@ -408,13 +404,15 @@ data class ModelInfo(
 
     /** The language codes this recogniser takes, or null where whisper's full list applies. */
     val languages: List<String>?
-        get() = when (id) {
-            "sensevoice" -> listOf("zh", "yue", "en", "ja", "ko")
-            else -> null
-        }
+        get() = app.concat.editor.models.SherpaModels.find(id)?.languages?.takeIf { it.isNotEmpty() }
 
-    /** Whether a language choice changes anything; Qwen3-ASR hears the language itself. */
-    val languageHint: Boolean get() = id != "qwen3-asr"
+    /** Whether a language choice changes anything; auto-detect models ignore hints. */
+    val languageHint: Boolean
+        get() = app.concat.editor.models.SherpaModels.find(id)?.languageHint ?: true
+
+    /** Whether this recogniser emits reliable word/token timestamps for word-level talk-cut. */
+    val hasWordTimestamps: Boolean
+        get() = app.concat.editor.models.SherpaModels.find(id)?.hasWordTimestamps ?: true
 
     companion object {
         fun from(json: JSONObject) = ModelInfo(

@@ -823,7 +823,7 @@ fun EditorScreen(
                             label = if (dl.unpacking) "模型解压中$extra" else "模型下载中$extra",
                             fraction = if (dl.unpacking) null else dl.fraction.coerceIn(0f, 1f),
                             onOpen = onOpenSettings,
-                            onCancel = null,
+                            onCancel = if (dl.unpacking) null else ({ model.models.cancelDownload(active.key) }),
                         ),
                     )
                 }

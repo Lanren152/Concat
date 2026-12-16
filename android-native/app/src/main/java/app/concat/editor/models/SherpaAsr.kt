@@ -8,12 +8,14 @@ import android.util.Log
 import app.concat.editor.api.CaptionSegment
 import app.concat.editor.api.CaptionWord
 import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineFireRedAsrCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizerResult
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
@@ -53,7 +55,7 @@ class SherpaAsr(private val context: Context) {
         val dir = SherpaModels.dir(context, model)
         val vadFile = SherpaModels.vad(context)
 
-        val needsLoad = loadedKey != key(modelId, language) || recognizer == null
+        val needsLoad = loadedKey != key(model, language) || recognizer == null
         if (needsLoad && !onProgress("加载模型", 0f)) throw CancellationException()
         val hearer = recognizer(model, dir, language)
 
@@ -101,19 +103,29 @@ class SherpaAsr(private val context: Context) {
         loadedKey = null
     }
 
-    private fun key(id: String, language: String?): String =
-        if (id == SherpaModels.SENSEVOICE) "$id:${language ?: "auto"}" else id
+    private fun key(model: SherpaModel, language: String?): String =
+        if (model.languageHint) "${model.id}:${language ?: "auto"}" else model.id
+
+    private fun threadsFor(arch: AsrArch): Int {
+        val cores = Runtime.getRuntime().availableProcessors()
+        val highMem = SherpaModels.deviceRamGb(context) >= 7
+        return when (arch) {
+            AsrArch.Qwen3 -> if (cores >= 8 && highMem) 4 else 3
+            AsrArch.FireRedCtc, AsrArch.Transducer -> if (cores >= 8 && highMem) 4 else cores.coerceIn(2, 3)
+            AsrArch.SenseVoice -> if (cores >= 8 && highMem) 4 else cores.coerceIn(2, 4)
+        }
+    }
 
     private fun recognizer(model: SherpaModel, dir: File, language: String?): OfflineRecognizer {
-        val wanted = key(model.id, language)
+        val wanted = key(model, language)
         recognizer?.let { if (loadedKey == wanted) return it }
         recognizer?.release()
         recognizer = null
         loadedKey = null
 
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-        val config = when (model.id) {
-            SherpaModels.SENSEVOICE -> OfflineRecognizerConfig(
+        val threads = threadsFor(model.arch)
+        val config = when (model.arch) {
+            AsrArch.SenseVoice -> OfflineRecognizerConfig(
                 featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
                 modelConfig = OfflineModelConfig(
                     senseVoice = OfflineSenseVoiceModelConfig(
@@ -126,7 +138,18 @@ class SherpaAsr(private val context: Context) {
                     provider = "cpu",
                 ),
             )
-            SherpaModels.QWEN3 -> OfflineRecognizerConfig(
+            AsrArch.FireRedCtc -> OfflineRecognizerConfig(
+                featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+                modelConfig = OfflineModelConfig(
+                    fireRedAsrCtc = OfflineFireRedAsrCtcModelConfig(
+                        model = File(dir, "model.int8.onnx").absolutePath,
+                    ),
+                    tokens = File(dir, "tokens.txt").absolutePath,
+                    numThreads = threads,
+                    provider = "cpu",
+                ),
+            )
+            AsrArch.Qwen3 -> OfflineRecognizerConfig(
                 featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
                 modelConfig = OfflineModelConfig(
                     qwen3Asr = OfflineQwen3AsrModelConfig(
@@ -137,11 +160,24 @@ class SherpaAsr(private val context: Context) {
                         maxTotalLen = 512,
                         maxNewTokens = 128,
                     ),
-                    numThreads = 3,
+                    numThreads = threads,
                     provider = "cpu",
                 ),
             )
-            else -> throw IllegalArgumentException("未知的语音模型：${model.id}")
+            AsrArch.Transducer -> OfflineRecognizerConfig(
+                featConfig = FeatureConfig(sampleRate = 16000, featureDim = 128),
+                modelConfig = OfflineModelConfig(
+                    transducer = OfflineTransducerModelConfig(
+                        encoder = File(dir, "encoder.int8.onnx").absolutePath,
+                        decoder = File(dir, "decoder.int8.onnx").absolutePath,
+                        joiner = File(dir, "joiner.int8.onnx").absolutePath,
+                    ),
+                    tokens = File(dir, "tokens.txt").absolutePath,
+                    modelType = "nemo_transducer",
+                    numThreads = threads,
+                    provider = "cpu",
+                ),
+            )
         }
         val created = try {
             OfflineRecognizer(config = config)
@@ -307,10 +343,10 @@ class SherpaAsr(private val context: Context) {
             if (token.startsWith("<|")) null else token.replace('▁', ' ') to (start + times[i])
         }
         if (raw.isEmpty()) return emptyList()
-        // Trust the word times only if the tokens spell what was heard.
+        // Trust the word times only if the tokens spell what was heard (case-insensitive for English BPE/SentencePiece).
         val spelled = raw.joinToString("") { it.first }
-        if (spelled.filter { it.isLetterOrDigit() || it.code > 127 } !=
-            heard.text.filter { it.isLetterOrDigit() || it.code > 127 }
+        if (!spelled.filter { it.isLetterOrDigit() || it.code > 127 }
+                .equals(heard.text.filter { it.isLetterOrDigit() || it.code > 127 }, ignoreCase = true)
         ) {
             return emptyList()
         }

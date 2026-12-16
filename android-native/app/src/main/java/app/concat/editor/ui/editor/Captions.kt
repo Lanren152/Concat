@@ -581,7 +581,7 @@ fun CaptionsSheet(
     }
     LaunchedEffect(models.info.transcribers) {
         if (ui.model == null || models.info.transcribers.none { it.id == ui.model && it.downloaded }) {
-            models.info.transcribers.firstOrNull { it.downloaded }?.let { captions.chooseModel(it.id) }
+            SherpaModels.preferredInstalled(context, models.info.transcribers)?.let { captions.chooseModel(it.id) }
         }
     }
     LaunchedEffect(ui.model, models.info.transcribers) {

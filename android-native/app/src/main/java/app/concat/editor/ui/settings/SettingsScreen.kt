@@ -272,11 +272,23 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             item { BehaviorSection() }
             item { Heading("字幕模型") }
             items(models.info.transcribers, key = { "t-${it.id}" }) { info ->
-                ModelRow(info, models.downloads[info.id]?.fraction, onDownload = { model.models.download(info) }, onDelete = { deleting = info })
+                ModelRow(
+                    info,
+                    models.downloads[info.id]?.fraction,
+                    onDownload = { model.models.download(info) },
+                    onCancel = { model.models.cancelDownload(info.id) },
+                    onDelete = { deleting = info },
+                )
             }
             item { Heading("朗读模型") }
             items(models.info.speech, key = { "s-${it.id}" }) { info ->
-                ModelRow(info, models.downloads[info.id]?.fraction, onDownload = { model.models.download(info) }, onDelete = { deleting = info })
+                ModelRow(
+                    info,
+                    models.downloads[info.id]?.fraction,
+                    onDownload = { model.models.download(info) },
+                    onCancel = { model.models.cancelDownload(info.id) },
+                    onDelete = { deleting = info },
+                )
             }
             if (!models.loaded) item { Text("加载中…", color = ConcatColors.fgMuted, style = ConcatType.caption) }
             item { Heading("云端语音（小米 MiMo）") }
@@ -570,20 +582,29 @@ private fun About(label: String, value: String) {
 }
 
 @Composable
-private fun ModelRow(info: ModelInfo, progress: Float?, onDownload: () -> Unit, onDelete: () -> Unit) {
+private fun ModelRow(
+    info: ModelInfo,
+    progress: Float?,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.lg))
             .background(ConcatColors.dockSurface)
             .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.lg))
             .padding(Spacing.md),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             Column(Modifier.weight(1f)) {
                 Text(info.localLabel, color = ConcatColors.fgHot, style = ConcatType.body.copy(fontWeight = FontWeight.Medium))
                 ModelFacts(info)
             }
             when {
-                progress != null -> Text("${(progress * 100).toInt()}%", color = ConcatColors.accent, style = ConcatType.timecode)
+                progress != null -> {
+                    Text("${(progress * 100).toInt()}%", color = ConcatColors.accent, style = ConcatType.timecode)
+                    OutlinedButton(onClick = onCancel) { Text("取消") }
+                }
                 info.downloaded && info.sizeBytes > 0 -> OutlinedButton(onClick = onDelete) { Text("删除") }
                 info.downloaded -> Text("已就绪", color = ConcatColors.fgMuted, style = ConcatType.caption)
                 else -> OutlinedButton(onClick = onDownload) { Text("下载") }

@@ -118,6 +118,8 @@ data class TalkCutUi(
     val pauses: List<PauseMark> = emptyList(),
     val markedPauses: Set<Int> = emptySet(),
     val skippedClips: Int = 0,
+    /** False when the transcript came from a sentence-only model (e.g. Qwen3-ASR) without exact word times. */
+    val wordLevel: Boolean = true,
 )
 
 /**
@@ -278,8 +280,9 @@ class TalkCutViewModel(application: Application, private val path: String) : And
                     _ui.update { it.copy(step = TalkStep.Setup, stage = "", fraction = 0f, error = message) }
                     return@launch
                 }
-                val filler = TalkCut.fillers(words)
-                val repeat = TalkCut.repeats(words)
+                val wordLevel = model.hasWordTimestamps
+                val filler = if (wordLevel) TalkCut.fillers(words) else emptySet()
+                val repeat = if (wordLevel) TalkCut.repeats(words) else emptySet()
                 val pauses = TalkCut.pauses(words, now.minPause, now.keep)
                 _ui.update {
                     it.copy(
@@ -293,6 +296,7 @@ class TalkCutViewModel(application: Application, private val path: String) : And
                         repeat = repeat,
                         marked = filler + repeat,
                         pauses = pauses,
+                        wordLevel = wordLevel,
                         markedPauses = pauses.indices.toSet(),
                         skippedClips = skipped,
                     )
@@ -412,10 +416,17 @@ fun TalkCutSheet(
             talk.setWhole(whole)
         }
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val orderedTranscribers = remember(models.info.transcribers) {
+        models.info.transcribers.sortedByDescending { it.hasWordTimestamps }
+    }
     LaunchedEffect(Unit) { store.refresh() }
     LaunchedEffect(Unit, models.info.transcribers) {
         val wanted = ui.model?.takeIf { id -> models.info.transcribers.any { it.id == id && it.downloaded } }
-        if (wanted == null) models.info.transcribers.firstOrNull { it.downloaded }?.let { talk.setModel(it.id) }
+        if (wanted == null) {
+            SherpaModels.preferredInstalled(context, models.info.transcribers, requireWordTimestamps = true)
+                ?.let { talk.setModel(it.id) }
+        }
     }
     val transcriptSpans = remember(ui.words, ui.marked, ui.pauses, ui.markedPauses) {
         if (ui.step == TalkStep.Ready) TalkCut.spans(ui.words, ui.marked, ui.pauses, ui.markedPauses) else emptyList()
@@ -515,7 +526,7 @@ fun TalkCutSheet(
                     0 -> SoundPauses(talk, ui, onlyClip, fps)
                     else -> TranscriptMode(
                         talk, ui, onlyClip, fps,
-                        models.info.transcribers, models.downloads, store::download,
+                        orderedTranscribers, models.downloads, store::download,
                         transcriptSpans, transcriptSaved,
                     )
                 }
@@ -700,6 +711,14 @@ private fun ColumnScope.TranscriptMode(
                 }
                 SectionLabel("语音模型")
                 ModelPicker(transcribers, ui.model, downloads, { talk.setModel(it.id) }, onDownload)
+                val pickedModel = transcribers.firstOrNull { it.id == ui.model }
+                if (pickedModel != null && !pickedModel.hasWordTimestamps) {
+                    Text(
+                        "该模型无逐字时间，仅支持整句与停顿剪除；删单个水词建议选 FireRed v2 或 SenseVoice。",
+                        style = ConcatType.caption,
+                        color = ConcatColors.warn,
+                    )
+                }
                 Text(
                     "把主轨说话转成文稿，只用于勾选水词、重复与停顿；不生成字幕轨。",
                     style = ConcatType.caption,
@@ -743,12 +762,21 @@ private fun ColumnScope.TranscriptMode(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                ToggleChip("水词 ${ui.filler.size}", fillerOn, talk::toggleFiller)
-                ToggleChip("重复 ${ui.repeat.size}", repeatOn, talk::toggleRepeat)
+                if (ui.wordLevel) {
+                    ToggleChip("水词 ${ui.filler.size}", fillerOn, talk::toggleFiller)
+                    ToggleChip("重复 ${ui.repeat.size}", repeatOn, talk::toggleRepeat)
+                }
                 ToggleChip("停顿 ${ui.pauses.size}", pausesOn, talk::togglePauses)
                 Box(Modifier.height(40.dp), contentAlignment = Alignment.Center) {
                     TextButton(onClick = talk::clearMarks) { Text("全不选", style = ConcatType.caption) }
                 }
+            }
+            if (!ui.wordLevel) {
+                Text(
+                    "当前模型无逐字时间，已锁定为整句与停顿剪除，避免切偏相邻字。",
+                    color = ConcatColors.warn,
+                    style = ConcatType.caption,
+                )
             }
             if (showPauseParams) {
                 PickRow("最短停顿") {
@@ -800,10 +828,20 @@ private fun ColumnScope.TranscriptMode(
                         }
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                             for (wordIndex in line.first..line.last) {
-                                WordPiece(
-                                    ui.words[wordIndex],
-                                    wordIndex in ui.marked,
-                                ) { talk.toggleWord(wordIndex) }
+                                if (ui.wordLevel) {
+                                    WordPiece(
+                                        ui.words[wordIndex],
+                                        wordIndex in ui.marked,
+                                    ) { talk.toggleWord(wordIndex) }
+                                } else {
+                                    Text(
+                                        ui.words[wordIndex].text,
+                                        color = if (wordIndex in ui.marked) ConcatColors.danger else ConcatColors.fg,
+                                        style = ConcatType.body,
+                                        textDecoration = if (wordIndex in ui.marked) TextDecoration.LineThrough else null,
+                                        modifier = Modifier.padding(vertical = 6.dp).clearAndSetSemantics {},
+                                    )
+                                }
                                 pausesAfter[wordIndex]?.let { pauseIndex ->
                                     PauseChip(
                                         ui.pauses[pauseIndex],
