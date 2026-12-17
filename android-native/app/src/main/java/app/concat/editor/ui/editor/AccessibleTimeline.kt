@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -271,6 +272,19 @@ fun AccessibleTimeline(
     }
     renamingTrack?.let { id ->
         var text by remember(id) { mutableStateOf(aliases[id] ?: "") }
+        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+        LaunchedEffect(id) { runCatching { focus.requestFocus() } }
+        fun commit() {
+            val name = text.trim()
+            if (name.isEmpty()) {
+                prefs.edit().remove("$projectPath=$id").apply()
+                aliases.remove(id)
+            } else {
+                prefs.edit().putString("$projectPath=$id", name).apply()
+                aliases[id] = name
+            }
+            renamingTrack = null
+        }
         AlertDialog(
             onDismissRequest = { renamingTrack = null },
             containerColor = ConcatColors.dialogSurface,
@@ -281,21 +295,12 @@ fun AccessibleTimeline(
                     onValueChange = { text = it },
                     singleLine = true,
                     label = { Text("留空恢复默认") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { commit() }),
+                    modifier = Modifier.focusRequester(focus),
                 )
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    val name = text.trim()
-                    if (name.isEmpty()) {
-                        prefs.edit().remove("$projectPath=$id").apply()
-                        aliases.remove(id)
-                    } else {
-                        prefs.edit().putString("$projectPath=$id", name).apply()
-                        aliases[id] = name
-                    }
-                    renamingTrack = null
-                }) { Text("保存") }
-            },
+            confirmButton = { TextButton(onClick = ::commit) { Text("保存") } },
             dismissButton = { TextButton(onClick = { renamingTrack = null }) { Text("取消") } },
         )
     }
@@ -574,6 +579,17 @@ fun ClipTimingPanel(
         if (customOpen) {
             var text by remember { mutableStateOf(step.toString()) }
             var invalid by remember { mutableStateOf(false) }
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            fun submitStep() {
+                val parsed = text.trim().toDoubleOrNull()
+                if (parsed != null && parsed > 0) {
+                    step = parsed
+                    customOpen = false
+                } else {
+                    invalid = true
+                }
+            }
             AlertDialog(
                 onDismissRequest = { customOpen = false },
                 containerColor = ConcatColors.dialogSurface,
@@ -586,23 +602,16 @@ fun ClipTimingPanel(
                             singleLine = true,
                             isError = invalid,
                             label = { Text("秒数，如 2.5") },
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { submitStep() }),
+                            modifier = Modifier.focusRequester(focus),
                         )
                         if (invalid) {
                             Text("请输入大于 0 的数字，如 0.25 或 2.5。", style = ConcatType.caption, color = ConcatColors.danger)
                         }
                     }
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val parsed = text.trim().toDoubleOrNull()
-                        if (parsed != null && parsed > 0) {
-                            step = parsed
-                            customOpen = false
-                        } else {
-                            invalid = true
-                        }
-                    }) { Text("确定") }
-                },
+                confirmButton = { TextButton(onClick = ::submitStep) { Text("确定") } },
                 dismissButton = { TextButton(onClick = { customOpen = false }) { Text("取消") } },
             )
         }
@@ -663,6 +672,12 @@ fun ClipTimingPanel(
             var text by remember(clip.id) {
                 mutableStateOf(if (clip.name.isNotBlank() && clip.name != view.mediaOf(clip)?.name) clip.name else "")
             }
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            fun commitClipName() {
+                onRenameClip(text)
+                renameOpen = false
+            }
             AlertDialog(
                 onDismissRequest = { renameOpen = false },
                 containerColor = ConcatColors.dialogSurface,
@@ -673,14 +688,12 @@ fun ClipTimingPanel(
                         onValueChange = { text = it },
                         singleLine = true,
                         label = { Text("名称，留空就叫$place") },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { commitClipName() }),
+                        modifier = Modifier.focusRequester(focus),
                     )
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        onRenameClip(text)
-                        renameOpen = false
-                    }) { Text("保存") }
-                },
+                confirmButton = { TextButton(onClick = ::commitClipName) { Text("保存") } },
                 dismissButton = { TextButton(onClick = { renameOpen = false }) { Text("取消") } },
             )
         }

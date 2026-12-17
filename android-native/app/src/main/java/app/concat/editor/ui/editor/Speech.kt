@@ -728,10 +728,10 @@ fun SpeechSheet(
             } else {
                 Text(
                     when (ui.source) {
-                        "cloud" -> "联网 · 按字符计费，文字会发到小米服务器（试听也计费）。"
-                        "embedded" -> "离线 · 不联网，首次使用会自动解包；小甄、云哲为繁体中文。"
-                        "edge" -> "联网 · 免费不用 Key，文字发到微软服务器。"
-                        else -> "本机系统语音 · 不联网，音质取决于手机系统。"
+                        "cloud" -> "联网 · 按字计费"
+                        "embedded" -> "离线"
+                        "edge" -> "联网免费"
+                        else -> "本机系统语音"
                     },
                     color = ConcatColors.fgMuted,
                     style = ConcatType.caption,
@@ -743,6 +743,15 @@ fun SpeechSheet(
                 onValueChange = speech::setText,
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("输入要朗读的内容") },
+                trailingIcon = if (ui.text.isNotEmpty() && !ui.running) ({
+                    app.concat.editor.ui.components.IconAction(
+                        app.concat.editor.ui.icons.ConcatIcons.Close,
+                        "清空文字",
+                        { speech.setText("") },
+                        size = 18.dp,
+                        box = 44.dp,
+                    )
+                }) else null,
                 supportingText = if (ui.text.isNotBlank()) ({
                     Text("共 ${ui.text.trim().length} 字", style = ConcatType.caption, color = ConcatColors.fgMuted)
                 }) else null,
@@ -753,32 +762,35 @@ fun SpeechSheet(
             )
 
             if (ui.running) JobProgress(ui.stage, ui.fraction)
-            if (ui.textClip != null) {
+            if (ui.textClip != null && ui.stale) {
                 Text(
-                    when {
-                        ui.stale -> "文字已修改，现有朗读仍是旧内容，点击底部按钮可重新生成替换。"
-                        ui.linked -> "已关联朗读，换音色后点击底部按钮会直接替换原音频。"
-                        else -> "生成后将在文字下方对齐放入朗读音频。"
-                    },
-                    color = if (ui.stale) ConcatColors.warn else ConcatColors.fgMuted,
+                    "文字已修改，点底部按钮重读替换。",
+                    color = ConcatColors.warn,
                     style = ConcatType.caption,
                 )
             }
 
-            SectionLabel("音色（点选即试听）")
-            if (ui.source == "embedded" && !MsEmbeddedTts.ready(context, MsEmbeddedTts.VOICES.firstOrNull { it.folder == ui.msVoice } ?: MsEmbeddedTts.DEFAULT)) {
-                Text("离线语音首次使用会在本机解包，需要一会儿。", color = ConcatColors.fgMuted, style = ConcatType.caption)
-            }
+            val paidCloud = ui.source == "cloud"
+            SectionLabel(if (paidCloud) "音色" else "音色（点选即试听）")
+            val pickedChoice = choices.firstOrNull { it.selected }
             OptionRow(
                 options = choices,
-                selected = choices.firstOrNull { it.selected },
+                selected = pickedChoice,
                 label = { it.label },
                 onSelect = { choice ->
                     choice.select()
-                    choice.preview()
+                    if (!paidCloud) choice.preview()
                 },
                 enabled = { it.ready },
             )
+            if (paidCloud && pickedChoice != null) {
+                GhostButton(
+                    "试听当前音色（按字计费）",
+                    onClick = pickedChoice.preview,
+                    enabled = pickedChoice.ready,
+                    height = 36.dp,
+                )
+            }
 
             if (ui.source != "cloud") {
                 ValueSlider(

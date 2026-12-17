@@ -597,15 +597,9 @@ private fun ColumnScope.SoundPauses(
             }
         }
         val cuts = ui.soundCuts
-        if (cuts == null) {
-            Text(
-                "直接分析主轨原声静音停顿，无需语音识别，点击底部「检测停顿」立即开始。",
-                style = ConcatType.caption,
-                color = ConcatColors.fgMuted,
-            )
-        } else if (cuts.isEmpty()) {
-            SectionLabel("没有找到够长的停顿。可以展开上方参数调低灵敏度或最短停顿再试。")
-        } else {
+        if (cuts != null && cuts.isEmpty()) {
+            SectionLabel("没有找到够长的停顿，可调整上方参数再试。")
+        } else if (cuts != null) {
             val pickedCuts = cuts.filterIndexed { index, _ -> index in ui.soundPicked }
             val saved = pickedCuts.sumOf { it.second - it.first }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -615,8 +609,14 @@ private fun ColumnScope.SoundPauses(
                     color = ConcatColors.fg,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { talk.pickAllSound(true) }) { Text("全选", style = ConcatType.caption) }
-                TextButton(onClick = { talk.pickAllSound(false) }) { Text("全不选", style = ConcatType.caption) }
+                TextButton(
+                    onClick = { talk.pickAllSound(true) },
+                    modifier = Modifier.semantics { contentDescription = "全选全部停顿" },
+                ) { Text("全选", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
+                TextButton(
+                    onClick = { talk.pickAllSound(false) },
+                    modifier = Modifier.semantics { contentDescription = "取消全选停顿" },
+                ) { Text("全不选", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
             }
             for ((index, cut) in cuts.withIndex()) {
                 CutRow(index, cut, index in ui.soundPicked, fps) { talk.toggleSoundCut(index) }
@@ -631,7 +631,7 @@ private fun ParamSummaryBar(summary: String, expanded: Boolean, onToggle: () -> 
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 42.dp)
+            .heightIn(min = 44.dp)
             .clip(shape)
             .background(ConcatColors.controlWell)
             .border(1.dp, ConcatColors.line, shape)

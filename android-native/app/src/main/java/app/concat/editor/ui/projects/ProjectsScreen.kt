@@ -59,9 +59,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
@@ -424,7 +433,7 @@ fun ProjectsScreen(
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(Modifier.padding(top = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                Text("项目", style = ConcatType.title, color = ConcatColors.fg)
+                Text("项目", style = ConcatType.title, color = ConcatColors.fg, modifier = Modifier.semantics { heading() })
                 if (ui.projects.isNotEmpty()) {
                     Text("  ${ui.projects.size}", style = ConcatType.label, color = ConcatColors.fgDim)
                 }
@@ -472,6 +481,7 @@ fun ProjectsScreen(
                 pickingForTool = null
                 model.createDefault { path -> onOpen(path, null, null) }
             }) else null,
+            videosOnly = tool == "talkcut" || tool == "captions",
             modifier = Modifier.fillMaxSize().safeDrawingPadding(),
         )
     }
@@ -681,12 +691,18 @@ private fun QuickAction(icon: ImageVector, label: String, modifier: Modifier, no
 
 @Composable
 private fun SearchField(query: String, onChange: (String) -> Unit) {
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     BasicTextField(
         value = query,
         onValueChange = onChange,
         singleLine = true,
         textStyle = ConcatType.body.copy(color = ConcatColors.fg),
         cursorBrush = SolidColor(ConcatColors.accent),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+        modifier = Modifier.focusRequester(focus),
         decorationBox = { field ->
             Row(
                 Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(Radii.md)).background(ConcatColors.launchField).padding(horizontal = Spacing.md),
@@ -709,6 +725,18 @@ private fun ProjectTile(card: ProjectCard, onOpen: () -> Unit, onRename: () -> U
     var menu by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val project = card.info
+    val shapeLabel = when {
+        project.width == project.height -> "方形"
+        project.width > project.height -> "横屏"
+        else -> "竖屏"
+    }
+    val spoken = buildString {
+        append(project.name)
+        card.duration?.let { append("，时长 ${app.concat.editor.ui.spokenSeconds(it)}") }
+        append("，$shapeLabel")
+        val opened = openedLabel(project.openedAt)
+        if (opened.isNotBlank()) append("，$opened")
+    }
     Column(
         Modifier.clip(RoundedCornerShape(Radii.lg)).combinedClickable(
             onClick = onOpen,
@@ -717,7 +745,14 @@ private fun ProjectTile(card: ProjectCard, onOpen: () -> Unit, onRename: () -> U
                 menu = true
             },
             onLongClickLabel = "更多",
-        ).semantics { contentDescription = "${project.name}，${project.width}x${project.height}，${openedLabel(project.openedAt)}" },
+        ).semantics {
+            contentDescription = spoken
+            customActions = listOf(
+                CustomAccessibilityAction("重命名") { onRename(); true },
+                CustomAccessibilityAction("复制") { onDuplicate(); true },
+                CustomAccessibilityAction("删除") { onDelete(); true },
+            )
+        },
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(0.92f).clip(RoundedCornerShape(Radii.lg)).background(ConcatColors.launchPanel)) {
             if (card.thumbnail != null) {
@@ -780,11 +815,22 @@ private fun openedLabel(openedAt: Long): String {
 @Composable
 private fun NameDialog(title: String, current: String, action: String, onDismiss: () -> Unit, onDone: (String) -> Unit) {
     var name by remember { mutableStateOf(current) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ConcatColors.dialogSurface,
         title = { Text(title, style = ConcatType.title) },
-        text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (name.isNotBlank()) onDone(name) }),
+                modifier = Modifier.focusRequester(focus),
+            )
+        },
         confirmButton = { TextButton(onClick = { onDone(name) }, enabled = name.isNotBlank()) { Text(action) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )

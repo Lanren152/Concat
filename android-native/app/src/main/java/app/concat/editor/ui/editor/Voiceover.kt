@@ -265,13 +265,12 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
             }
             when (val state = ui.state) {
                 VoiceoverState.Idle -> {
-                    SectionLabel("从麦克风录音，落在当前位置。")
                     Button(
                         onClick = ::begin,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = ConcatColors.danger),
-                        modifier = Modifier.size(84.dp),
-                    ) { Text("录音", style = ConcatType.heading, color = ConcatColors.fgHot) }
+                        modifier = Modifier.size(84.dp).semantics { contentDescription = "开始录音" },
+                    ) { Text("录音", style = ConcatType.heading, color = ConcatColors.fgHot, modifier = Modifier.clearAndSetSemantics {}) }
                 }
                 is VoiceoverState.CountIn -> {
                     Text("${state.seconds}", fontSize = 64.sp, fontWeight = FontWeight.Bold, color = ConcatColors.fgHot, modifier = Modifier.clearAndSetSemantics {
@@ -286,6 +285,7 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
                         color = ConcatColors.danger,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 20.sp,
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = "正在录音，已录 $whole 秒" },
                     )
                     LevelMeter(state.level)
                 }

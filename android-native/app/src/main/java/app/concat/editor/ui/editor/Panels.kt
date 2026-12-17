@@ -1728,11 +1728,16 @@ internal fun CustomColorDialog(
 ) {
     var hex by remember { mutableStateOf(initial) }
     var submittedInvalid by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val normalized = remember(hex) {
         val raw = Presets.normalizeHex(hex)
         if (raw.isNotEmpty() && !raw.startsWith('#')) "#$raw" else raw
     }
     val valid = Regex("^#[0-9a-fA-F]{6}$").matches(normalized)
+    fun submitHex() {
+        if (valid) onConfirm(normalized) else submittedInvalid = true
+    }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ConcatColors.dialogSurface,
@@ -1748,6 +1753,9 @@ internal fun CustomColorDialog(
                     singleLine = true,
                     isError = (hex.isNotEmpty() && !valid) || submittedInvalid,
                     label = { Text("6 位十六进制色值，如 #1A2B3C") },
+                    keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { submitHex() }),
+                    modifier = Modifier.focusRequester(focus),
                 )
                 if ((hex.isNotEmpty() && !valid) || submittedInvalid) {
                     Text(

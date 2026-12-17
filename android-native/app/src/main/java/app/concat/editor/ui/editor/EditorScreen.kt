@@ -1636,6 +1636,17 @@ private fun Transport(
 private fun JumpDialog(current: Double, duration: Double, onDismiss: () -> Unit, onJump: (Double) -> Unit) {
     var text by remember { mutableStateOf(shortTimecode(current)) }
     var invalid by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    fun submit() {
+        val parsed = parseJump(text)
+        if (parsed != null && parsed >= 0.0) {
+            onJump(parsed.coerceIn(0.0, duration))
+            onDismiss()
+        } else {
+            invalid = true
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ConcatColors.dialogSurface,
@@ -1651,6 +1662,9 @@ private fun JumpDialog(current: Double, duration: Double, onDismiss: () -> Unit,
                     singleLine = true,
                     isError = invalid,
                     label = { Text("分:秒 或 秒数") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { submit() }),
+                    modifier = Modifier.focusRequester(focus),
                 )
                 if (invalid) {
                     Text(

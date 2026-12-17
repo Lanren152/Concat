@@ -64,6 +64,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -946,23 +947,70 @@ private fun ColumnScope.CaptionList(
         itemsIndexed(lines, key = { _, clip -> clip.id }) { index, clip ->
             val now = index == current
             val link = links[clip.id]
+            val lineContent = clip.text?.optString("content") ?: clip.name
+            val staleRead = link != null && link.text != lineContent
+            val spokenLine = buildString {
+                append("第 ${index + 1} 句，${timecode(clip.start, fps)}，$lineContent")
+                if (staleRead) append("，朗读还是旧文字")
+            }
             Column(
                 Modifier.fillMaxWidth()
                     .background(if (now) ConcatColors.selectedChipBg else ConcatColors.controlWell, RoundedCornerShape(10.dp))
                     .border(1.dp, if (now) ConcatColors.selectedChipBorder else ConcatColors.line, RoundedCornerShape(10.dp))
-                    .clickable { if (editing != clip.id) onJump(clip) }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "${index + 1}",
-                        color = if (now) ConcatColors.accent else ConcatColors.fgMuted,
-                        style = ConcatType.caption,
-                        modifier = Modifier.width(22.dp),
-                    )
-                    Text(timecode(clip.start, fps), color = ConcatColors.fgMuted, style = ConcatType.timecode)
-                    Spacer(Modifier.weight(1f))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clickable(enabled = editing != clip.id, role = Role.Button) { onJump(clip) }
+                            .semantics {
+                                contentDescription = spokenLine
+                                if (now) stateDescription = "当前播放"
+                                if (editing != clip.id) {
+                                    customActions = listOf(
+                                        androidx.compose.ui.semantics.CustomAccessibilityAction("改字") { onEdit(clip); true },
+                                        androidx.compose.ui.semantics.CustomAccessibilityAction("调时间") { onTiming(clip); true },
+                                        androidx.compose.ui.semantics.CustomAccessibilityAction(if (link != null) "重读这句" else "朗读这句") { onReread(clip); true },
+                                        androidx.compose.ui.semantics.CustomAccessibilityAction("删除") { onDelete(clip); true },
+                                    )
+                                }
+                            },
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "${index + 1}",
+                                color = if (now) ConcatColors.accent else ConcatColors.fgMuted,
+                                style = ConcatType.caption,
+                                modifier = Modifier.width(22.dp).clearAndSetSemantics {},
+                            )
+                            Text(
+                                timecode(clip.start, fps),
+                                color = ConcatColors.fgMuted,
+                                style = ConcatType.timecode,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                        }
+                        if (editing != clip.id) {
+                            Text(
+                                lineContent,
+                                color = ConcatColors.fg,
+                                style = ConcatType.bodySmall,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                            if (staleRead) {
+                                Text("朗读还是旧文字", color = ConcatColors.warn, style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {})
+                            }
+                        }
+                    }
                     if (editing != clip.id) {
                         TextButton(
                             onClick = { onTiming(clip) },
@@ -1056,17 +1104,6 @@ private fun ColumnScope.CaptionList(
                             height = 36.dp,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                    }
-                } else {
-                    Text(
-                        clip.text?.optString("content") ?: clip.name,
-                        color = ConcatColors.fg,
-                        style = ConcatType.bodySmall,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (link != null && link.text != (clip.text?.optString("content") ?: clip.name)) {
-                        Text("朗读还是旧文字", color = ConcatColors.warn, style = ConcatType.caption)
                     }
                 }
             }

@@ -90,10 +90,12 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
     val state by model.exports.state.collectAsStateWithLifecycle()
     val editorUi by model.ui.collectAsStateWithLifecycle()
     val view = editorUi.view
-    var preset by remember { mutableStateOf(EXPORT_PRESETS[2]) }
-    var audioOnly by remember { mutableStateOf(false) }
-    var codec by remember { mutableStateOf("h264") }
-    var fps by remember { mutableStateOf<Int?>(null) }
+    var preset by remember {
+        mutableStateOf(EXPORT_PRESETS.getOrElse(app.concat.editor.EditorPrefs.exportPresetIndex(context)) { EXPORT_PRESETS[2] })
+    }
+    var audioOnly by remember { mutableStateOf(app.concat.editor.EditorPrefs.exportAudioOnly(context)) }
+    var codec by remember { mutableStateOf(app.concat.editor.EditorPrefs.exportCodec(context)) }
+    var fps by remember { mutableStateOf(app.concat.editor.EditorPrefs.exportFps(context)) }
     var tenBit by remember { mutableStateOf(false) }
     var fullRange by remember { mutableStateOf(false) }
     var hdr by remember { mutableStateOf(true) }
@@ -196,7 +198,10 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                     options = listOf(false, true),
                     selected = audioOnly,
                     label = { if (it) "仅导出音频 (M4A)" else "导出视频 (MP4)" },
-                    onSelect = { audioOnly = it },
+                    onSelect = {
+                        audioOnly = it
+                        app.concat.editor.EditorPrefs.setExportAudioOnly(context, it)
+                    },
                 )
                 Box(
                     Modifier
@@ -212,13 +217,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         color = ConcatColors.fgHot,
                     )
                 }
-                if (audioOnly) {
-                    Text(
-                        "保留全片配音、降噪、人声增强、响度统一、左右平衡与 BGM 自动闪避，自动剥离画面并保存为 M4A 音频文件。",
-                        style = ConcatType.bodySmall,
-                        color = ConcatColors.fgMuted,
-                    )
-                } else {
+                if (!audioOnly) {
                     SectionLabel("常用平台快捷档")
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -236,6 +235,9 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                                     codec = scene.codec
                                     fps = scene.fps
                                     if (scene.codec == "h264") tenBit = false
+                                    app.concat.editor.EditorPrefs.setExportPresetIndex(context, scene.presetIndex)
+                                    app.concat.editor.EditorPrefs.setExportCodec(context, scene.codec)
+                                    app.concat.editor.EditorPrefs.setExportFps(context, scene.fps)
                                 },
                             )
                         }
@@ -245,8 +247,11 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                     ) {
-                        for (p in EXPORT_PRESETS) {
-                            ChoiceChip(p.label, selected = preset == p, onClick = { preset = p })
+                        for ((idx, p) in EXPORT_PRESETS.withIndex()) {
+                            ChoiceChip(p.label, selected = preset == p, onClick = {
+                                preset = p
+                                app.concat.editor.EditorPrefs.setExportPresetIndex(context, idx)
+                            })
                         }
                     }
                     SectionLabel("视频编码")
@@ -257,6 +262,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         onSelect = { (id, _) ->
                             codec = id
                             if (id == "h264") tenBit = false
+                            app.concat.editor.EditorPrefs.setExportCodec(context, id)
                         },
                     )
                     SectionLabel("帧率")
@@ -264,11 +270,14 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         options = listOf<Pair<Int?, String>>(null to "保持原帧率", 30 to "30 fps", 60 to "60 fps"),
                         selected = listOf<Pair<Int?, String>>(null to "保持原帧率", 30 to "30 fps", 60 to "60 fps").first { it.first == fps },
                         label = { it.second },
-                        onSelect = { (value, _) -> fps = value },
+                        onSelect = { (value, _) ->
+                            fps = value
+                            app.concat.editor.EditorPrefs.setExportFps(context, value)
+                        },
                     )
                     SettingSwitchRow(
                         title = "10 位色深",
-                        subtitle = if (codec == "h264") "请先将编码切至 HEVC 或 AV1 才可启用" else "保留更细腻的色彩过渡",
+                        subtitle = if (codec == "h264") "需选 HEVC 或 AV1" else null,
                         checked = tenBit && codec != "h264",
                         enabled = codec != "h264",
                         onToggle = { tenBit = !tenBit },
@@ -277,9 +286,9 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         SettingSwitchRow(
                             title = "HDR 输出",
                             subtitle = when {
-                                codec == "h264" -> "请先将编码切至 HEVC 或 AV1"
-                                !hdr -> "已关闭，将按普通 SDR 画面导出"
-                                else -> "保留时间轴的 HDR 动态范围"
+                                codec == "h264" -> "需选 HEVC 或 AV1"
+                                !hdr -> "按普通画面导出"
+                                else -> null
                             },
                             checked = hdr && codec != "h264",
                             enabled = codec != "h264",
@@ -299,7 +308,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                 Text("正在导出 ${now.title}", style = ConcatType.heading, color = ConcatColors.fgHot)
                 LinearProgressIndicator(
                     progress = { now.fraction },
-                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).clearAndSetSemantics {},
                     color = ConcatColors.accent,
                     trackColor = ConcatColors.controlFill,
                 )

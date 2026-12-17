@@ -60,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -206,9 +207,10 @@ fun MediaPicker(
     onPicked: (List<Uri>, original: Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onBlankProject: (() -> Unit)? = null,
+    videosOnly: Boolean = false,
 ) {
     val context = LocalContext.current
-    var videos by remember { mutableStateOf(true) }
+    var videos by remember(videosOnly) { mutableStateOf(true) }
     // The grid is the default for everyone, readers included: every cell
     // carries the same spoken description, and sixteen to twenty of them
     // fit a screen where the list fits nine. Whoever switches to the list
@@ -292,21 +294,31 @@ fun MediaPicker(
                     )
                 }
                 if (searching) {
+                    val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+                    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                    LaunchedEffect(Unit) { runCatching { searchFocus.requestFocus() } }
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it; previewIndex = null },
                         singleLine = true,
                         placeholder = { Text("输入文件名关键词筛选") },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.md, vertical = Spacing.xs)
+                            .focusRequester(searchFocus),
                     )
                 }
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = Spacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PickerTab("视频", videos) { videos = true }
-                    Spacer(Modifier.size(8.dp))
-                    PickerTab("图片", !videos) { videos = false }
+                    if (!videosOnly) {
+                        PickerTab("视频", videos) { videos = true }
+                        Spacer(Modifier.size(8.dp))
+                        PickerTab("图片", !videos) { videos = false }
+                    }
                     Spacer(Modifier.weight(1f))
                     PickerTab("网格", grid) { showGrid(true) }
                     Spacer(Modifier.size(8.dp))
@@ -372,14 +384,31 @@ fun MediaPicker(
                                 }
                             }
                         }
-                        else -> LazyColumn(Modifier.fillMaxSize()) {
-                            itemsIndexed(filteredRows, key = { _, row -> row.uri.toString() }) { filteredIdx, row ->
-                                MediaRowItem(
-                                    row = row,
-                                    picked = row.uri in picked,
-                                    onClick = { toggle(row.uri) },
-                                    onLongClick = { previewIndex = filteredIdx },
-                                )
+                        else -> {
+                            val days = remember(filteredRows) { rowsByDay(filteredRows) }
+                            LazyColumn(Modifier.fillMaxSize()) {
+                                days.forEach { (label, items) ->
+                                    item(key = "list-day-$label") {
+                                        Text(
+                                            label,
+                                            style = ConcatType.label,
+                                            color = ConcatColors.fgMuted,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = Spacing.md, vertical = 6.dp)
+                                                .semantics { heading() },
+                                        )
+                                    }
+                                    items(items.size, key = { items[it].second.uri.toString() }) { at ->
+                                        val (filteredIdx, row) = items[at]
+                                        MediaRowItem(
+                                            row = row,
+                                            picked = row.uri in picked,
+                                            onClick = { toggle(row.uri) },
+                                            onLongClick = { previewIndex = filteredIdx },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -541,11 +570,10 @@ private fun MediaRowItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, on
 
 private fun describeMedia(row: MediaRow): String = buildString {
     append(if (row.isVideo) "视频" else "图片")
-    append("，")
-    append(row.name)
     if (row.isVideo && row.durationMs > 0) append("，时长 ${clockText(row.durationMs)}")
-    append("，${java.text.SimpleDateFormat("M月d日", java.util.Locale.getDefault()).format(java.util.Date(row.dateMs))}")
+    append("，${dayLabel(row.dateMs)}")
     append("，${sizeText(row.size)}")
+    append("，${row.name}")
 }
 
 /// Media by the day it was taken, in the order the query returned it.
