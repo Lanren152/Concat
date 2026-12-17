@@ -221,10 +221,10 @@ impl Mask {
 /// One horizontal erosion, every row.
 fn erode_rows(source: &[u8], out: &mut [u8], width: usize, radius: usize) {
     for (row_in, row_out) in source.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
-        for x in 0..width {
+        for (x, cell) in row_out.iter_mut().enumerate() {
             let from = x.saturating_sub(radius);
             let to = (x + radius).min(width - 1);
-            row_out[x] = row_in[from..=to].iter().copied().min().unwrap_or(0);
+            *cell = row_in[from..=to].iter().copied().min().unwrap_or(0);
         }
     }
 }
