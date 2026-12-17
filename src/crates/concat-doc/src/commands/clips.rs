@@ -305,7 +305,11 @@ impl Ed<'_> {
     /// or after its start moves right by its length on the main lane,
     /// other lanes stay put), and the main lane closes up behind a clip
     /// that leaves it.
-    pub(crate) fn move_clips(&mut self, moves: &[ClipMove], ripple: bool) -> Result<(), CommandError> {
+    pub(crate) fn move_clips(
+        &mut self,
+        moves: &[ClipMove],
+        ripple: bool,
+    ) -> Result<(), CommandError> {
         let mut moved = Vec::new();
         let mut onto_main = Vec::new();
         let mut left: Vec<(Tick, TickDur)> = Vec::new();
@@ -723,7 +727,11 @@ impl Ed<'_> {
                         if at == from && at - a < MIN_LEN.dur() {
                             slivers.push(id);
                         } else if at == to
-                            && self.d.items.get(tail).is_some_and(|t| t.len.dur() < MIN_LEN.dur())
+                            && self
+                                .d
+                                .items
+                                .get(tail)
+                                .is_some_and(|t| t.len.dur() < MIN_LEN.dur())
                         {
                             slivers.push(tail);
                         }
@@ -747,7 +755,7 @@ impl Ed<'_> {
                 if a >= from && b <= to {
                     self.take_out(id)?;
                 } else if a >= to {
-                    self.update(id, |item| item.start = item.start - span)?;
+                    self.update(id, |item| item.start -= span)?;
                 }
             }
         }

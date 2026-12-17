@@ -33,7 +33,7 @@ use concat_doc::model::{Model, Subject};
 use concat_export::ClipKind;
 use concat_media::{DecodeOptions, Decoder, FrameSource};
 use concat_vision::segment::Kind;
-use concat_vision::{MASK_RATE, MaskStore, ModelId, Segmenter, MODEL_ID, mask_dir, models};
+use concat_vision::{MASK_RATE, MODEL_ID, MaskStore, ModelId, Segmenter, mask_dir, models};
 
 use crate::jobs::{SingleFlight, Tripwire};
 
@@ -248,9 +248,7 @@ impl Cutouts {
                 // leaves behind, and is kept rather than retried forever.
                 model != person_model().name() && model != MODEL_ID
             }
-            (Subject::Object, Some(model)) if request.still => {
-                model != still_object_model().name()
-            }
+            (Subject::Object, Some(model)) if request.still => model != still_object_model().name(),
             (Subject::Object, Some(model)) => model != ModelId::Object.name(),
             (Subject::Auto | Subject::Unknown(_), Some(model)) if request.still => {
                 model != still_object_model().name()

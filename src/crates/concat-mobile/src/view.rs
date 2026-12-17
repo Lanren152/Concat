@@ -71,12 +71,12 @@ use std::collections::BTreeMap;
 
 use concat_api::wire;
 use concat_api::{EditorView, Response};
-use concat_doc::{Tick, TickDur};
 use concat_doc::model::{
-    Animated, Background, Blend, BrushTool, Content, Cover, CutoutMode, Ease, Effect, Entry, Item, ItemId, Key, Lane,
-    LaneId, Mask, MaskMode, MaskShape, MaskSource, Media, MediaId, MediaKind, Model, Motion,
-    Sequence, SequenceId, Subject, Take, TimeMap,
+    Animated, Background, Blend, BrushTool, Content, Cover, CutoutMode, Ease, Effect, Entry, Item,
+    ItemId, Key, Lane, LaneId, Mask, MaskMode, MaskShape, MaskSource, Media, MediaId, MediaKind,
+    Model, Motion, Sequence, SequenceId, Subject, Take, TimeMap,
 };
+use concat_doc::{Tick, TickDur};
 use serde_json::{Map, Value, json};
 
 /// The reply to a request that answered with `view`, the project's view
@@ -183,7 +183,8 @@ fn background(background: &Background) -> Value {
     }
 }
 
-fn track(id: LaneId, lane: &Lane) -> Value {    let mut out = json!({
+fn track(id: LaneId, lane: &Lane) -> Value {
+    let mut out = json!({
         "id": id.to_string(),
         "visible": lane.visible,
         "muted": lane.muted,
@@ -239,7 +240,10 @@ fn span(item: &Item, time: &TimeMap) -> (f64, f64) {
 
 /// The speed graph a keyed map was drawn from, as `[at, speed]` pairs.
 fn drawn(time: &TimeMap) -> Option<Vec<[f64; 2]>> {
-    let TimeMap::Keyed { drawn: Some(graph), .. } = time else {
+    let TimeMap::Keyed {
+        drawn: Some(graph), ..
+    } = time
+    else {
         return None;
     };
     Some(graph.points.iter().map(|p| [p.at, p.speed]).collect())
@@ -297,21 +301,29 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
     if let Some(voice) = &item.sound.voice {
         let kind = match voice.kind {
             concat_doc::model::VoiceKind::Vocals => "vocals",
-            concat_doc::model::VoiceKind::Speech | concat_doc::model::VoiceKind::Unknown(_) => "speech",
+            concat_doc::model::VoiceKind::Speech | concat_doc::model::VoiceKind::Unknown(_) => {
+                "speech"
+            }
         };
-        put("voice", json!({
-            "kind": kind,
-            "voice": voice.voice,
-            "background": voice.background,
-        }));
+        put(
+            "voice",
+            json!({
+                "kind": kind,
+                "voice": voice.voice,
+                "background": voice.background,
+            }),
+        );
     }
     if let Content::Media(cut) = &item.content
         && let Some(enhanced) = &cut.enhanced
     {
-        put("enhanced", json!({
-            "on": enhanced.on,
-            "copyId": enhanced.copy.to_string(),
-        }));
+        put(
+            "enhanced",
+            json!({
+                "on": enhanced.on,
+                "copyId": enhanced.copy.to_string(),
+            }),
+        );
     }
 
     let mut picture_chain: Vec<wire::AppliedFilter> = Vec::new();
@@ -617,18 +629,20 @@ fn bin_item(id: MediaId, media: &Media) -> Value {
         out["height"] = json!(size.height.get());
     }
     if !media.streams.is_empty() {
-        out["audioTracks"] = json!(media
-            .streams
-            .iter()
-            .map(|stream| json!({
-                "index": stream.index,
-                "channels": stream.channels,
-                "sampleRate": stream.sample_rate,
-                "codec": stream.codec,
-                "language": stream.language,
-                "title": stream.title,
-            }))
-            .collect::<Vec<Value>>());
+        out["audioTracks"] = json!(
+            media
+                .streams
+                .iter()
+                .map(|stream| json!({
+                    "index": stream.index,
+                    "channels": stream.channels,
+                    "sampleRate": stream.sample_rate,
+                    "codec": stream.codec,
+                    "language": stream.language,
+                    "title": stream.title,
+                }))
+                .collect::<Vec<Value>>()
+        );
     }
     out
 }

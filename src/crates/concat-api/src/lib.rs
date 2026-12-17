@@ -31,11 +31,11 @@
 #[cfg(feature = "schema")]
 mod contract;
 mod job;
-mod srt;
 pub mod message;
 #[cfg(test)]
 mod project_close_tests;
 pub mod rpc;
+mod srt;
 pub mod wire;
 
 use std::collections::BTreeMap;
@@ -553,16 +553,18 @@ impl Api {
             Request::TemplateList => Ok(Reply::Templates(templates::list(&self.dirs.config))),
             Request::ShapesList => Ok(Reply::Shapes(shape_cards())),
             Request::ClipsBounds { path } => Ok(Reply::Bounds(self.bounds(&path)?)),
-            Request::CutoutAnalyse { path, force, media } => {
-                Ok(Reply::Started(self.analyse_cutouts(&path, force, media.as_deref())?))
-            }
+            Request::CutoutAnalyse { path, force, media } => Ok(Reply::Started(
+                self.analyse_cutouts(&path, force, media.as_deref())?,
+            )),
             Request::CutoutBrush {
                 path,
                 media,
                 seed_only,
-            } => Ok(Reply::Started(
-                self.brush_cutouts(&path, media.as_deref(), seed_only)?,
-            )),
+            } => Ok(Reply::Started(self.brush_cutouts(
+                &path,
+                media.as_deref(),
+                seed_only,
+            )?)),
             Request::CutoutMask { path, clip, at } => {
                 Ok(Reply::Picture(self.cutout_mask(&path, &clip, at)?))
             }
@@ -1032,9 +1034,9 @@ impl Api {
         let project_dir = PathBuf::from(&project);
         let masks: Vec<(String, AnalyseRequest)> =
             Cutouts::requests(&document, &project_dir, media.as_deref())
-            .into_iter()
-            .filter(|(_, request)| force || Cutouts::outstanding(request) != 0)
-            .collect();
+                .into_iter()
+                .filter(|(_, request)| force || Cutouts::outstanding(request) != 0)
+                .collect();
         let started = Started {
             job: self.jobs.mint(),
             path: project.clone(),
@@ -1161,7 +1163,8 @@ impl Api {
             .parse()
             .map_err(|_| ApiError::invalid(format!("{clip_id} is not a clip id")))?;
         let project_dir = PathBuf::from(session.path());
-        let clips = concat_export::flatten::clips_of(&document, sequence, Some(&[id]), Some(&project_dir));
+        let clips =
+            concat_export::flatten::clips_of(&document, sequence, Some(&[id]), Some(&project_dir));
         let clip = clips
             .iter()
             .find(|clip| !clip.mask_dir.is_empty() && clip.cutout.is_some())
@@ -1725,10 +1728,12 @@ impl Api {
             let session = self.session(path)?;
             let doc = session.document();
             doc.view.showing.and_then(|sequence| {
-                doc.lanes
-                    .index()
-                    .of(sequence)
-                    .find_map(|(id, _)| doc.lanes.get(id).and_then(|track| track.captions.as_ref()).map(|look| look.title.clone()))
+                doc.lanes.index().of(sequence).find_map(|(id, _)| {
+                    doc.lanes
+                        .get(id)
+                        .and_then(|track| track.captions.as_ref())
+                        .map(|look| look.title.clone())
+                })
             })
         };
         let Some(command) = place_captions(cues, (offset, font_size), base.as_ref()) else {
@@ -1750,7 +1755,11 @@ impl Api {
         let caption_lanes: Vec<_> = lanes
             .iter()
             .copied()
-            .filter(|id| doc.lanes.get(*id).is_some_and(|track| track.captions.is_some()))
+            .filter(|id| {
+                doc.lanes
+                    .get(*id)
+                    .is_some_and(|track| track.captions.is_some())
+            })
             .collect();
         let chosen = if caption_lanes.is_empty() {
             lanes
@@ -2237,7 +2246,12 @@ impl Api {
 
     /// [`Request::VoiceIsolate`]: splits a clip's audio into voice/vocals and background.
     #[cfg(feature = "isolate")]
-    fn isolate_voice(&mut self, path: &str, clip_id: &str, kind: &str) -> Result<Started, ApiError> {
+    fn isolate_voice(
+        &mut self,
+        path: &str,
+        clip_id: &str,
+        kind: &str,
+    ) -> Result<Started, ApiError> {
         if self.voice_gate.is_busy() {
             return Err(ApiError::failed("a voice isolation job is already running"));
         }
@@ -2329,7 +2343,9 @@ impl Api {
                 }
             };
             let result = std::fs::create_dir_all(&dir)
-                .map_err(|error| Halt::Failed(format!("could not create {}: {error}", dir.display())))
+                .map_err(|error| {
+                    Halt::Failed(format!("could not create {}: {error}", dir.display()))
+                })
                 .and_then(|()| match voice_kind {
                     dm::VoiceKind::Vocals => {
                         let vocals = concat_host::cutout::fetch_model(
@@ -2389,8 +2405,15 @@ impl Api {
     }
 
     #[cfg(not(feature = "isolate"))]
-    fn isolate_voice(&mut self, _path: &str, _clip_id: &str, _kind: &str) -> Result<Started, ApiError> {
-        Err(ApiError::failed("voice isolation is not enabled in this build"))
+    fn isolate_voice(
+        &mut self,
+        _path: &str,
+        _clip_id: &str,
+        _kind: &str,
+    ) -> Result<Started, ApiError> {
+        Err(ApiError::failed(
+            "voice isolation is not enabled in this build",
+        ))
     }
 
     /// [`Request::VoiceCancel`].
@@ -2435,9 +2458,9 @@ impl Api {
             let media = clip.media.as_ref().ok_or_else(|| {
                 ApiError::invalid(format!("clip {clip_id} has no file to enhance"))
             })?;
-            let size = media.size.ok_or_else(|| {
-                ApiError::invalid(format!("clip {clip_id} has no picture size"))
-            })?;
+            let size = media
+                .size
+                .ok_or_else(|| ApiError::invalid(format!("clip {clip_id} has no picture size")))?;
             let w = size.width.get();
             let h = size.height.get();
             let long = w.max(h) as f32;
@@ -2453,9 +2476,9 @@ impl Api {
             } else {
                 let start = clip.source_start;
                 let covered = clip.duration * clip.speed.max(0.0625);
-                let length = media
-                    .length
-                    .map_or(f64::MAX, |len| concat_doc::TickDur::from(len).display_seconds());
+                let length = media.length.map_or(f64::MAX, |len| {
+                    concat_doc::TickDur::from(len).display_seconds()
+                });
                 let from = (start - 1.0).max(0.0);
                 let to = (start + covered + 1.0).min(length);
                 Some((from, (to - from).max(covered)))
@@ -2635,7 +2658,11 @@ pub fn media_alone(request: &Request) -> Option<Response> {
             to,
             count,
             height,
-        } => Some(filmstrip(file, *from, *to, *count, *height).map(Reply::Picture).into()),
+        } => Some(
+            filmstrip(file, *from, *to, *count, *height)
+                .map(Reply::Picture)
+                .into(),
+        ),
         Request::MediaPeaks {
             path,
             file,

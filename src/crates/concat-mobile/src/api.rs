@@ -104,10 +104,7 @@ impl EditorApi {
         // hf-mirror first: huggingface.co is often unreachable from a
         // phone in mainland China, and every model here has a mirror there.
         #[cfg(target_os = "android")]
-        concat_host::models::set_preference(
-            concat_host::models::SourcePreference::HfMirror,
-            "",
-        );
+        concat_host::models::set_preference(concat_host::models::SourcePreference::HfMirror, "");
         Arc::new(EditorApi {
             api: Arc::new(Mutex::new(Api::with_dirs(dirs, sink))),
         })

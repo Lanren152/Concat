@@ -122,7 +122,9 @@ impl Transcriber {
         _id: &str,
         _progress: impl FnMut(DownloadProgress),
     ) -> Result<(), Halt> {
-        Err(Halt::Failed("whisper transcription is disabled in this build".to_owned()))
+        Err(Halt::Failed(
+            "whisper transcription is disabled in this build".to_owned(),
+        ))
     }
 
     /// No whisper model sources when compiled out.
@@ -150,7 +152,9 @@ impl Transcriber {
         _request: &TranscribeRequest,
         _progress: impl FnMut(JobStage) + Send + 'static,
     ) -> Result<Vec<Segment>, Halt> {
-        Err(Halt::Failed("whisper transcription is disabled in this build".to_owned()))
+        Err(Halt::Failed(
+            "whisper transcription is disabled in this build".to_owned(),
+        ))
     }
 
     /// No-op cancel.
@@ -198,7 +202,8 @@ pub fn write_wav_16k(path: &Path, samples: &[f32]) -> Result<(), String> {
     let data_len = u32::try_from(samples.len().saturating_mul(2))
         .map_err(|_| "the sound is too long for a WAV file".to_owned())?;
     let mut out = BufWriter::new(
-        File::create(path).map_err(|error| format!("could not write {}: {error}", path.display()))?,
+        File::create(path)
+            .map_err(|error| format!("could not write {}: {error}", path.display()))?,
     );
     let put = |out: &mut BufWriter<File>, bytes: &[u8]| {
         out.write_all(bytes)

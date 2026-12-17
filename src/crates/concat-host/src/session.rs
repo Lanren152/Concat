@@ -657,12 +657,15 @@ pub fn media_paths(root: &str) -> Result<Vec<String>, String> {
             None => Err(format!("{} holds no project", folder.display())),
         };
     }
-    let bytes =
-        std::fs::read(from).map_err(|error| format!("could not read {}: {error}", from.display()))?;
+    let bytes = std::fs::read(from)
+        .map_err(|error| format!("could not read {}: {error}", from.display()))?;
     let opened = concat_doc::file::read(&bytes)
         .map_err(|error| format!("{} cannot be read: {error}", from.display()))?;
     if !opened.document.held.is_empty() {
-        return Err(format!("{} holds parts this build cannot read", from.display()));
+        return Err(format!(
+            "{} holds parts this build cannot read",
+            from.display()
+        ));
     }
     let document = opened.document;
     Ok(document_media_paths(&document))

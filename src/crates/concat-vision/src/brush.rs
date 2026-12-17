@@ -140,7 +140,12 @@ impl Brush {
     /// whole thing - a selection names the person, not the cheek - and
     /// its opposite for the part under the stroke, as an erasure wants.
     /// The cheap half.
-    pub fn region(&self, embedding: &Embedding, points: &[[f64; 2]], whole: bool) -> Result<Mask, String> {
+    pub fn region(
+        &self,
+        embedding: &Embedding,
+        points: &[[f64; 2]],
+        whole: bool,
+    ) -> Result<Mask, String> {
         // A stroke has as many points as the pointer reported; the model
         // wants a handful. Sixteen spread along the path say where the
         // stroke went without drowning the prompt.
@@ -161,7 +166,10 @@ impl Brush {
         // erasure, which names just the part under the stroke.
         let candidates = self.candidates(embedding, &picked)?;
         const NEAR: f32 = 0.05;
-        let mut pool: Vec<(f32, &Mask)> = candidates.iter().map(|(score, mask)| (*score, mask)).collect();
+        let mut pool: Vec<(f32, &Mask)> = candidates
+            .iter()
+            .map(|(score, mask)| (*score, mask))
+            .collect();
         let covering: Vec<(f32, &Mask)> = pool
             .iter()
             .filter(|(_, mask)| {

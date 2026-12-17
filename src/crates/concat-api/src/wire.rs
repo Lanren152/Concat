@@ -2766,9 +2766,7 @@ pub fn to_doc(model: &Model, command: &Command) -> Result<doc::Command, String> 
             item: id(clip_id)?,
             marker: id(marker_id)?,
         },
-        W::ClearMarkers { clip_id } => D::ClearMarkers {
-            item: id(clip_id)?,
-        },
+        W::ClearMarkers { clip_id } => D::ClearMarkers { item: id(clip_id)? },
         W::SetClipVoice { clip_id, voice } => D::SetClipVoice {
             item: id(clip_id)?,
             voice: voice.as_ref().map(|v| m::VoiceMix {

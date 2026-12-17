@@ -593,8 +593,14 @@ fn sound_goes_on_a_lane_above_the_pictures() {
     let first = made[0];
     assert_eq!(item(&h, first).name, "音乐", "the clip takes its label");
     let order = lanes(&h);
-    let home = order.iter().position(|lane| *lane == item(&h, first).lane).unwrap();
-    let pictures = order.iter().position(|lane| *lane == item(&h, picture).lane).unwrap();
+    let home = order
+        .iter()
+        .position(|lane| *lane == item(&h, first).lane)
+        .unwrap();
+    let pictures = order
+        .iter()
+        .position(|lane| *lane == item(&h, picture).lane)
+        .unwrap();
     assert!(home > pictures, "sound sits above the picture lane");
     // A second run over the same span does not land on the music: it gets
     // a lane of its own rather than rippling what is there.
@@ -760,7 +766,10 @@ fn a_cut_a_hair_inside_a_clip_edge_splits_cleanly() {
         .map(|(_, at, to)| (at, to))
         .collect();
     on.sort();
-    assert_eq!(on, vec![(Tick::ZERO, secs(4.5)), (secs(4.505), secs(9.505))]);
+    assert_eq!(
+        on,
+        vec![(Tick::ZERO, secs(4.5)), (secs(4.505), secs(9.505))]
+    );
 }
 
 #[test]
@@ -1122,8 +1131,15 @@ fn the_main_lane_is_the_lowest_one_with_pictures_even_under_empty_lanes() {
     let pictures = item(&h, first).lane;
     let under: LaneId = created(&exec(&mut h, Command::AddTrack { bottom: true }));
     assert_ne!(under, pictures);
-    assert_eq!(lanes(&h)[0], under, "the empty lane sits under the pictures");
-    let side = lanes(&h).into_iter().find(|l| *l != under && *l != pictures).expect("a lane above");
+    assert_eq!(
+        lanes(&h)[0],
+        under,
+        "the empty lane sits under the pictures"
+    );
+    let side = lanes(&h)
+        .into_iter()
+        .find(|l| *l != under && *l != pictures)
+        .expect("a lane above");
     exec(
         &mut h,
         Command::MoveClipsToNewTrack {
@@ -1137,7 +1153,11 @@ fn the_main_lane_is_the_lowest_one_with_pictures_even_under_empty_lanes() {
         },
     );
     assert_eq!(item(&h, first).start, Tick::ZERO);
-    assert_eq!(item(&h, last).start, secs(2.0), "the picture lane closed up behind it");
+    assert_eq!(
+        item(&h, last).start,
+        secs(2.0),
+        "the picture lane closed up behind it"
+    );
     let overlay: ItemId = created(&exec(
         &mut h,
         Command::AddClip {
@@ -1159,7 +1179,11 @@ fn the_main_lane_is_the_lowest_one_with_pictures_even_under_empty_lanes() {
         },
     );
     assert_eq!(item(&h, overlay).lane, pictures);
-    assert_eq!(item(&h, last).start, secs(4.0), "a picture dropped here pushes the pictures along");
+    assert_eq!(
+        item(&h, last).start,
+        secs(4.0),
+        "a picture dropped here pushes the pictures along"
+    );
 }
 
 #[test]
@@ -1194,7 +1218,11 @@ fn a_clip_moved_off_the_main_lane_with_ripple_closes_up_behind_it() {
     assert_eq!(item(&h, middle).start, secs(2.0));
     assert_eq!(item(&h, first).start, Tick::ZERO, "what was before stays");
     assert_eq!(item(&h, last).start, secs(2.0), "the main lane closed up");
-    assert_eq!(item(&h, beside).start, secs(5.0), "a lane that is not the main one keeps its gaps");
+    assert_eq!(
+        item(&h, beside).start,
+        secs(5.0),
+        "a lane that is not the main one keeps its gaps"
+    );
 }
 
 #[test]
@@ -2539,13 +2567,7 @@ fn markers_added_removed_and_cleared() {
     assert_eq!(marker.len, dur(0.25));
     assert_eq!(marker.name, "标记 1");
     let marker = marker.id;
-    exec(
-        &mut h,
-        Command::RemoveMarker {
-            item: one,
-            marker,
-        },
-    );
+    exec(&mut h, Command::RemoveMarker { item: one, marker });
     assert!(item(&h, one).markers.is_empty());
     for at in [0.25, 1.0] {
         exec(
@@ -2563,16 +2585,18 @@ fn markers_added_removed_and_cleared() {
     assert_eq!(held[1].known().unwrap().name, "Marker 2");
     exec(&mut h, Command::ClearMarkers { item: one });
     assert!(item(&h, one).markers.is_empty());
-    assert!(try_exec(
-        &mut h,
-        Command::AddMarker {
-            item: one,
-            at: dur(2.5),
-            len: None,
-            name: String::new(),
-        },
-    )
-    .is_err());
+    assert!(
+        try_exec(
+            &mut h,
+            Command::AddMarker {
+                item: one,
+                at: dur(2.5),
+                len: None,
+                name: String::new(),
+            },
+        )
+        .is_err()
+    );
 }
 
 #[test]

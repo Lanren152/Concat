@@ -578,7 +578,9 @@ fn interleaved_frame(format: Sample, samples: &[f32], pts: i64) -> Option<Audio>
         Sample::I16(Type::Packed) => {
             let bytes = frame.data_mut(0);
             for (slot, sample) in bytes.chunks_exact_mut(2).zip(samples) {
-                slot.copy_from_slice(&((sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_ne_bytes());
+                slot.copy_from_slice(
+                    &((sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_ne_bytes(),
+                );
             }
         }
         Sample::F32(Type::Packed) => {
@@ -1510,13 +1512,11 @@ fn run_mix(
                     match denoiser.as_mut() {
                         Some(stage) => {
                             let input = interleaved(&mixed)?;
-                            stage
-                                .push(&input)
-                                .map_err(|detail| Error::Ffi {
-                                    operation: "noise model",
-                                    path: destination.to_path_buf(),
-                                    detail,
-                                })?;
+                            stage.push(&input).map_err(|detail| Error::Ffi {
+                                operation: "noise model",
+                                path: destination.to_path_buf(),
+                                detail,
+                            })?;
                             let mut ready = Vec::new();
                             stage.take(&mut ready, usize::MAX);
                             if !ready.is_empty() {
@@ -1611,12 +1611,13 @@ fn run_mix(
         let remaining = (total_samples - written_samples).max(0) as usize;
         ready.truncate(remaining * 2);
         if !ready.is_empty() {
-            let mut frame = interleaved_frame(out_format, &ready, written_samples).ok_or_else(
-                || Error::Missing {
-                    what: "sample format",
-                    name: format.to_owned(),
-                },
-            )?;
+            let mut frame =
+                interleaved_frame(out_format, &ready, written_samples).ok_or_else(|| {
+                    Error::Missing {
+                        what: "sample format",
+                        name: format.to_owned(),
+                    }
+                })?;
             take(&mut frame)?;
         }
     }
@@ -1876,9 +1877,7 @@ mod tests {
         piece.pan = -0.5;
         let graph = mix_graph(&[piece]).expect("builds");
         let mut parsed = ffmpeg::filter::Graph::new();
-        parsed
-            .parse(&graph)
-            .expect("ffmpeg accepts the pan filter");
+        parsed.parse(&graph).expect("ffmpeg accepts the pan filter");
     }
 
     #[test]

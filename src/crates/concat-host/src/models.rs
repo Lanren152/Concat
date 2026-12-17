@@ -743,11 +743,17 @@ mod tests {
             list[0].starts_with("https://hf-mirror.com/jellybox/isnet-general-use/"),
             "{list:?}"
         );
-        assert!(list
-            .iter()
-            .any(|url| url.starts_with("https://huggingface.co/skillsafe-ai/")));
+        assert!(
+            list.iter()
+                .any(|url| url.starts_with("https://huggingface.co/skillsafe-ai/"))
+        );
         // and a file with no known copy is left as it was
-        let list = sources_for("model.onnx", "https://elsewhere.example/model.onnx", SourcePreference::Auto, "");
+        let list = sources_for(
+            "model.onnx",
+            "https://elsewhere.example/model.onnx",
+            SourcePreference::Auto,
+            "",
+        );
         assert_eq!(list.len(), 2);
     }
 
@@ -763,7 +769,11 @@ mod tests {
             list[0].starts_with("https://hf-mirror.com/PotterWhite/AlphaMattingModels/"),
             "{list:?}"
         );
-        assert!(list.iter().any(|url| url.starts_with("https://huggingface.co/PotterWhite/AlphaMattingModels/")));
+        assert!(
+            list.iter().any(
+                |url| url.starts_with("https://huggingface.co/PotterWhite/AlphaMattingModels/")
+            )
+        );
     }
 
     #[test]

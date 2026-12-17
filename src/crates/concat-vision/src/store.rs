@@ -256,12 +256,7 @@ impl MaskStore {
         // lost some fifteen pixels of the person on every side.
         let radius = cutout.feather as f32 * painted.width() as f32;
         let inset = radius.min(2.0).max(1.0);
-        let mask = Arc::new(
-            painted
-                .eroded(inset)
-                .blurred(radius * 0.7)
-                .steepened(0.1),
-        );
+        let mask = Arc::new(painted.eroded(inset).blurred(radius * 0.7).steepened(0.1));
         if let Ok(mut cache) = resolved_cache().lock() {
             cache.put(key, Arc::clone(&mask));
         }

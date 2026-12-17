@@ -348,9 +348,7 @@ pub(crate) fn mediacodec_seat(what: &str) -> Option<Seat> {
             "MediaCodec seat {}/{MEDIACODEC_READERS} for {what}",
             MEDIACODEC_SEATS.taken()
         ),
-        None => log::info!(
-            "no MediaCodec seat left for {what}; it decodes in software"
-        ),
+        None => log::info!("no MediaCodec seat left for {what}; it decodes in software"),
     }
     seat
 }

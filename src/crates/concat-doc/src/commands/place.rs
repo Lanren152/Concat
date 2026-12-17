@@ -6,7 +6,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::model::{Content, Item, ItemId, Lane, LaneId, MediaKind, Model, OrderKey, SequenceId, Take};
+use crate::model::{
+    Content, Item, ItemId, Lane, LaneId, MediaKind, Model, OrderKey, SequenceId, Take,
+};
 use crate::time::{Tick, TickDur, TickLen};
 
 use super::{CommandError, Ed};
@@ -179,11 +181,12 @@ impl Ed<'_> {
     pub(crate) fn main_lane(&self, sequence: SequenceId) -> Option<LaneId> {
         let all = lanes(self.d, sequence);
         let pictures = all.iter().copied().find(|lane| {
-            self.d
-                .items
-                .index()
-                .on_lane(*lane)
-                .any(|(id, _, _)| self.d.items.get(id).is_some_and(|item| is_picture(self.d, item)))
+            self.d.items.index().on_lane(*lane).any(|(id, _, _)| {
+                self.d
+                    .items
+                    .get(id)
+                    .is_some_and(|item| is_picture(self.d, item))
+            })
         });
         pictures.or_else(|| all.first().copied())
     }
@@ -219,11 +222,12 @@ impl Ed<'_> {
         let pictures = all
             .iter()
             .position(|lane| {
-                self.d
-                    .items
-                    .index()
-                    .on_lane(*lane)
-                    .any(|(id, _, _)| self.d.items.get(id).is_some_and(|item| is_picture(self.d, item)))
+                self.d.items.index().on_lane(*lane).any(|(id, _, _)| {
+                    self.d
+                        .items
+                        .get(id)
+                        .is_some_and(|item| is_picture(self.d, item))
+                })
             })
             .unwrap_or(0);
         let from = (pictures + 1).min(all.len());
@@ -231,7 +235,12 @@ impl Ed<'_> {
             let mut any = false;
             for (id, _, _) in self.d.items.index().on_lane(*lane) {
                 any = true;
-                if !self.d.items.get(id).is_some_and(|item| is_sound(self.d, item)) {
+                if !self
+                    .d
+                    .items
+                    .get(id)
+                    .is_some_and(|item| is_sound(self.d, item))
+                {
                     return false;
                 }
             }

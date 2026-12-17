@@ -32,8 +32,7 @@ use concat_doc::model::{BrushTool, CutoutMode, Model, Stroke, Subject};
 use concat_export::{ClipKind, ExportClip};
 use concat_media::{DecodeOptions, Decoder, FrameSource};
 use concat_vision::{
-    Brush, Embedding, MASK_RATE, Mask, MaskStore, ModelId, mask_dir, models, region_dir,
-    strokes,
+    Brush, Embedding, MASK_RATE, Mask, MaskStore, ModelId, mask_dir, models, region_dir, strokes,
 };
 
 use crate::cutout::Progress;
@@ -426,9 +425,7 @@ pub fn resolved_mask(clip: &ExportClip, seconds: f64) -> Option<Mask> {
     }
     let cutout = clip.cutout.as_ref()?;
     let aspect = match (clip.media_width, clip.media_height) {
-        (Some(width), Some(height)) if width > 0 && height > 0 => {
-            width as f32 / height as f32
-        }
+        (Some(width), Some(height)) if width > 0 && height > 0 => width as f32 / height as f32,
         _ => 1.0,
     };
     let store = MaskStore::open(Path::new(&clip.mask_dir));

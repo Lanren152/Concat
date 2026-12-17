@@ -341,12 +341,14 @@ fn smooth_planes(frame: &Frame, width: u32, height: u32) -> Vec<f32> {
     let mut data = vec![0f32; 3 * width * height];
     for c in 0..3 {
         for y in 0..height {
-            let fy = (((y as f32 + 0.5) * fh as f32 / height as f32) - 0.5).clamp(0.0, (fh - 1) as f32);
+            let fy =
+                (((y as f32 + 0.5) * fh as f32 / height as f32) - 0.5).clamp(0.0, (fh - 1) as f32);
             let y0 = fy.floor() as usize;
             let y1 = (y0 + 1).min(fh - 1);
             let ty = fy - y0 as f32;
             for x in 0..width {
-                let fx = (((x as f32 + 0.5) * fw as f32 / width as f32) - 0.5).clamp(0.0, (fw - 1) as f32);
+                let fx = (((x as f32 + 0.5) * fw as f32 / width as f32) - 0.5)
+                    .clamp(0.0, (fw - 1) as f32);
                 let x0 = fx.floor() as usize;
                 let x1 = (x0 + 1).min(fw - 1);
                 let tx = fx - x0 as f32;

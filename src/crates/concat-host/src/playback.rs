@@ -1756,8 +1756,8 @@ fn supervise_stream(
                             if wake.wait(rebuild_backoff) {
                                 rebuild_backoff = std::time::Duration::from_secs(1);
                             } else {
-                                rebuild_backoff = (rebuild_backoff * 2)
-                                    .min(std::time::Duration::from_secs(30));
+                                rebuild_backoff =
+                                    (rebuild_backoff * 2).min(std::time::Duration::from_secs(30));
                             }
                         } else {
                             rebuild_backoff = std::time::Duration::from_secs(1);
@@ -2494,6 +2494,7 @@ mod tests {
             }),
             last_active: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             fine: std::sync::atomic::AtomicBool::new(false),
+            wake: std::sync::Arc::new(super::Wake::new()),
         }
     }
 
