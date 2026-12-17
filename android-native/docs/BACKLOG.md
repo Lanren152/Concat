@@ -131,7 +131,7 @@
 - `keyframe_tiles` 与 `seek_each` 加 `.at_a_glance()`：编解码器跳过去块滤波与非参考帧。缩略图只有几十像素高，看不出差别；每个窗口的解码量明显减少。
 - `Api::close` 成功后 `close_idle(Duration::ZERO)`：关工程即释放空闲读者，下一工程的预览能重新拿回硬件席位（导出路径原本就在开跑前这么做）。
 
-结果（2026-12-14）：引擎重编（0.2.83，`.so` 125,218,616 bytes）；debug APK 261,251,819 bytes（versionName 0.2.83，versionCode 16777811），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.83/Concat-0.2.83.apk`。真机：清空缩略图磁盘缓存后打开 1080p60 工程，6 秒窗口不再出现 ≥1.5 秒的慢日志；先开 1080p60 工程再切到另一工程，新预览 `seat 1/5` 拿回硬件席位，不再出现 `no MediaCodec seat left`；播放正常。未测：去块滤波跳过后的块状感未逐格对比；`close_idle` 对桌面端多工程并用的影响。
+结果（2026-12-14）：引擎重编（0.2.83，`.so` 125,218,616 bytes）；debug APK 261,251,819 bytes（versionName 0.2.83，versionCode 16777811），已发 GitHub Releases：`https://github.com/Lanren152/Concat/releases/download/v0.2.83/Concat-0.2.83.apk`。真机：清空缩略图磁盘缓存后打开 1080p60 工程，6 秒窗口不再出现 ≥1.5 秒的慢日志；先开 1080p60 工程再切到另一工程，新预览 `seat 1/5` 拿回硬件席位，不再出现 `no MediaCodec seat left`；播放正常。未测：去块滤波跳过后的块状感未逐格对比；`close_idle` 对桌面端多工程并用的影响。
 
 ## 0.2.82 拖动缩略图与三处引擎优化（2026-12-14）
 
@@ -142,7 +142,7 @@
 - `supervise_stream`：建好 2 秒内就失败的输出流按 1→2→4…30 秒退避，`wake`（点播放）可打断；正常播过再挂的立即重建。
 - `decode_key` 的 bus 分支：去掉绝对时间，改用相对位置（毫秒取整）作键；移动带降噪层的片段复用已解码混音，不再重跑 DeepFilterNet。新增单测 `a_mix_keeps_its_key_when_the_timeline_moves_it`。
 
-结果（2026-12-14）：引擎重编（0.2.82，`.so` 125,218,200 bytes）；debug APK 261,253,947 bytes（versionName 0.2.82，versionCode 16777810），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.82/Concat-0.2.82.apk`。真机：慢拖与快速甩动后缩略条立即有图；播放从 4.46 秒起播并持续；连点 8 次播放/暂停逐次响应；日志无「3 readers already decode」与「no MediaCodec seat」。未测：降噪缓存与音频退避没有可复现场景（测试工程无降噪层、无音频流故障）；mix 键单测留给 CI（Windows 主机缺 FFmpeg 开发库）。
+结果（2026-12-14）：引擎重编（0.2.82，`.so` 125,218,200 bytes）；debug APK 261,253,947 bytes（versionName 0.2.82，versionCode 16777810），已发 GitHub Releases：`https://github.com/Lanren152/Concat/releases/download/v0.2.82/Concat-0.2.82.apk`。真机：慢拖与快速甩动后缩略条立即有图；播放从 4.46 秒起播并持续；连点 8 次播放/暂停逐次响应；日志无「3 readers already decode」与「no MediaCodec seat」。未测：降噪缓存与音频退避没有可复现场景（测试工程无降噪层、无音频流故障）；mix 键单测留给 CI（Windows 主机缺 FFmpeg 开发库）。
 
 ## 0.2.81 缩略图按源时间窗口缓存（2026-12-14）
 
@@ -173,7 +173,7 @@
 - `CaptionRunDialog` 从私有改成公用，参数由 Clip 改为文字内容，标题可传；文字片段面板底部加「局部样式」，与字幕「局部强调」同一个对话框（选首尾字、九色、加粗、清除）。
 - 写进面板本地样式，随「保存」一起落到 `text.runs`；保存后预览与工程文件回显。
 
-结果（2026-12-14）：`SilenceTest` 7 项通过；debug APK 262,386,484 bytes（versionName 0.2.84，versionCode 16777812），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.84/Concat-0.2.84.apk`。真机（Redmi 10X）：77.6 秒口播标准档 8 段 5.6 秒，最长 1.3 秒在 01:01；剪后 01:50→01:44，一步撤销回 01:50；当前片段/全片结果一致；有字幕时整理页入口正常；HELLO 五字改黄加粗，工程文件 `runs` 正确。未测：多片段跨片段合并、变速片段、无声音文件、真实带音乐的灵敏度听感。测试后已用备份还原工程文件（mint 7）。
+结果（2026-12-14）：`SilenceTest` 7 项通过；debug APK 262,386,484 bytes（versionName 0.2.84，versionCode 16777812），已发 GitHub Releases：`https://github.com/Lanren152/Concat/releases/download/v0.2.84/Concat-0.2.84.apk`。真机（Redmi 10X）：77.6 秒口播标准档 8 段 5.6 秒，最长 1.3 秒在 01:01；剪后 01:50→01:44，一步撤销回 01:50；当前片段/全片结果一致；有字幕时整理页入口正常；HELLO 五字改黄加粗，工程文件 `runs` 正确。未测：多片段跨片段合并、变速片段、无声音文件、真实带音乐的灵敏度听感。测试后已用备份还原工程文件（mint 7）。
 
 ## 0.2.85 惯性滑动不再停掉刚起的播放（2026-12-14）
 
@@ -212,7 +212,7 @@ shell  play false
 - **再停就说原因**：第二次自停不再重试，播报「播放又停了，位置 X，全长 Y」并记 `engine stopped again`，下次复现用户能直接说出位置和时长。
 - 正常到结尾不触发恢复（`at >= loopAt - 0.2` 排除），仍由界面「已到结尾」分支处理。
 
-结果（2026-12-14）：只改 Kotlin，引擎仍 0.2.83；APK 261,281,255 bytes（versionName 0.2.86，versionCode 16777814），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.86/Concat-0.2.86.apk`。真机（Redmi 10X）回归：普通播放/暂停正常；远滑后立刻播放 `play at 23.59` 连续 3.7 秒，无 `scrub pauses playback`、无恢复行；结尾按播放从头开始；143.28→148.29 秒自然到结尾只记 `the preview reached the end`，无 `resuming once`/`engine stopped again`，按钮回播放。未测：`resuming once` 分支没有可复现的真实触发。
+结果（2026-12-14）：只改 Kotlin，引擎仍 0.2.83；APK 261,281,255 bytes（versionName 0.2.86，versionCode 16777814），已发 GitHub Releases：`https://github.com/Lanren152/Concat/releases/download/v0.2.86/Concat-0.2.86.apk`。真机（Redmi 10X）回归：普通播放/暂停正常；远滑后立刻播放 `play at 23.59` 连续 3.7 秒，无 `scrub pauses playback`、无恢复行；结尾按播放从头开始；143.28→148.29 秒自然到结尾只记 `the preview reached the end`，无 `resuming once`/`engine stopped again`，按钮回播放。未测：`resuming once` 分支没有可复现的真实触发。
 
 ## 0.2.87 播放中拖动不停播 + 起播位置对齐（2026-12-15）
 
@@ -226,7 +226,7 @@ shell  play false
 - `scrubTo` 不再暂停：拖动只设 playhead / `_ui.position` 并 seek，播放继续；`live=false`（惯性 fling）播放中仍忽略。`Captions.kt` 的跳句改为 `if (!editor.ui.value.playing) editor.togglePlay()`。
 - `seeks` 改 `Channel<SeekReq(seconds, epoch)>`；`setPlaying(true)` 在 transport 锁内 `seekEpoch++`、若引擎位置与 `playhead.value` 差 >0.05 秒先 `shown.seek(at)`（记 `play starts at X, preview was at Y`）再 `play()`；消费 seek 的协程拿 transport 锁并丢弃旧 epoch；`seekTrail` 记发起时 epoch；`change(seekTo)` 同步 `playhead.value`。
 
-结果（2026-12-15）：只改 Kotlin，引擎仍 0.2.83；APK 261,281,415 bytes（versionName 0.2.87，versionCode 16777815），已发 GitHub Releases：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.87/Concat-0.2.87.apk`。真机（Redmi 10X）：播放中拖时间轴（22-34 后拖；22-38 前拖 +2.5 秒、后拖 −2.86 秒）播放不中断，单一 `play true`→`play false (announce=true)`；6 轮快滑后立刻点播放，引擎滞后 1.5–5.1 秒，每轮对齐后 Δ位置=Δ时间（≤0.02 秒差），无 `resuming once`/`engine stopped again`；结尾起播从头、自然到结尾、播放中 +1 秒正常；工程校验和未变。未测：字幕跳句（工程无字幕轨）、列表滑块、读屏路径。
+结果（2026-12-15）：只改 Kotlin，引擎仍 0.2.83；APK 261,281,415 bytes（versionName 0.2.87，versionCode 16777815），已发 GitHub Releases：`https://github.com/Lanren152/Concat/releases/download/v0.2.87/Concat-0.2.87.apk`。真机（Redmi 10X）：播放中拖时间轴（22-34 后拖；22-38 前拖 +2.5 秒、后拖 −2.86 秒）播放不中断，单一 `play true`→`play false (announce=true)`；6 轮快滑后立刻点播放，引擎滞后 1.5–5.1 秒，每轮对齐后 Δ位置=Δ时间（≤0.02 秒差），无 `resuming once`/`engine stopped again`；结尾起播从头、自然到结尾、播放中 +1 秒正常；工程校验和未变。未测：字幕跳句（工程无字幕轨）、列表滑块、读屏路径。
 
 ## 0.2.88 主轨吸顶与主轨磁性（2026-12-15）
 

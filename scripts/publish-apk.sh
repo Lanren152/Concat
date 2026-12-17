@@ -3,11 +3,11 @@
 #
 #   ./scripts/publish-apk.sh <apk 路径> [--keep] [--tag vX.Y.Z] [--notes 说明]
 #
-# 版本号默认从文件名里的 x.y.z 取；仓库默认 Lanren152/concat-builds，
+# 版本号默认从文件名里的 x.y.z 取；仓库默认 Lanren152/Concat，
 # 可用环境变量 PUBLISH_REPO=owner/repo 覆盖。令牌读 ~/.config/github/pat.txt。
 set -euo pipefail
 
-REPO="${PUBLISH_REPO:-Lanren152/concat-builds}"
+REPO="${PUBLISH_REPO:-Lanren152/Concat}"
 TOKEN_FILE="${GITHUB_TOKEN_FILE:-$HOME/.config/github/pat.txt}"
 PY="$(command -v python3 || command -v python)"
 

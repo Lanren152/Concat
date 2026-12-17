@@ -89,16 +89,16 @@
 - APK 261,251,755 bytes（0.2.81 / 16777809，`D:/rain/concat/Concat剪辑-0.2.81.apk`）。未真机验证。
 
 ## 构建产物发布到 GitHub（2026-12-14）
-- 公开仓库 `Lanren152/concat-builds` 只放 Release 附件；`scripts/publish-apk.sh <apk>` 上传后默认删本地副本（`--keep` 保留），版本号从文件名取，令牌读 `~/.config/github/pat.txt`。
-- 本地仓库 remote 是 `jub0t/Concat`，Lanren152 对它只有读权限（API `push:false`），源码推不上去；APK 走 releases 仓库。
-- 已发布 0.2.79/0.2.80/0.2.81，链接形如 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.81/Concat-0.2.81.apk`（无鉴权 200）。本地副本（仓库根与 `D:/rain/龙虾/_share`）已删。
+- 公开仓库 `Lanren152/Concat` 的 Releases 放构建附件（2026-12-17 前为独立仓库 `concat-builds`，现已并入源码仓库）；`scripts/publish-apk.sh <apk>` 上传后默认删本地副本（`--keep` 保留），版本号从文件名取，令牌读 `~/.config/github/pat.txt`。
+- 本地仓库 remote 是 `jub0t/Concat`，Lanren152 对它只有读权限（API `push:false`），源码推不上去；2026-12-17 起源码另推到自建仓库 `Lanren152/Concat`，APK 也发在同一仓库的 Releases。
+- 已发布 0.2.79/0.2.80/0.2.81，链接形如 `https://github.com/Lanren152/Concat/releases/download/v0.2.81/Concat-0.2.81.apk`（无鉴权 200）。本地副本（仓库根与 `D:/rain/龙虾/_share`）已删。
 - `.gitignore` 忽略 `/Concat*.apk`；`.gitattributes` 强制 `*.sh eol=lf`。
 
 ## 0.2.82 拖动缩略图与三处引擎优化（2026-12-14）
 - 备用机实测 0.2.81：播放正常（连点 8 次逐次响应、14.4 秒无中途停），拖动时缩略条整条变纯色块。根因是 `Timeline.kt` 的 `quick` 模式（0.2.62 为省重绘）：拖拽/惯性期间片段只画纯色块，0.2.81 的窗口缓存没机会显示。
 - 修法：`MediaCache.peek()` 只取已缓存条带不发请求；`drawFilmstrip` 加 `peekOnly`；`quick` 分支照常画缩略条。
 - 引擎：`concat_api::media_alone`（filmstrip/peaks 不拿 Api 锁）；`supervise_stream` 秒挂退避 1→30 秒、`wake` 可打断；`decode_key` bus 分支改相对位置（毫秒取整），移动带降噪层片段复用混音，不再重跑 DFN3。
-- 引擎重编 0.2.82，`.so` 125,218,200；APK 261,253,947（versionCode 16777810），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.82/Concat-0.2.82.apk`。
+- 引擎重编 0.2.82，`.so` 125,218,200；APK 261,253,947（versionCode 16777810），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.82/Concat-0.2.82.apk`。
 - 真机（Redmi 10X）：慢拖/快甩后缩略条立即有图；播放 4.46 秒起播持续；连点 8 次逐次响应；无「3 readers」「no MediaCodec seat」。未测：降噪缓存与音频退避无可复现场景；mix 键单测留给 CI。
 - 构建坑：`build-rust.sh` 后台跑完前别 TaskStop，残留 cargo/rustc 占 target 锁会让下一次链接报 `STATUS_DLL_INIT_FAILED`（0xc0000142）；先 taskkill 掉 5 个进程再重跑即可。
 
@@ -107,26 +107,26 @@
 - **剪掉静音**：`media/Silence.kt` 纯函数（`quiet()`/`plan()`，单测 `SilenceTest` 7 项），`EditorViewModel.findSilence/cutSilence`。读数走 `api.mediaPeaks(path,file,perSecond=20)`（波形 [-1,1]，1000 桶/秒缓存后降采样），阈值振幅 `10^(dB/20)`；−35/−30/−25 三档 × 0.5/0.8/1.2 秒。规则：只读主轨未静音视频片段；整段安静的片段跳过（保画面）；`speedCurve` 片段跳过；朝说话侧留 0.15 秒呼吸、贴片段边不留；跨片段相邻静音合并；`Commands.batch(cutRange)` 倒序，一步撤销，标签「剪掉静音」。入口：字幕面板「全部字幕整理」+ 无字幕时「识别与导入」页底部；有主轨视频选中时多「当前片段」范围。
 - **文字局部样式**：`CaptionRunDialog` 改公用（参数由 Clip 换成 content，`title` 可传），`Panels.kt` TextPanel 底部加「局部样式」，写本地 style 随保存落 `text.runs`。
 - 验证（Redmi 10X）：77.6 秒口播标准档 8 段 5.6 秒；01:50→01:44 后一步撤销回 01:50；HELLO 五字黄色加粗，工程 `runs` 正确。测试前把工程目录 `cp -r` 到 `/sdcard/concat-backup-0.2.84-1/`，测完 `cp` 三份工程文件还原（shell 对 Android/data 可读可写）；空字幕轨会残留 `t24` 之类空轨，还原文档后消失。
-- APK 262,386,484 bytes（versionCode 16777812），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.84/Concat-0.2.84.apk`。
+- APK 262,386,484 bytes（versionCode 16777812），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.84/Concat-0.2.84.apk`。
 
 ## 0.2.85 惯性滑动不再停掉刚起的播放（2026-12-14）
 - 现象：时间轴滑很远后点播放，第一下播一下就停，第二下仍停，第三下才正常；日志（0.2.84）`play true` → `engine playing` → 4ms 后 `scrub pauses playback` → `play false`。
 - 根因：横向拖动的惯性（`Timeline.kt` 的 `animateDecay` fling）在手指抬起后继续 `dragScrub` 一秒以上；用户点播放后，一次惯性 scrub 落到 `scrubTo` 的「播放中滑动即暂停」规则上。
 - 修法：`Timeline.onScrub` 改为 `(seconds, live)`，手指 true、惯性 false；`EditorViewModel.scrubTo(seconds, live)` 在 `!live && playing` 时直接返回（不暂停也不 seek）；`Timeline` 收 `playing`，`LaunchedEffect(playing)` 开播即取消 fling 与补发 scrub。单参 `scrubTo` 语义不变。
 - 验证（Redmi 10X）：远滑后立刻点播放，日志无 `scrub pauses playback`，连续播放 4.6 秒；播放中手指拖动仍暂停；随后点播放正常。
-- APK 261,278,915 bytes（versionCode 16777813），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.85/Concat-0.2.85.apk`。
+- APK 261,278,915 bytes（versionCode 16777813），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.85/Concat-0.2.85.apk`。
 
 ## 0.2.86 引擎自停不再让播放按钮说谎（2026-12-14）
 - 用户追问第二下仍停、且进度条早已停下，排除惯性。第二机制：渲染线程 `at >= duration` 直接 `playback.pause()`，不经过 Kotlin 的暂停函数；界面 `playing` 不立即变，加上点播放后的 800ms 乐观窗口，按钮一直说「播放中」，下一次点击被当成暂停。
 - 修法（只改 Kotlin，引擎仍 0.2.83）：新增 `seenPlay`，引擎确认播放过后 `agreeing` 直接成立，一停就信引擎、按钮当场回「播放」；`playAskedAt` 记播放起点，2.5 秒内、未到结尾（`at < loopAt - 0.2`）的自停 `refresh()+play()` 恢复一次（记 `resuming once`）；再停则播报「播放又停了，位置 X，全长 Y」并记 `engine stopped again`。正常到结尾不触发恢复。
 - 验证（Redmi 10X）：普通播放/暂停正常；远滑后播放 3.7 秒无 `scrub pauses playback`；结尾播放从头开始；143.28→148.29 秒自然到结尾只有 `the preview reached the end`，无恢复行。
-- APK 261,281,255 bytes（versionCode 16777814），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.86/Concat-0.2.86.apk`。
+- APK 261,281,255 bytes（versionCode 16777814），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.86/Concat-0.2.86.apk`。
 
 ## 0.2.83 缩略图提速与换工程席位回收（2026-12-14）
 
 - 烟测发现：1080p60 每 6 秒缩略窗口解码 3.4 秒；换工程后新预览出现 `no MediaCodec seat left ... decodes in software`（旧工程读者池占满 5 席）。
 - 修法：`keyframe_tiles`/`seek_each` 加 `.at_a_glance()`（跳去块滤波与非参考帧）；`Api::close` 成功后 `close_idle(ZERO)` 释放空闲读者。
-- 引擎重编 0.2.83，`.so` 125,218,616；APK 261,251,819（versionCode 16777811），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.83/Concat-0.2.83.apk`。
+- 引擎重编 0.2.83，`.so` 125,218,616；APK 261,251,819（versionCode 16777811），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.83/Concat-0.2.83.apk`。
 - 真机：清缓存后打开 1080p60 工程，窗口解码不再出现 ≥1.5 秒慢日志；先开 1080p60 再切工程，新预览 `seat 1/5` 拿回硬件席位；播放正常。未测：缩略图块状感、桌面端多工程并用。
 
 ## 0.2.87 播放中拖动不停播 + 起播位置对齐（2026-12-15）
@@ -134,20 +134,20 @@
 - **播放中拖动只跳位置、不停播放**：`EditorViewModel.scrubTo` 删掉 `if (playing) { note("scrub pauses playback…"); pause() }`，只更新 playhead / `_ui.position` 并走限流 seek；手指拖动、开头/−1 秒/+1 秒/结尾、跳转框、标记、字幕跳句行为一致。惯性 fling（`live=false`）在播放中仍被忽略，`Timeline` 的 `LaunchedEffect(playing)` 开播仍取消 fling 与补发 scrub。字幕面板跳句 `jump` 改为 `if (!editor.ui.value.playing) editor.togglePlay()`（以前靠 scrubTo 暂停再由 toggle 起播，现在播放中 scrubTo 不停，直接 toggle 会反过来暂停）。
 - **起播位置对齐**：`seeks` 由 `Channel<Double>` 改为 `Channel<SeekReq(seconds, epoch)>`；`@Volatile seekEpoch` 在 `setPlaying(true)` 的 transport 锁内自增（点播放之前排队的 seek / 迟到的 `seekTrail` 全部过时被丢弃）；同锁内把引擎 `seek` 到 `playhead.value`（与 `shown.position()` 差 >0.05 秒时，记 `play starts at X, preview was at Y`）再 `play()`；seek 消费协程拿 transport 锁、只应用 `epoch == seekEpoch` 的请求；`change(seekTo)` 同步 `playhead.value`；起播位置由 `maxOf(playhead, ui.position)` 改为 `playhead.value`。
 - 验证（Redmi 10X，引擎 0.2.83）：22-34 播放中拖时间轴、22-38 播放中前拖 +2.5 秒 / 后拖 −2.86 秒，均为单一 `play true`→`play false (announce=true)`，无 `scrub pauses playback`；6 轮快滑后立刻点播放（引擎滞后 1.5–5.1 秒），每轮 `play starts at … preview was at …` 对齐，起播后 Δ位置=Δ时间（误差 ≤0.02 秒），无 `resuming once`；结尾起播从头、近结尾自然到结尾、播放中 +1 秒都正常。未测：字幕跳句（工程无字幕轨）、列表滑块。
-- APK 261,281,415 bytes（versionName 0.2.87，versionCode 16777815），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.87/Concat-0.2.87.apk`。
+- APK 261,281,415 bytes（versionName 0.2.87，versionCode 16777815），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.87/Concat-0.2.87.apk`。
 
 ## 0.2.88 主轨吸顶与主轨磁性（2026-12-15）
 - 用户报：素材移到画中画后跑到主轨上方；主轨应吸顶、其他轨都在主轨下方；主轨会空出一段不合适。确认方案（用户「对的，按照你的建议来」）：① 画布时间轴主轨固定第一行（轨多滚动时主轨不动），其他轨在主轨下方按引擎 index 升序（越往下越靠前），列表模式同序；② 移到画中画=从主轨抽出（后面主轨片段左移补位），画中画按原时间放好，其他轨不动；放回主轨=插到离它最近的接缝并顺延主轨后面片段；③ 主轨磁性：沿主轨拖动夹在前后邻居之间不留空不重叠，拖到其他轨合拢主轨，画中画拖到主轨=吸附接缝插入顺延；旧工程已有的洞不自动合拢；均一步撤销。
 - **引擎 0.2.88**（`concat-doc` / `concat-api`）：`MoveClips { moves, ripple }`、`MoveClipsToNewTrack { moves, bottom, ripple }`（wire 默认 false）。`clips.rs`：`close_up`（被抽走的片段之后同轨左移补位）、`move_clips` ripple（异轨落到主轨：只把主轨起点 ≥ 新起点的片段右移让位，其他轨不动，`ripple(..., linked=false)`；离开主轨：主轨合拢并 `sweep_transitions`）、`move_to_new_lane` ripple（离开主轨同样合拢）。`place.rs` 新增 `Ed::main_lane(sequence)`＝最低有画面的轨、没有则最低轨，和客户端 `mainTrackIndex` 同规则（22-34 这类旧工程有空轨排在有画面的轨下面，不能用 `lanes().first()`）。`concat-doc` 新增 5 个单测（新轨合拢/留洞、落主轨让位且别的轨不动、离主轨合拢、空轨在画面轨下面时主轨判定），全量 `cargo test -p concat-doc` 通过。
 - **Kotlin**：`Timeline.kt` 重写 `layoutLanes`（主轨钉在标尺下；其余轨按存储序排在下面；下方区域 `clipRect(restTop…)` 裁切，滚动量 `LaneLayout.scrollLimit`，末行下保留 `DROP_STRIP=44dp` 给拖到最下面新建轨用）；`mainTrackIndex` 旁新增 `mainPictures` / `mainFreeStart`（主轨片段夹在前后邻居之间，无后邻时不许右移留洞）/ `mainInsertStart`（吸附最近接缝）；长按拖动分支：主轨片段沿主轨夹紧、画中画拖到主轨吸附接缝、离开主轨带 ripple；拖到主轨上方夹回第 0 行；只有拖到最后一行下方才建新轨（`LaneTarget.NewTop`，`NewBottom` 删除）。`EditorViewModel.kt`：`move()` 统一算 `ripple` 与吸附，`mainFreeStart` 把人夹住时提示「主轨上的片段必须紧挨着…」；`toOverlay()` 画面离开主轨且主轨无旧音频时 `ripple=true`，提示「后面一段已前移补位」；`toMainTrack()` 用 `mainInsertStart` + `ripple=true`，提示「后面的片段已顺延让位」；`laneAllows` 去掉 NewBottom。`ConcatApi.kt` 三个命令加 `ripple` 参数；`FakeEngineBridge.kt` 同步 ripple 与主轨判定。`AccessibleTimeline.kt` 列表同序（主轨在前，其余升序）；`ClipTimingPanel` 的 上轨/下轨 改成屏幕方向（上轨=index−1，下轨=index+1；旧音频在主轨时从下轨去音频轨，无音频轨则 `NewTop`）。`EditorScreen.kt` 更新三处提示文案。
 - **真机（Redmi 10X，引擎 0.2.88 `.so` 125,225,256）**：22-34（先备份 `/sdcard/concat-backup-0.2.88/2234/`）分割成 9.0s + 100.9s 后实测：画布主轨钉顶、其他轨在下；移到画中画 → 新轨 `t181`（栈顶，画布最下行）0–9s，主轨后段 9.0→0，总长 01:49→01:40，降噪层未动；放回主轨 → 插回主轨 0、后段 0→9.0，总长还原，一步撤销回到画中画态；列表模式主轨在上、视图轨在下；位置与时长面板 上轨/下轨 方向与屏幕一致（上轨 t182→t181、下轨回 t182；最前轨下轨禁用）；`input motionevent` 长按拖动：画中画拖到主轨→插 0 后段 9.0 顺延，主轨片段拖到画中画轨→主轨合拢 0，竖滑在钉住的主轨下方滚动，画中画拖到底部条→新建 `t183`（最前），画中画横拖到 1.0s，主轨片段横拖不动不留洞，位置与时长「右移」对主轨无效（JSON 未变）。测完 22-34 三个工程文件已从备份还原（md5 4066631ca82ffd6713ef030024844179）。`gradlew testDebugUnitTest` 通过。
-- APK 315,036,896 bytes（versionName 0.2.88，versionCode 16777816；包内带工作区 `assets/ms-voices` 语音包，未压缩 213MB；比 0.2.87 的 261,281,415 大 54MB，大小差异未逐项核对），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.88/Concat-0.2.88.apk`。未测：普通新工程（主轨本就在最底层）上的拖动；双指缩放时间轴；读屏路径；旧工程原有空洞不自动合拢。
+- APK 315,036,896 bytes（versionName 0.2.88，versionCode 16777816；包内带工作区 `assets/ms-voices` 语音包，未压缩 213MB；比 0.2.87 的 261,281,415 大 54MB，大小差异未逐项核对），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.88/Concat-0.2.88.apk`。未测：普通新工程（主轨本就在最底层）上的拖动；双指缩放时间轴；读屏路径；旧工程原有空洞不自动合拢。
 ## 0.2.89 大文件导入不再白白压缩（2026-12-15）
 - 用户报：导入 14:40、200 多兆的 1080p 视频，一直停在「正在导入／过大，压缩到 1080p／第 1 个，共 1 个／0%」。根因：旧逻辑只看文件 >200MB 就重编码成 1080p，不看分辨率，1080p 源也白压几分钟；导入框的百分比只算已完成的文件数，压缩期间永远是 0%。
 - **新规则**（`media/ImportRules.kt`）：字节数 >200MB **且** 画面短边 >1080p 才压缩；1080p 及以下大文件原样直接导入。`videoShownSize()` 用 `MediaMetadataRetriever` 读宽高与 rotation（90/270 交换），`targetSize()` 短边缩到 1080、两边取偶数。新增 `ImportRulesTest` 7 个单测（1080p 大文件不压、4K 大文件压、4K 小文件不压、刚好过线、未知尺寸不压、rotation、目标尺寸）。
 - **压缩进度与取消**（`EditorViewModel.compressVideo`）：订阅 `api.events`（`CoroutineStart.UNDISPATCHED` 先订阅再 `exportRun`，`early` 缓冲 job 名回来前的事件），`ApiEvent.Progress` → `Importing.fraction`（节流 1%），导入框显示「压缩中」+ 真实百分比；`EditorScreen.kt` 进度条与百分比读 `fraction`，没有压缩时仍按文件数。取消/异常时 `exportCancel` 并删半成品输出与临时工程目录；新拷贝的素材用 `unplaced` 记账，取消或失败在落轨前删掉，不留在媒体目录；压缩成功删新拷贝的原大文件（复用的共享文件保留），提示「已导入 N 个素材（1 个压缩到 1920×1080，省 X）」；压缩失败退回导入原文件。
 - 只改 Kotlin，引擎 `.so` 沿用 0.2.88（`src/Cargo.toml`/`Cargo.lock` 版本号 0.2.89）。真机（Redmi 10X，新建 16:9 测试工程）：262,562,718 bytes / 80 秒 1080p → 直接导入（01:20 落轨，约 2.5 秒，无压缩框）；269,194,170 bytes / 24 秒 4K → 显示「正在压缩到 1080p」进度 0%→39%→完成，产出 18,158,466 bytes 1080p，时长 01:20→01:44，原 4K 拷贝已从媒体目录清掉；压缩到 4% 时取消 → 提示「已取消，没有导入」，媒体目录无残留。测试工程已用 App 内删除；用户工程 22-34 md5 未变（4066631ca82ffd6713ef030024844179）。测试机 `/sdcard/Download/` 暂留 concat-big1080.mp4、concat-big4k.mp4 两个测试视频（待用户确认删除）。
-- APK 262,417,413 bytes（versionName 0.2.89，versionCode 16777817），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.89/Concat-0.2.89.apk`。未测：真机 14 分钟级别超长压缩、压缩中接电话/切后台（仅代码路径）、多文件混合压缩的百分比（按单文件）。
+- APK 262,417,413 bytes（versionName 0.2.89，versionCode 16777817），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.89/Concat-0.2.89.apk`。未测：真机 14 分钟级别超长压缩、压缩中接电话/切后台（仅代码路径）、多文件混合压缩的百分比（按单文件）。
 
 ## 0.2.90 剪口播独立成工具并支持手工勾选，三个编辑与播报开关（2026-12-15）
 - 用户拍板 0.2.89 方案并补充：「剪口播除了自动之外，手工一定要能干预，说了好几遍的句子可以只保留自己想要的」。本轮做完方案里的三块：剪口播独立工具 + 手工勾选、移动后继续播放开关、播报/浮窗开关。
@@ -161,7 +161,7 @@
 - **设置 → 编辑与播报**（新文件 `EditorPrefs.kt`，SharedPreferences `editor-prefs`，默认全开；读屏 `Role.Switch`，带状态描述）：①「移动素材后继续播放」：关掉后，正在播放时拖动 / 移动、移到画中画、放回主轨、换前换后都会暂停（`change(label, seekTo, pauseAfter)` 里 `pauseAfter = true` 的调用点：`move` / `swapWithNeighbor` / `toOverlay` / `toMainTrack`）；②「操作播报（屏幕朗读）」：`say()` 除 Toast 外向 `ViewModel.announcements`（`MutableSharedFlow`，extraBufferCapacity 32，`tryEmit`）发一份，`EditorScreen` 收集后调 `View.announceForAccessibility`，屏幕上不出现浮窗；③「屏幕浮窗提示」：`say()` 的 Toast，关掉后只走读屏播报。播放/暂停/自然结束的播报改为带区间：「从 X 播放到 Y」（Y 为编辑结尾）、「已暂停，从 X 到 Y」（开始时与暂停点相同则只说「已暂停，X」）、「已到结尾，从 X 到 Y」（`playStartedAt` 记起播位置；媒体音量为零时仍带「手机媒体音量是零，按音量键调大」）。
 - 只改 Kotlin（引擎 `.so` 沿用 0.2.88；`src/Cargo.toml` / `Cargo.lock` 版本号 0.2.90）。`gradlew testDebugUnitTest` 全过（TalkCutTest 10、ImportRulesTest 7、SilenceTest 7、CaptionTextTest 7、SubtitleTextTest 4、EdgeDrmTest 1，共 36 项）。
 - 真机（Redmi 10X，新建 16:9 工程，导入相册 1920×1080 口播 1:49.9）：设置页三开关显示正确，`editor-prefs.xml` 写入 `toast_hints` / `announce_actions` / `continue_play_after_move`；浮窗提示关时剪口播后无 Toast。按声音剪停顿：默认档检测出 7 段共 4.0 秒（00:14.09 起 0.4 / 00:28.16 起 0.3 / 00:38.05 起 0.8 …）；点掉第 2 段 → 已勾选 6 段 3.7 秒；全不选 → 0 段按钮置灰；重新全选 → 剪掉 7 段，全长 01:49.9→01:45.7，一步撤销回 01:49.9。转写后剪口播：SenseVoice 转出 47 句；自动标出 重复 4（「一个」「非常」各 2 字）与 停顿 8（「停顿 0.9 秒」「1.4 秒」「1.2 秒」「1.1 秒」「1.3 秒」等胶囊），已勾选 10 段 4.2 秒；点词「想」→ 11 段 4.3 秒；整句 47 → 12 段 7.4 秒（整句按钮变强调色、整句字块变红），再点取消回 11 段 4.3 秒；停顿类关 → 3 段 0.6 秒；重复类关 → 1 段 0.1 秒；全不选 → 「还没有勾选要剪的地方：点词、点停顿、或点整句切换。」按钮置灰；重复类开 → 2 段 0.5 秒；最短停顿改 0.5 → 17 段 5.1 秒；两边各留改 0.5 → 6 段 1.4 秒；恢复 0.8 / 0.3 → 10 段 4.2 秒；试听第一处跳到 00:16 起播；剪掉 10 段 → 01:49.9→01:45.7，一步撤销回 01:49.9。字幕面板：整理页只剩 按标点断句 / 清理标点 / 批量替换；转写 47 行放入字幕轨 → 删除全部字幕确认框 → 字幕轨 47→0 句、全长仍 1:49.9 → 一步撤销回 47 句。移动素材后继续播放：关 → 播放中（00:54）「更多工具 → 移到画中画」立即暂停（走带变播放键）；开 → 同样操作继续播放（暂停键、01:42 仍在走）。面板收起时列表只露 1–2 行，点右上展开箭头看全。测试工程已用 App 内菜单删除；用户工程未打开未改动。
-- APK 261,371,415 bytes（versionName 0.2.90，versionCode 16777818），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.90/Concat-0.2.90.apk`。未测：真 TalkBack 耳听区间播报与浮窗关闭后的读屏效果（只核了代码路径与开关）；时间轴手指拖动释放触发 `move` 的暂停（用 移到画中画 验证了同一条 `pauseAfter` 路径）；水词自动标记（该视频没检出，只在单测覆盖）；Qwen3 模型；带变速曲线片段的跳过提示。
+- APK 261,371,415 bytes（versionName 0.2.90，versionCode 16777818），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.90/Concat-0.2.90.apk`。未测：真 TalkBack 耳听区间播报与浮窗关闭后的读屏效果（只核了代码路径与开关）；时间轴手指拖动释放触发 `move` 的暂停（用 移到画中画 验证了同一条 `pauseAfter` 路径）；水词自动标记（该视频没检出，只在单测覆盖）；Qwen3 模型；带变速曲线片段的跳过提示。
 
 ## 0.2.91 主轨剪接点可回拉：拖过邻段改为滚动裁剪（2026-12-15）
 - 用户反馈：一段视频拆成两段后两段都能再缩短，但「拉住第二段的头部往左拖」或「拉住第一段的尾部往右拖」拉不长，期望总时长不变时拖的那段变长、邻段让出。根因：主轨 0.2.88 起紧密排列，旧 `trimRange` 和引擎 `trim(ripple=false)` 都不许过邻段边界，紧贴的两段可动空间为 0。
@@ -176,14 +176,14 @@
   - 位置与时长面板的「片段开头延长 0.5 秒」连点 3 次（当时空隙 1 秒）→ 素材一 39.5 秒、素材二 40.5 秒（先填 1 秒空隙再滚 0.5 秒）。
   - 退出工程重开，回拉结果已保存（39.5 / 40.5）。
   - 测试工程已用 App 内菜单删除；用户工程未打开未改动。
-- APK 261,376,555 bytes（versionName 0.2.91，versionCode 16777819），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.91/Concat-0.2.91.apk`。未测：拖到素材源边界/邻段 1/60 秒地板时的实机手感（单测覆盖）；变速曲线/倒放片段在真机不回拉；其他轨不回拉；真 TalkBack 下拖动预览朗读。
+- APK 261,376,555 bytes（versionName 0.2.91，versionCode 16777819），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.91/Concat-0.2.91.apk`。未测：拖到素材源边界/邻段 1/60 秒地板时的实机手感（单测覆盖）；变速曲线/倒放片段在真机不回拉；其他轨不回拉；真 TalkBack 下拖动预览朗读。
 
 ## 0.2.92 剪段端点落在片段接缝 1/60 秒内不再报 Overlap（2026-12-15）
 - 用户反馈（截图）：编辑中弹出英文提示 `That edit would leave the project broken: c116: Overlap { with: c184 }.`。根因：`cutRange`（剪口播的两种模式、字幕「连同视频剪掉」都走它，`EditorViewModel.cutRanges` / `cutCaption`）把剪段转成整条批处理时，若 `from`/`to` 落在任一轨某片段起点或终点 ±1/60 秒以内，引擎 `cut_range` 里的 `split_one(id, at, MIN_LEN.dur())` 因 `MIN_LEN` 余量拒绝切开，原片段仍跨着边界；随后 `to` 之后的片段整体左移 `span`，与未切开的片段重叠，提交校验报 Overlap 并把整次剪段撤销。剪口播面板点「剪掉 N 段」后立即关闭并清掉勾选，所以失败只表现为回到主界面弹一条英文提示。与 0.2.91 的回拉无关（4000 组随机 trim 批量验证无 Overlap）。
 - 修复（引擎 `src/crates/concat-doc/src/commands/clips.rs` `cut_range`）：切分改用零余量 `TickDur::ZERO`，任何严格在片段内部的刻度都能切开；切点离片段边缘不足 `MIN_LEN` 的边角小片同时丢掉（`from` 左侧产生的头片、`to` 右侧产生的尾片），不留碎屑也不产生重叠；其余取走中间、左移后续的逻辑不变。只改引擎，Kotlin 无改动（`src/Cargo.toml` / `Cargo.lock` 版本号 0.2.92）；引擎用 `./build-rust.sh release aarch64-linux-android` 重建（10 分钟），`libconcat_mobile.so` 125,224,472 bytes（原 0.2.88 的 125,225,256）。
 - 测试：`concat-doc` 新增 `a_cut_a_hair_inside_a_clip_edge_splits_cleanly`（切点距接缝 5ms 的起点侧与终点侧各一例，断言切后片段区间），`cargo test -p concat-doc` 全过（lib 84、commands 71、model_rules 24 等）。`gradlew testDebugUnitTest` 48 项全过。
 - 真机（Redmi 10X，新工程导入 1:20 测试视频，在 40 秒处分割；推入 48 字节 SRT `00:00:40,005 --> 00:00:41,500` 并在字幕面板导入，得到起点 40.005 秒的字幕一句；点该句「连同视频剪掉」）：0.2.92 剪掉成功、无报错，全长 1:20→1:18.5，素材一 [0, 40] 40 秒、素材二 [40, 1:18.5] 38.5 秒（40.005 起点与 40 接缝间 5ms 边角随剪段去掉）。随后画布手柄右拉回拉正常（素材一 40→40.9 秒、素材二 38.5→37.6 秒，总长 1:18.5 不变）。测试工程已用 App 内菜单删除；测试机 `/sdcard/Download/boundary.srt`（48 字节）未清；用户工程未动。
-- APK 261,378,527 bytes（versionName 0.2.92，versionCode 16777820），已发 `https://github.com/Lanren152/concat-builds/releases/download/v0.2.92/Concat-0.2.92.apk`。未测：用户那些工程里下一次剪口播（复现得靠与接缝只差几毫秒的随机剪点，真机用 5ms SRT 构造验证）。
+- APK 261,378,527 bytes（versionName 0.2.92，versionCode 16777820），已发 `https://github.com/Lanren152/Concat/releases/download/v0.2.92/Concat-0.2.92.apk`。未测：用户那些工程里下一次剪口播（复现得靠与接缝只差几毫秒的随机剪点，真机用 5ms SRT 构造验证）。
 
 ## 0.2.93 剪口播转写列表读屏：整句一个焦点，词和停顿只念自己（2026-12-15）
 - 用户反馈：剪口播转写后每个字都是一个焦点（这点接受），但每个字还重复念同一段提示（「保留，点按剪掉 / 已勾选剪掉，点按保留」，再叠加复选框状态）；要求去掉重复提示，每一段（整句）做成第一层焦点，段内每个字是第二层焦点。
@@ -226,4 +226,4 @@
 ## 0.2.98 重构、性能、新功能与模型升级收口 / GitHub 发布（2026-12-16–17）
 - 汇总与分项验证见 `STATUS.md` 的「0.2.98 重构、性能、新功能与模型升级收口」：0.2.97/0.2.98 UI 重构与性能优化、Wave 2–3 功能、FireRed v2 / Parakeet ASR、Beat This! 节拍检测、RVM ResNet50 与 BiRefNet V2 lite 抠像、静默分档、代理预览 / 人声分离 / AI 画质增强、无障碍触摸浏览、首页直达与画布自适应、纯 GPU 美颜、声音作用域/目录去重/缓存与模型清理/取消导入/片段状态播报闭环。
 - 版本号已从 0.2.97 升到 0.2.98（`src/Cargo.toml` / `src/Cargo.lock`），重编 `libconcat_mobile.so`（143,187,072 bytes）与 Debug APK：277,661,499 bytes（versionName 0.2.98，versionCode 16777826）。`gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug` 通过，单测 82 项全过。
-- 已发 GitHub Release：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.98/Concat-0.2.98.apk`（资产 `Concat-0.2.98.apk`，约 264.8 MB，SHA-256 `c821e6a4aa2e1544f50e59e2d2ca925a058a5ba66fba6b3ab628ebe9b5b9e035`）；发布说明涵盖 0.2.93–0.2.98。
+- 已发 GitHub Release：`https://github.com/Lanren152/Concat/releases/download/v0.2.98/Concat-0.2.98.apk`（资产 `Concat-0.2.98.apk`，约 264.8 MB，SHA-256 `c821e6a4aa2e1544f50e59e2d2ca925a058a5ba66fba6b3ab628ebe9b5b9e035`）；发布说明涵盖 0.2.93–0.2.98。源码与全部 15 个 Releases（v0.2.79–v0.2.92、v0.2.98）已统一在 `Lanren152/Concat`，原独立发布仓库已并入，旧附件地址统一改为 `https://github.com/Lanren152/Concat/releases/download/...`。
