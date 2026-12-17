@@ -3098,8 +3098,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun import(uris: List<Uri>, audio: Boolean, original: Boolean = false, insertAt: Double? = null) {
         if (uris.isEmpty() || closed) return
         importJob?.cancel()
+        _ui.update { it.copy(importing = Importing(0, uris.size, "")) }
         importJob = viewModelScope.launch {
-            _ui.update { it.copy(importing = Importing(0, uris.size, "")) }
             var landed = 0
             var committed = false
             val unplaced = ArrayList<File>()

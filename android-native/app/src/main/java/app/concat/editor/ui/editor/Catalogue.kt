@@ -118,6 +118,14 @@ class CatalogueViewModel(application: Application) : AndroidViewModel(applicatio
     fun find(id: String): PackageInfo? = _ui.value.packages.firstOrNull { it.id == id }
 }
 
+/** Built-in packages that already have dedicated panels, hidden from generic browse shelves to prevent duplicate stacking. */
+internal val DEDICATED_PANEL_PACKAGE_IDS = setOf(
+    "concat.adjust",
+    "concat.beauty",
+    "concat.chroma-key",
+    "concat.remove-black",
+)
+
 /** Which packages a sheet shows, and what it is called. */
 enum class Shelf(val title: String) { Effects("特效"), Filters("滤镜"), Transitions("转场") }
 
@@ -158,7 +166,7 @@ fun CatalogueSheet(
     var category by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { catalogue.load() }
 
-    val offered = state.packages.filter { it.kind in kinds }
+    val offered = state.packages.filter { it.kind in kinds && it.id !in DEDICATED_PANEL_PACKAGE_IDS }
     val shown = offered.filter { pkg ->
         (category == null || pkg.category == category) &&
             (query.isBlank() || listOf(pkg.name, pkg.category, pkg.description, zhPackageName(pkg.id, pkg.name), zhCategory(pkg.category))

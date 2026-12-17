@@ -30,6 +30,11 @@
 - **一期纯 GPU 实时基础美颜落地（2026-12-17）**：
   - Rust 引擎 `concat-effects` 新增内置 WGSL 滤镜包 `concat.beauty`（`smoothing` 磨皮 / `whiten` 美白 / `rosy` 红润；16 点保边双边滤波 + 绿通道微纹理保留 + 肤色区高光保护提亮与暖粉气色），`cargo test -p concat-effects` 78 项全过，已重编 `libconcat_mobile.so`（`143,187,240` bytes）。
   - 安卓端在画面「更多工具 → 画面与构图」紧挨「调色」新增极简 `BeautyPanel`（当前/本轨/全片作用域 + 3 条滑块 + 重置美颜），全零时自动移除效果，全机型实时可用。
+- **新功能闭环收口（2026-12-17）**：
+  - `ClipAudioPanel` 将「人声与背景分离（当前片段）」移至作用域选择器上方，杜绝本轨/全片作用域误导；检测到当前段已开降噪时提示「已开启降噪，口播分离无需叠加降噪。」；
+  - `Catalogue.kt` / `Panels.kt` 的通用浏览目录隐藏已有独立面板的 `concat.adjust`、`concat.beauty`、`concat.chroma-key`、`concat.remove-black`，避免重复入口叠加；
+  - `SettingsScreen.kt` 新增「预览与处理缓存」占用统计与安全清理按钮（仅清 `cache/proxy/`、缩略图缓存及未引用的 `enhance-*`/`reversed-*`），并新增「画面与音频模型」已下载占用展示与一键删除（大白话命名，不暴露技术词）；
+  - `EditorScreen.kt` / `EditorViewModel.kt` 修复首页直达入口中途取消导入仍弹空面板的问题；`AccessibleTimeline.kt` 片段朗读按需补「，已增强」「，已分离人声」「，已美颜」。
 
 | 版本 | 内容 | 状态 |
 | --- | --- | --- |

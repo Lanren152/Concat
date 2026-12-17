@@ -827,5 +827,8 @@ private fun describe(view: ProjectView, clip: Clip): String {
         append("，从 ${spokenSeconds(clip.start)}到 ${spokenSeconds(clip.end)}")
         append("，时长 ${spokenSeconds(clip.duration)}")
         if (clip.muted) append("，已静音")
+        if (clip.enhanced?.on == true) append("，已增强")
+        if (clip.voice != null) append("，已分离人声")
+        if (clip.videoEffects.any { it.id == "concat.beauty" }) append("，已美颜")
     }
 }

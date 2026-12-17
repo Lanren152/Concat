@@ -269,10 +269,12 @@ fun EditorScreen(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var pendingTool by remember { mutableStateOf(startTool) }
+    var awaitingInitialImport by remember { mutableStateOf(initialImport != null) }
     var panel by remember { mutableStateOf<Panel?>(null) }
     LaunchedEffect(ui.view != null, initialImport) {
         val pending = initialImport ?: return@LaunchedEffect
         if (ui.view != null) {
+            awaitingInitialImport = true
             onInitialImportConsumed()
             model.import(pending.uris, audio = false, original = pending.original)
         }
@@ -280,12 +282,16 @@ fun EditorScreen(
     LaunchedEffect(ui.view != null, initialImport, ui.importing, pendingTool) {
         val toolName = pendingTool ?: return@LaunchedEffect
         if (ui.view != null && initialImport == null && ui.importing == null) {
-            panel = when (toolName) {
-                "captions" -> Panel.Captions
-                "speech" -> Panel.Speech
-                "talkcut" -> Panel.TalkCut
-                else -> null
+            val hasClips = ui.view?.clips?.isNotEmpty() == true
+            if (!awaitingInitialImport || hasClips) {
+                panel = when (toolName) {
+                    "captions" -> Panel.Captions
+                    "speech" -> Panel.Speech
+                    "talkcut" -> Panel.TalkCut
+                    else -> null
+                }
             }
+            awaitingInitialImport = false
             pendingTool = null
         }
     }
@@ -565,6 +571,7 @@ fun EditorScreen(
                     onAutoDuck = { ratio, done -> model.autoDuckBgm(ratio, done) },
                     onClearDuck = model::clearDucking,
                     highRam = model.highRam,
+                    denoiseActive = model.denoiseCovers(ApplyScope.Clip),
                     isolating = ui.isolating,
                     onIsolateVoice = model::isolateVoice,
                     onCancelIsolate = model::cancelVoiceIsolate,

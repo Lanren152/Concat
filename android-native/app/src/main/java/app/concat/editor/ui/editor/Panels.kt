@@ -374,6 +374,7 @@ fun ClipAudioPanel(
     onClearDuck: () -> Unit = {},
     mutedForScope: (ApplyScope) -> Boolean = { clip.muted },
     highRam: Boolean = false,
+    denoiseActive: Boolean = false,
     isolating: Triple<String, Boolean, Float>? = null,
     onIsolateVoice: (String) -> Unit = {},
     onCancelIsolate: () -> Unit = {},
@@ -415,6 +416,73 @@ fun ClipAudioPanel(
                 label = { track -> audioTrackLabel(track, audioTracks.indexOf(track)) },
                 onSelect = { track -> if (track.index != current) onAudioStream(track.index) },
             )
+        }
+        if (highRam) {
+            val activeMix = clip.voice
+            var voiceGain by remember(clip.id, activeMix) { mutableFloatStateOf((activeMix?.voice ?: 1.0).toFloat()) }
+            var bgGain by remember(clip.id, activeMix) { mutableFloatStateOf((activeMix?.background ?: 0.0).toFloat()) }
+            val thisIsolating = isolating?.takeIf { it.first == clip.id }
+            SectionLabel("人声与背景分离（当前片段）")
+            if (denoiseActive) {
+                Text(
+                    "已开启降噪，口播分离无需叠加降噪。",
+                    style = ConcatType.caption,
+                    color = ConcatColors.warn,
+                )
+            }
+            if (thisIsolating != null) {
+                val pct = (thisIsolating.third.coerceIn(0f, 1f) * 100).roundToInt()
+                val stage = if (thisIsolating.second) "下载模型 $pct%" else "分离中 $pct%"
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    Text(stage, style = ConcatType.bodySmall, color = ConcatColors.accent, modifier = Modifier.weight(1f))
+                    GhostButton("取消", onClick = onCancelIsolate, height = 36.dp)
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    ChoiceChip(
+                        "口播分离",
+                        selected = activeMix?.kind == "speech",
+                        enabled = isolating == null,
+                        onClick = { onIsolateVoice("speech") },
+                    )
+                    ChoiceChip(
+                        "歌曲分离",
+                        selected = activeMix?.kind == "vocals",
+                        enabled = isolating == null,
+                        onClick = { onIsolateVoice("vocals") },
+                    )
+                    if (activeMix != null) {
+                        ChoiceChip(
+                            "关闭",
+                            selected = false,
+                            onClick = { onVoiceMix(null, 1.0, 1.0) },
+                            action = true,
+                        )
+                    }
+                }
+                if (activeMix != null) {
+                    ValueSlider(
+                        "人声音量",
+                        voiceGain,
+                        0f..2f,
+                        { "${(it * 100).roundToInt()}%" },
+                        onChange = { voiceGain = it },
+                        onDone = { onVoiceMix(activeMix.kind, voiceGain.toDouble(), bgGain.toDouble()) },
+                    )
+                    ValueSlider(
+                        if (activeMix.kind == "vocals") "伴奏音量" else "背景音量",
+                        bgGain,
+                        0f..2f,
+                        { "${(it * 100).roundToInt()}%" },
+                        onChange = { bgGain = it },
+                        onDone = { onVoiceMix(activeMix.kind, voiceGain.toDouble(), bgGain.toDouble()) },
+                    )
+                }
+            }
         }
         ScopePicker(scope) { scope = it }
         ValueSlider("音量", value, 0f..4f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onVolume(scope, value.toDouble()) })
@@ -541,66 +609,6 @@ fun ClipAudioPanel(
                         onClick = onClearDuck,
                         height = 38.dp,
                         modifier = Modifier.weight(0.9f),
-                    )
-                }
-            }
-        }
-        if (highRam) {
-            val activeMix = clip.voice
-            var voiceGain by remember(clip.id, activeMix) { mutableFloatStateOf((activeMix?.voice ?: 1.0).toFloat()) }
-            var bgGain by remember(clip.id, activeMix) { mutableFloatStateOf((activeMix?.background ?: 0.0).toFloat()) }
-            val thisIsolating = isolating?.takeIf { it.first == clip.id }
-            SectionLabel("人声与背景分离")
-            if (thisIsolating != null) {
-                val pct = (thisIsolating.third.coerceIn(0f, 1f) * 100).roundToInt()
-                val stage = if (thisIsolating.second) "下载模型 $pct%" else "分离中 $pct%"
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                ) {
-                    Text(stage, style = ConcatType.bodySmall, color = ConcatColors.accent, modifier = Modifier.weight(1f))
-                    GhostButton("取消", onClick = onCancelIsolate, height = 36.dp)
-                }
-            } else {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    ChoiceChip(
-                        "口播分离",
-                        selected = activeMix?.kind == "speech",
-                        enabled = isolating == null,
-                        onClick = { onIsolateVoice("speech") },
-                    )
-                    ChoiceChip(
-                        "歌曲分离",
-                        selected = activeMix?.kind == "vocals",
-                        enabled = isolating == null,
-                        onClick = { onIsolateVoice("vocals") },
-                    )
-                    if (activeMix != null) {
-                        ChoiceChip(
-                            "关闭",
-                            selected = false,
-                            onClick = { onVoiceMix(null, 1.0, 1.0) },
-                            action = true,
-                        )
-                    }
-                }
-                if (activeMix != null) {
-                    ValueSlider(
-                        "人声音量",
-                        voiceGain,
-                        0f..2f,
-                        { "${(it * 100).roundToInt()}%" },
-                        onChange = { voiceGain = it },
-                        onDone = { onVoiceMix(activeMix.kind, voiceGain.toDouble(), bgGain.toDouble()) },
-                    )
-                    ValueSlider(
-                        if (activeMix.kind == "vocals") "伴奏音量" else "背景音量",
-                        bgGain,
-                        0f..2f,
-                        { "${(it * 100).roundToInt()}%" },
-                        onChange = { bgGain = it },
-                        onDone = { onVoiceMix(activeMix.kind, voiceGain.toDouble(), bgGain.toDouble()) },
                     )
                 }
             }
@@ -1425,7 +1433,7 @@ fun PackagePanel(
     val clip = editorUi.view?.clip(editorUi.selected)
     val kinds = shelf.kinds(clip)
     LaunchedEffect(Unit) { catalogue.load() }
-    val offered = state.packages.filter { it.kind in kinds }
+    val offered = state.packages.filter { it.kind in kinds && it.id !in DEDICATED_PANEL_PACKAGE_IDS }
     // The chain's links this shelf owns, as (field, index, link).
     val links = clip?.let { c ->
         buildList {

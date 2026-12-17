@@ -94,15 +94,58 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val storage: StateFlow<StorageReport?> = _storage
     private val _scanning = MutableStateFlow(false)
     val scanning: StateFlow<Boolean> = _scanning
+    private val _extraModels = MutableStateFlow<List<ExtraModelItem>>(emptyList())
+    val extraModels: StateFlow<List<ExtraModelItem>> = _extraModels
 
     fun load() {
         models.refresh()
+        refreshExtraModels()
         viewModelScope.launch {
             _version.value = try {
                 app.api.version()
             } catch (_: Exception) {
                 null
             }
+        }
+    }
+
+    fun refreshExtraModels() {
+        viewModelScope.launch {
+            _extraModels.value = withContext(Dispatchers.IO) { scanExtraModels() }
+        }
+    }
+
+    fun deleteExtraModel(item: ExtraModelItem, onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            var freed = 0L
+            withContext(Dispatchers.IO) {
+                for (path in item.paths) {
+                    val f = File(path)
+                    if (f.isFile) {
+                        val len = f.length()
+                        if (runCatching { f.delete() }.getOrDefault(false)) freed += len
+                    }
+                }
+            }
+            _extraModels.value = withContext(Dispatchers.IO) { scanExtraModels() }
+            onResult("已删除「${item.label}」，释放 ${storageLabel(freed)}。")
+        }
+    }
+
+    private fun scanExtraModels(): List<ExtraModelItem> {
+        val dir = File(app.filesDir, "app.concat.editor/cutout-models")
+        if (!dir.isDirectory) return emptyList()
+        val groups = listOf(
+            Triple("portrait-cutout", "视频人像抠像", listOf("rvm-mobilenetv3.onnx", "rvm-resnet50.onnx")),
+            Triple("object-cutout", "物体与照片抠像", listOf("isnet-general-use.onnx", "birefnet-v2-lite-int8.onnx")),
+            Triple("brush-cutout", "画笔修正", listOf("slimsam-77-encoder.onnx", "slimsam-77-decoder.onnx")),
+            Triple("enhance", "画质增强", listOf("realesr-general-x4v3.onnx")),
+            Triple("vocals", "歌曲人声与伴奏分离", listOf("spleeter-2stems-vocals.fp16.onnx", "spleeter-2stems-accompaniment.fp16.onnx")),
+        )
+        return groups.mapNotNull { (id, label, names) ->
+            val files = names.map { File(dir, it) }.filter { it.isFile }
+            if (files.isEmpty()) null
+            else ExtraModelItem(id, label, files.sumOf { it.length() }, files.map { it.absolutePath })
         }
     }
 
@@ -164,6 +207,35 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Clears rebuildable proxy, filmstrip thumbnail cache and unreferenced temp copies. */
+    fun cleanCache(confirmed: List<String>, onResult: (String) -> Unit) {
+        if (_scanning.value) return
+        _scanning.value = true
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.IO) { readStorage() }
+            val still = report.cachePaths.toSet()
+            var deleted = 0
+            var bytes = 0L
+            withContext(Dispatchers.IO) {
+                for (path in confirmed) {
+                    if (path !in still) continue
+                    val file = File(path)
+                    val length = file.length()
+                    if (runCatching { file.delete() }.getOrDefault(false)) {
+                        deleted += 1
+                        bytes += length
+                    }
+                }
+            }
+            _storage.value = withContext(Dispatchers.IO) { readStorage() }
+            _scanning.value = false
+            onResult(
+                if (deleted == 0) "没有可清理的缓存。"
+                else "已清理 $deleted 个缓存文件，释放 ${storageLabel(bytes)}。",
+            )
+        }
+    }
+
     private suspend fun readStorage(): StorageReport {
         val dirs = app.projectsDir.listFiles()
             ?.filter { dir ->
@@ -199,6 +271,26 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
         val pool = app.mediaDir.listFiles()?.filter { it.isFile }.orEmpty()
         val unused = pool.filter { canonical(it.absolutePath) !in used }
+        val cacheFiles = mutableListOf<File>()
+        // 1. Rebuildable proxy files under each project's cache/proxy/
+        for (dir in dirs) {
+            val proxyDir = File(dir, "cache/proxy")
+            if (proxyDir.isDirectory) {
+                proxyDir.walkTopDown().filter { it.isFile }.forEach { cacheFiles += it }
+            }
+            // 2. Unreferenced temp copies (enhance-*, reversed-*) directly under cache/
+            if (complete) {
+                File(dir, "cache").listFiles()?.filter { f ->
+                    f.isFile && (f.name.startsWith("enhance-") || f.name.startsWith("reversed-")) &&
+                        canonical(f.absolutePath) !in used
+                }?.forEach { cacheFiles += it }
+            }
+        }
+        // 3. Filmstrip disk cache
+        val filmstrips = File(app.cacheDir, "filmstrips")
+        if (filmstrips.isDirectory) {
+            filmstrips.walkTopDown().filter { it.isFile }.forEach { cacheFiles += it }
+        }
         return StorageReport(
             projects = projects.sortedBy { it.name },
             folderBytes = projects.sumOf { it.folderBytes },
@@ -207,6 +299,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             unusedCount = unused.size,
             unusedBytes = unused.sumOf { it.length() },
             unusedPaths = unused.map { it.absolutePath },
+            cacheCount = cacheFiles.size,
+            cacheBytes = cacheFiles.sumOf { it.length() },
+            cachePaths = cacheFiles.map { it.absolutePath },
             complete = complete,
         )
     }
@@ -219,6 +314,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
 data class ProjectStorage(val name: String, val folderBytes: Long, val mediaCount: Int, val mediaBytes: Long)
 
+data class ExtraModelItem(val id: String, val label: String, val sizeBytes: Long, val paths: List<String>)
+
 data class StorageReport(
     val projects: List<ProjectStorage>,
     val folderBytes: Long,
@@ -227,6 +324,9 @@ data class StorageReport(
     val unusedCount: Int,
     val unusedBytes: Long,
     val unusedPaths: List<String>,
+    val cacheCount: Int = 0,
+    val cacheBytes: Long = 0L,
+    val cachePaths: List<String> = emptyList(),
     val complete: Boolean,
 )
 
@@ -248,8 +348,11 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
     val context = LocalContext.current
     val highRam = remember(context) { app.concat.editor.models.SherpaModels.isHighRamDevice(context) }
     val models by model.models.state.collectAsStateWithLifecycle()
+    val extraModels by model.extraModels.collectAsStateWithLifecycle()
     val version by model.version.collectAsStateWithLifecycle()
+    val screenView = LocalView.current
     var deleting by remember { mutableStateOf<ModelInfo?>(null) }
+    var deletingExtra by remember { mutableStateOf<ExtraModelItem?>(null) }
     LaunchedEffect(Unit) { model.load() }
     BackHandler(onBack = onBack)
 
@@ -295,6 +398,28 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                 )
             }
             if (!models.loaded) item { Text("加载中…", color = ConcatColors.fgMuted, style = ConcatType.caption) }
+            if (extraModels.isNotEmpty()) {
+                item { Heading("画面与音频模型") }
+                items(extraModels, key = { "extra-${it.id}" }) { item ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.lg))
+                            .background(ConcatColors.dockSurface)
+                            .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.lg))
+                            .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(item.label, color = ConcatColors.fg, style = ConcatType.body.copy(fontWeight = FontWeight.Medium))
+                            Text(storageLabel(item.sizeBytes), color = ConcatColors.fgMuted, style = ConcatType.caption)
+                        }
+                        TextButton(
+                            onClick = { deletingExtra = item },
+                            modifier = Modifier.semantics { contentDescription = "删除${item.label}模型" },
+                        ) { Text("删除", color = ConcatColors.danger, modifier = Modifier.clearAndSetSemantics {}) }
+                    }
+                }
+            }
             item { Heading("云端语音（小米 MiMo）") }
             item {
                 val context = LocalContext.current
@@ -412,6 +537,20 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             text = { Text("删除 ${info.localLabel}？可释放 ${sizeLabel(info.sizeBytes)}，之后可以重新下载。") },
         )
     }
+    deletingExtra?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deletingExtra = null },
+            containerColor = ConcatColors.dialogSurface,
+            confirmButton = {
+                TextButton(onClick = {
+                    model.deleteExtraModel(item) { msg -> screenView.announceForAccessibility(msg) }
+                    deletingExtra = null
+                }) { Text("删除", color = ConcatColors.danger) }
+            },
+            dismissButton = { TextButton(onClick = { deletingExtra = null }) { Text("保留") } },
+            text = { Text("删除「${item.label}」模型？可释放 ${storageLabel(item.sizeBytes)}，下次使用会自动重新下载。") },
+        )
+    }
     models.error?.let { message ->
         AlertDialog(
             onDismissRequest = model.models::dismissError,
@@ -428,6 +567,7 @@ private fun StorageSection(model: SettingsViewModel) {
     val scanning by model.scanning.collectAsStateWithLifecycle()
     val view = LocalView.current
     var confirming by remember { mutableStateOf(false) }
+    var confirmingCache by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { if (model.storage.value == null) model.scanStorage() }
     Column(
@@ -443,6 +583,7 @@ private fun StorageSection(model: SettingsViewModel) {
         report?.let { r ->
             Text("工程文件夹：${storageLabel(r.folderBytes)}", color = ConcatColors.fg, style = ConcatType.bodySmall)
             Text("素材库：${r.mediaCount} 个文件 · ${storageLabel(r.mediaBytes)}", color = ConcatColors.fg, style = ConcatType.bodySmall)
+            Text("预览与处理缓存：${r.cacheCount} 个文件 · ${storageLabel(r.cacheBytes)}", color = ConcatColors.fg, style = ConcatType.bodySmall)
             Text(
                 if (r.complete) "没有被任何工程使用：${r.unusedCount} 个 · ${storageLabel(r.unusedBytes)}"
                 else "有工程读不出来，为了安全暂时不能清理。",
@@ -462,12 +603,17 @@ private fun StorageSection(model: SettingsViewModel) {
                     onClick = { model.scanStorage() },
                     enabled = !scanning,
                 )
-                DangerButton(
-                    "永久清理闲置文件",
-                    onClick = { confirming = true },
-                    enabled = !scanning && r.complete && r.unusedCount > 0,
+                GhostButton(
+                    "清理预览与处理缓存",
+                    onClick = { confirmingCache = true },
+                    enabled = !scanning && r.cacheCount > 0,
                 )
             }
+            DangerButton(
+                "永久清理闲置文件",
+                onClick = { confirming = true },
+                enabled = !scanning && r.complete && r.unusedCount > 0,
+            )
         }
         result?.let {
             Text(
@@ -495,6 +641,25 @@ private fun StorageSection(model: SettingsViewModel) {
                 }) { Text("永久删除", color = ConcatColors.danger) }
             },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text("保留") } },
+        )
+    }
+    if (confirmingCache && report != null) {
+        val r = report!!
+        AlertDialog(
+            onDismissRequest = { confirmingCache = false },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("清理预览与处理缓存", style = ConcatType.title, color = ConcatColors.fgHot) },
+            text = { Text("清理 ${r.cacheCount} 个缓存文件（约 ${storageLabel(r.cacheBytes)}）？不会影响原素材和已保存的工程。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmingCache = false
+                    model.cleanCache(r.cachePaths) { message ->
+                        result = message
+                        view.announceForAccessibility(message)
+                    }
+                }) { Text("清理", color = ConcatColors.accent) }
+            },
+            dismissButton = { TextButton(onClick = { confirmingCache = false }) { Text("取消") } },
         )
     }
 }
