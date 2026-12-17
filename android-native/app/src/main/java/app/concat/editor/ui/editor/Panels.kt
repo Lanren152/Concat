@@ -373,6 +373,11 @@ fun ClipAudioPanel(
     onAutoDuck: (Double, () -> Unit) -> Unit = { _, done -> done() },
     onClearDuck: () -> Unit = {},
     mutedForScope: (ApplyScope) -> Boolean = { clip.muted },
+    highRam: Boolean = false,
+    isolating: Triple<String, Boolean, Float>? = null,
+    onIsolateVoice: (String) -> Unit = {},
+    onCancelIsolate: () -> Unit = {},
+    onVoiceMix: (String?, Double, Double) -> Unit = { _, _, _ -> },
 ) {
     var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
     var value by remember(clip.id, clip.volume) { mutableFloatStateOf(clip.volume.toFloat()) }
@@ -464,7 +469,7 @@ fun ClipAudioPanel(
         SectionLabel("人声美化与响度")
         SettingSwitchRow(
             title = "人声增强",
-            subtitle = "消除低频嗡声与齿音，压缩音量起伏让口播更清晰",
+            subtitle = null,
             checked = enhanceLink != null,
             onToggle = {
                 if (enhanceLink != null) {
@@ -488,7 +493,7 @@ fun ClipAudioPanel(
         }
         SettingSwitchRow(
             title = "响度统一",
-            subtitle = "自动均衡整段音量到短视频推荐标准（−16 dB），避免忽大忽小",
+            subtitle = null,
             checked = loudLink != null,
             onToggle = {
                 if (loudLink != null) {
@@ -540,6 +545,66 @@ fun ClipAudioPanel(
                 }
             }
         }
+        if (highRam) {
+            val activeMix = clip.voice
+            var voiceGain by remember(clip.id, activeMix) { mutableFloatStateOf((activeMix?.voice ?: 1.0).toFloat()) }
+            var bgGain by remember(clip.id, activeMix) { mutableFloatStateOf((activeMix?.background ?: 0.0).toFloat()) }
+            val thisIsolating = isolating?.takeIf { it.first == clip.id }
+            SectionLabel("人声与背景分离")
+            if (thisIsolating != null) {
+                val pct = (thisIsolating.third.coerceIn(0f, 1f) * 100).roundToInt()
+                val stage = if (thisIsolating.second) "下载模型 $pct%" else "分离中 $pct%"
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    Text(stage, style = ConcatType.bodySmall, color = ConcatColors.accent, modifier = Modifier.weight(1f))
+                    GhostButton("取消", onClick = onCancelIsolate, height = 36.dp)
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    ChoiceChip(
+                        "口播分离",
+                        selected = activeMix?.kind == "speech",
+                        enabled = isolating == null,
+                        onClick = { onIsolateVoice("speech") },
+                    )
+                    ChoiceChip(
+                        "歌曲分离",
+                        selected = activeMix?.kind == "vocals",
+                        enabled = isolating == null,
+                        onClick = { onIsolateVoice("vocals") },
+                    )
+                    if (activeMix != null) {
+                        ChoiceChip(
+                            "关闭",
+                            selected = false,
+                            onClick = { onVoiceMix(null, 1.0, 1.0) },
+                            action = true,
+                        )
+                    }
+                }
+                if (activeMix != null) {
+                    ValueSlider(
+                        "人声音量",
+                        voiceGain,
+                        0f..2f,
+                        { "${(it * 100).roundToInt()}%" },
+                        onChange = { voiceGain = it },
+                        onDone = { onVoiceMix(activeMix.kind, voiceGain.toDouble(), bgGain.toDouble()) },
+                    )
+                    ValueSlider(
+                        if (activeMix.kind == "vocals") "伴奏音量" else "背景音量",
+                        bgGain,
+                        0f..2f,
+                        { "${(it * 100).roundToInt()}%" },
+                        onChange = { bgGain = it },
+                        onDone = { onVoiceMix(activeMix.kind, voiceGain.toDouble(), bgGain.toDouble()) },
+                    )
+                }
+            }
+        }
         SectionLabel("变声（音色）")
         OptionRow(
             options = VOICE_PRESETS,
@@ -547,6 +612,75 @@ fun ClipAudioPanel(
             label = { it.second },
             onSelect = { (id, _) -> onVoice(scope, id) },
         )
+    }
+}
+
+@Composable
+fun EnhancePanel(
+    clip: Clip,
+    enhancing: Triple<String, Boolean, Float>?,
+    onStart: (Double, Double) -> Unit,
+    onCancel: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    onClose: () -> Unit,
+) {
+    var scale by remember(clip.id) { mutableStateOf(0.0) }
+    var strength by remember(clip.id) { mutableFloatStateOf(0.75f) }
+    val thisJob = enhancing?.takeIf { it.first == clip.id }
+    val enhanced = clip.enhanced
+    ToolPanel(
+        "画质增强",
+        onClose = onClose,
+        footer = {
+            if (thisJob != null) {
+                GhostButton("取消增强", onClick = onCancel, modifier = Modifier.fillMaxWidth())
+            } else {
+                AccentButton(
+                    if (enhanced != null) "重新增强" else "开始增强",
+                    onClick = { onStart(scale, strength.toDouble()) },
+                    enabled = enhancing == null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+    ) {
+        if (enhanced != null) {
+            SettingSwitchRow(
+                title = "使用增强画质",
+                subtitle = null,
+                checked = enhanced.on,
+                onToggle = { onToggle(!enhanced.on) },
+            )
+        }
+        SectionLabel("清晰度倍率")
+        SegmentedControl(
+            options = listOf(0.0, 1.5, 2.0),
+            selected = scale,
+            label = { when (it) { 0.0 -> "自动"; 1.5 -> "1.5×"; else -> "2×" } },
+            onSelect = { scale = it },
+        )
+        ValueSlider(
+            "自然度",
+            strength,
+            0.2f..1.0f,
+            { "${(it * 100).roundToInt()}%" },
+            onChange = { strength = it },
+            stepSize = 0.05f,
+        )
+        if (thisJob != null) {
+            val pct = (thisJob.third.coerceIn(0f, 1f) * 100).roundToInt()
+            Text(
+                if (thisJob.second) "下载模型 $pct%" else "处理中 $pct%",
+                style = ConcatType.bodySmall,
+                color = ConcatColors.accent,
+            )
+        } else if (clip.kind == ClipKind.Video && clip.duration > 20.0) {
+            Text(
+                "片段较长，处理耗时较久。",
+                style = ConcatType.caption,
+                color = ConcatColors.fgMuted,
+            )
+        }
     }
 }
 
@@ -876,10 +1010,9 @@ fun DenoisePanel(
         SettingSwitchRow(
             title = "语音降噪",
             subtitle = when {
-                working -> "正在后台重算声音，这期间预览的是原声"
-                coveredByFilm -> "当前已受全片降噪覆盖，开关会同步影响覆盖范围"
-                enabled -> "已开启，拖动下方滑块调节强度"
-                else -> "开启后自动消除环境底噪与杂音"
+                working -> "后台处理中…"
+                coveredByFilm -> "受全片降噪覆盖"
+                else -> null
             },
             checked = enabled,
             onToggle = { onToggle(scope) },

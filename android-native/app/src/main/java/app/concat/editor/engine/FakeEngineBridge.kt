@@ -151,7 +151,39 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                 null
             }
         }
-        "reverse.cancel" -> JSONObject().also { cancelled += request.getString("job") }
+        "reverse.cancel", "voice.cancel", "enhance.cancel" -> JSONObject().also { cancelled += request.getString("job") }
+        "project.ensureProxies" -> JSONObject()
+        "voice.isolate" -> {
+            val session = session(request)
+            val clipId = request.getString("clipId")
+            val kind = request.optString("kind", "speech")
+            val job = "j${nextJob++}"
+            val path = session.path
+            thread(name = "fake-voice-$job") {
+                _events.tryEmit(JSONObject().put("event", "voice.done").put("job", job).put("path", path).put("clipId", clipId).put("kind", kind).toString())
+            }
+            JSONObject().put("job", job).put("path", path).put("output", "")
+        }
+        "clips.enhance" -> {
+            val session = session(request)
+            val clipId = request.getString("clipId")
+            val job = "j${nextJob++}"
+            val path = session.path
+            thread(name = "fake-enhance-$job") {
+                _events.tryEmit(
+                    JSONObject().put("event", "enhance.done").put("job", job).put("path", path).put("clipId", clipId)
+                        .put("file", File(path, "cache/enhanced-$clipId.mp4").absolutePath).put("copyStart", 0.0).toString(),
+                )
+            }
+            JSONObject().put("job", job).put("path", path).put("output", "")
+        }
+        "clips.useEnhanced" -> session(request).let { session ->
+            edit(session) {
+                val clip = session.clip(request.getString("clipId")) ?: throw Refusal("invalid", "no such clip")
+                clip.put("enhanced", JSONObject().put("on", true).put("copyId", "m-enh"))
+                null
+            }
+        }
         else -> throw Refusal("invalid", "the in-memory engine does not answer $method")
     }
 

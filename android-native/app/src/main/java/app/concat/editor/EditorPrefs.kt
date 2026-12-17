@@ -16,6 +16,7 @@ object EditorPrefs {
     private const val CONTINUE_AFTER_MOVE = "continue_play_after_move"
     private const val ANNOUNCE_ACTIONS = "announce_actions"
     private const val TOAST_HINTS = "toast_hints"
+    private const val AUTO_PROXY_PREVIEW = "auto_proxy_preview"
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -35,5 +36,11 @@ object EditorPrefs {
     fun toastHints(context: Context): Boolean = prefs(context).getBoolean(TOAST_HINTS, true)
     fun setToastHints(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(TOAST_HINTS, on).apply()
+    }
+
+    /** Whether high-RAM devices generate background intra-frame proxies for smooth scrubbing. */
+    fun autoProxyPreview(context: Context): Boolean = prefs(context).getBoolean(AUTO_PROXY_PREVIEW, true)
+    fun setAutoProxyPreview(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(AUTO_PROXY_PREVIEW, on).apply()
     }
 }

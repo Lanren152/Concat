@@ -158,6 +158,10 @@ data class Clip(
     val masks: List<JSONObject> = emptyList(),
     /** The entrance (`in`), exit (`out`) and loop (`loop`), or none. */
     val motion: JSONObject? = null,
+    /** Voice / vocal stem isolation mix, or none. */
+    val voice: ClipVoice? = null,
+    /** AI super-resolution / enhanced copy state, or none. */
+    val enhanced: ClipEnhanced? = null,
 ) {
     val end get() = start + duration
 
@@ -167,6 +171,20 @@ data class Clip(
     /** Whether any property is keyed within half a frame of [at] (0..1 into the clip). */
     fun keyedAt(at: Double, tolerance: Double): Boolean = keys.values.any { list -> list.any { kotlin.math.abs(it - at) <= tolerance } }
 }
+
+data class ClipVoice(
+    /** `"speech"` (DFN3) or `"vocals"` (Spleeter 2-stems). */
+    val kind: String,
+    /** Voice/vocals gain (`0.0..=2.0`, 1.0 as recorded). */
+    val voice: Double,
+    /** Background/accompaniment gain (`0.0..=2.0`, 1.0 as recorded). */
+    val background: Double,
+)
+
+data class ClipEnhanced(
+    val on: Boolean,
+    val copyId: String,
+)
 
 /** `EditorView`: what every project and edit method replies with. */
 data class ProjectView(
@@ -315,6 +333,19 @@ data class ProjectView(
                         cutout = it.optJSONObject("cutout"),
                         masks = it.optJSONArray("masks")?.let { list -> (0 until list.length()).mapNotNull { i -> list.optJSONObject(i) } }.orEmpty(),
                         motion = it.optJSONObject("motion"),
+                        voice = it.optJSONObject("voice")?.let { v ->
+                            ClipVoice(
+                                kind = v.optString("kind", "speech"),
+                                voice = v.optDouble("voice", 1.0),
+                                background = v.optDouble("background", 1.0),
+                            )
+                        },
+                        enhanced = it.optJSONObject("enhanced")?.let { e ->
+                            ClipEnhanced(
+                                on = e.optBoolean("on", false),
+                                copyId = e.optString("copyId"),
+                            )
+                        },
                     )
                 }.sortedBy { it.start },
                 createdId = json.optString("createdId").ifEmpty { null },

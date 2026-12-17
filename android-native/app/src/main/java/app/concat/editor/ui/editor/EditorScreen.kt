@@ -147,7 +147,7 @@ import org.json.JSONObject
 
 /** A tool's options, open above the toolbar or as a page of its own. */
 private enum class Panel {
-    Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, ColorAdjust, Animation, Freeze, Keyframes,
+    Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, Enhance, ColorAdjust, Animation, Freeze, Keyframes,
     TextNew, TextEdit, CaptionText, Effects, Transitions, TransitionDuration, Aspect, Background,
     Captions, Speech, Voiceover, Stickers, Presets, Cover, Denoise, Blend, Stabilize, Markers, TalkCut,
 }
@@ -165,7 +165,7 @@ private const val ORDER_TOOLBAR = 5f
 /** The panels that belong to the selected clip, closed when it is let go. */
 private val CLIP_PANELS = setOf(
     Panel.Speed, Panel.ClipAudio, Panel.ClipTiming, Panel.Transform, Panel.Crop, Panel.Mask,
-    Panel.Cutout, Panel.ColorAdjust, Panel.Animation, Panel.Freeze, Panel.Keyframes, Panel.TextEdit, Panel.CaptionText,
+    Panel.Cutout, Panel.Enhance, Panel.ColorAdjust, Panel.Animation, Panel.Freeze, Panel.Keyframes, Panel.TextEdit, Panel.CaptionText,
     Panel.Effects, Panel.Transitions, Panel.TransitionDuration, Panel.Blend, Panel.Stabilize,
     Panel.Markers,
 )
@@ -536,6 +536,21 @@ fun EditorScreen(
                     },
                     onAutoDuck = { ratio, done -> model.autoDuckBgm(ratio, done) },
                     onClearDuck = model::clearDucking,
+                    highRam = model.highRam,
+                    isolating = ui.isolating,
+                    onIsolateVoice = model::isolateVoice,
+                    onCancelIsolate = model::cancelVoiceIsolate,
+                    onVoiceMix = model::setClipVoiceMix,
+                )
+            }
+            Panel.Enhance -> selected?.let { clip ->
+                EnhancePanel(
+                    clip = clip,
+                    enhancing = ui.enhancing,
+                    onStart = model::enhanceClip,
+                    onCancel = model::cancelEnhance,
+                    onToggle = model::toggleClipEnhanced,
+                    onClose = closePanel,
                 )
             }
             Panel.ColorAdjust -> selected?.let { clip -> ColorAdjustPanel(clip, model, closePanel) }
@@ -744,6 +759,38 @@ fun EditorScreen(
                             onCancel = model::cancelReverse,
                         ),
                     )
+                }
+                ui.isolating?.let { (clipId, fetching, fraction) ->
+                    if (panel != Panel.ClipAudio) {
+                        add(
+                            BackgroundTask(
+                                key = "voice",
+                                label = if (fetching) "下载人声分离模型" else "人声分离中",
+                                fraction = fraction.coerceIn(0f, 1f),
+                                onOpen = {
+                                    model.select(clipId)
+                                    panel = Panel.ClipAudio
+                                },
+                                onCancel = model::cancelVoiceIsolate,
+                            ),
+                        )
+                    }
+                }
+                ui.enhancing?.let { (clipId, fetching, fraction) ->
+                    if (panel != Panel.Enhance) {
+                        add(
+                            BackgroundTask(
+                                key = "enhance",
+                                label = if (fetching) "下载画质增强模型" else "画质增强中",
+                                fraction = fraction.coerceIn(0f, 1f),
+                                onOpen = {
+                                    model.select(clipId)
+                                    panel = Panel.Enhance
+                                },
+                                onCancel = model::cancelEnhance,
+                            ),
+                        )
+                    }
                 }
                 if ((cutoutUi.job != null || cutoutUi.starting) && panel != Panel.Cutout) {
                     add(
@@ -1940,8 +1987,11 @@ private fun toolsFor(
                 add(Tool(MobileIcons.Crop, "画面裁剪", active = panel == Panel.Crop, onClick = open(Panel.Crop), group = GROUP_PICTURE, hint = "裁去画面上下左右边缘。"))
             }
             add(Tool(ConcatIcons.MaskCircle, "画面蒙版", active = panel == Panel.Mask, onClick = open(Panel.Mask), group = GROUP_PICTURE, hint = "只让画面的一部分露出来。"))
-            add(Tool(ConcatIcons.Cutout, "抠像", active = panel == Panel.Cutout, onClick = open(Panel.Cutout), group = GROUP_PICTURE, hint = "AI 智能抠像、GPU 实时绿幕抠像与一键去黑底。"))
-            add(Tool(ConcatIcons.Sliders, "调色", active = panel == Panel.ColorAdjust, onClick = open(Panel.ColorAdjust), group = GROUP_PICTURE, hint = "调节曝光、亮度、对比度、饱和度、色温与锐化。"))
+            add(Tool(ConcatIcons.Cutout, "抠像", active = panel == Panel.Cutout, onClick = open(Panel.Cutout), group = GROUP_PICTURE, hint = "智能抠像、绿幕与去黑底。"))
+            if (m.highRam) {
+                add(Tool(ConcatIcons.Sparkle, "画质增强", active = panel == Panel.Enhance, onClick = open(Panel.Enhance), group = GROUP_PICTURE, hint = "提升画面清晰度。"))
+            }
+            add(Tool(ConcatIcons.Sliders, "调色", active = panel == Panel.ColorAdjust, onClick = open(Panel.ColorAdjust), group = GROUP_PICTURE, hint = "调节曝光、对比度、饱和度与色温。"))
             add(Tool(ConcatIcons.Curves, "混合模式", active = panel == Panel.Blend, onClick = open(Panel.Blend), group = GROUP_PICTURE, hint = "让这段画面和下面的画面叠在一起。"))
             if (selected.kind == ClipKind.Video) {
                 add(Tool(ConcatIcons.Fit, "防抖", active = panel == Panel.Stabilize, onClick = open(Panel.Stabilize), group = GROUP_PICTURE, hint = "导出时把画面抖动压平。"))

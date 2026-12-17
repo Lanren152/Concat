@@ -275,15 +275,6 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             item { Heading("编辑与播报") }
             item { BehaviorSection() }
             item { Heading("字幕模型") }
-            if (!highRam) {
-                item {
-                    Text(
-                        "当前设备内存低于 8GB，已隐藏重型高精度模型以保证流畅防闪退。",
-                        color = ConcatColors.fgMuted,
-                        style = ConcatType.caption,
-                    )
-                }
-            }
             items(models.info.transcribers, key = { "t-${it.id}" }) { info ->
                 ModelRow(
                     info,
@@ -511,9 +502,11 @@ private fun StorageSection(model: SettingsViewModel) {
 @Composable
 private fun BehaviorSection() {
     val context = LocalContext.current
+    val highRam = remember(context) { app.concat.editor.models.SherpaModels.isHighRamDevice(context) }
     var continueAfterMove by remember { mutableStateOf(EditorPrefs.continuePlayAfterMove(context)) }
     var announce by remember { mutableStateOf(EditorPrefs.announce(context)) }
     var toast by remember { mutableStateOf(EditorPrefs.toastHints(context)) }
+    var autoProxy by remember { mutableStateOf(EditorPrefs.autoProxyPreview(context)) }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.lg))
             .background(ConcatColors.dockSurface)
@@ -545,6 +538,16 @@ private fun BehaviorSection() {
             toast = !toast
             EditorPrefs.setToastHints(context, toast)
         }
+        if (highRam) {
+            SettingSwitch(
+                "自动代理预览",
+                "",
+                autoProxy,
+            ) {
+                autoProxy = !autoProxy
+                EditorPrefs.setAutoProxyPreview(context, autoProxy)
+            }
+        }
     }
 }
 
@@ -554,7 +557,7 @@ private fun SettingSwitch(title: String, hint: String, checked: Boolean, onToggl
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
             .toggleable(value = checked, role = Role.Switch, onValueChange = { onToggle() })
             .semantics(mergeDescendants = true) {
-                contentDescription = "$title。$hint"
+                contentDescription = if (hint.isNotBlank()) "$title。$hint" else title
                 stateDescription = if (checked) "已开启" else "已关闭"
             }
             .padding(vertical = 8.dp),
@@ -563,7 +566,9 @@ private fun SettingSwitch(title: String, hint: String, checked: Boolean, onToggl
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = ConcatColors.fg, style = ConcatType.body.copy(fontWeight = FontWeight.Medium))
-            Text(hint, color = ConcatColors.fgMuted, style = ConcatType.caption)
+            if (hint.isNotBlank()) {
+                Text(hint, color = ConcatColors.fgMuted, style = ConcatType.caption)
+            }
         }
         Switch(
             checked = checked,

@@ -481,6 +481,32 @@ class ConcatApi(val engine: EngineBridge) {
 
     suspend fun reverseCancel(job: String) = request(method("reverse.cancel").put("job", job))
 
+    /** Queues background intra-frame proxy generation for all videos in the open project. */
+    suspend fun projectEnsureProxies(path: String) {
+        request(method("project.ensureProxies").put("path", path))
+    }
+
+    /** Starts voice/vocal stem separation on [clipId]; returns the job id. */
+    suspend fun voiceIsolate(path: String, clipId: String, kind: String): String =
+        (request(method("voice.isolate").put("path", path).put("clipId", clipId).put("kind", kind)) as JSONObject).getString("job")
+
+    suspend fun voiceCancel(job: String) = request(method("voice.cancel").put("job", job))
+
+    /** Starts AI enhance on [clipId]; returns the job id. */
+    suspend fun clipsEnhance(path: String, clipId: String, scale: Double = 0.0, strength: Double = 0.75): String =
+        (request(
+            method("clips.enhance").put("path", path).put("clipId", clipId)
+                .put("scale", scale).put("strength", strength),
+        ) as JSONObject).getString("job")
+
+    /** Attaches the enhanced file from `enhance.done` [event] onto the clip. */
+    suspend fun clipsUseEnhanced(path: String, event: JSONObject) = view(
+        method("clips.useEnhanced").put("path", path).put("clipId", event.getString("clipId"))
+            .put("file", event.getString("file")).put("copyStart", event.optDouble("copyStart", 0.0)),
+    )
+
+    suspend fun enhanceCancel(job: String) = request(method("enhance.cancel").put("job", job))
+
     private fun method(name: String) = JSONObject().put("method", name)
 
     private companion object {
@@ -698,6 +724,18 @@ object Commands {
     /** A transition clip's knobs, its package kept. */
     fun setTransitionParams(clipId: String, params: JSONObject) =
         op("setTransitionParams").put("clipId", clipId).put("params", params)
+
+    /** Sets or clears voice isolation mix on a clip. */
+    fun setClipVoice(clipId: String, kind: String?, voice: Double = 1.0, background: Double = 0.0) =
+        op("setClipVoice").put("clipId", clipId).put(
+            "voice",
+            if (kind == null) JSONObject.NULL
+            else JSONObject().put("kind", kind).put("voice", voice).put("background", background),
+        )
+
+    /** Toggles whether a clip shows its enhanced copy or original. */
+    fun setClipEnhanced(clipId: String, on: Boolean) =
+        op("setClipEnhanced").put("clipId", clipId).put("on", on)
 
     /** A title's style: the document's `TextStyle`; fields left out take its defaults. */
     fun textStyle(content: String, fontSize: Double, color: String, base: JSONObject? = null, fontWeight: Double? = null): JSONObject =

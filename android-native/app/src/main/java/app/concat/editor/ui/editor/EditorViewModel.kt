@@ -49,6 +49,7 @@ import app.concat.editor.media.TalkCut
 import app.concat.editor.media.SilenceFound
 import app.concat.editor.models.sizeLabel
 import app.concat.editor.presets.Preset
+import app.concat.editor.models.SherpaModels
 import app.concat.editor.presets.Presets
 import app.concat.editor.ui.spokenSeconds
 import java.io.File
@@ -97,6 +98,10 @@ data class EditorUi(
     val importing: Importing? = null,
     /** The clip a reverse is being written for, and how far it is (0..1). */
     val reversing: Pair<String, Float>? = null,
+    /** Active voice isolation job: clipId, fetchingModel, progress 0..1. */
+    val isolating: Triple<String, Boolean, Float>? = null,
+    /** Active AI enhance job: clipId, fetchingModel, progress 0..1. */
+    val enhancing: Triple<String, Boolean, Float>? = null,
     /** Each title's and shape's block as the engine painted it, for the transform box. */
     val bounds: Map<String, ClipBounds> = emptyMap(),
     /** The Stickers page's cards, once the engine has said them. */
@@ -154,6 +159,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     val ui: StateFlow<EditorUi> = _ui
     val exports get() = app.exports
     val models get() = app.models
+    val highRam: Boolean = SherpaModels.isHighRamDevice(application)
 
     @Volatile private var preview: PreviewBridge? = null
     /** The surface waiting for the preview, when it came first. */
@@ -264,6 +270,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             try {
                 val view = api.open(path)
                 _ui.update { it.copy(view = view) }
+                if (highRam && EditorPrefs.autoProxyPreview(getApplication())) {
+                    viewModelScope.launch(Dispatchers.IO) { runCatching { api.projectEnsureProxies(path) } }
+                }
                 val made = withContext(Dispatchers.IO) { api.engine.preview(path) }
                 preview = made
                 // The transport is the app's one: failures from the last
@@ -1677,9 +1686,143 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     private val reverses = JobTracker("reverse", ::onReverse)
+    private val voiceIsolations = JobTracker("voice", ::onVoiceIsolate)
+    private val enhancements = JobTracker("enhance", ::onEnhance)
 
     init {
-        viewModelScope.launch { api.rawEvents.collect { reverses.offer(it) } }
+        viewModelScope.launch {
+            api.rawEvents.collect {
+                reverses.offer(it)
+                voiceIsolations.offer(it)
+                enhancements.offer(it)
+            }
+        }
+    }
+
+    fun isolateVoice(kind: String) {
+        val clip = selectedClip() ?: return
+        if (_ui.value.isolating != null) return say("已有人声分离在进行。")
+        _ui.update { it.copy(isolating = Triple(clip.id, false, 0f)) }
+        voiceIsolations.expect()
+        viewModelScope.launch {
+            try {
+                voiceIsolations.start(api.voiceIsolate(path, clip.id, kind))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                voiceIsolations.stop()
+                _ui.update { it.copy(isolating = null) }
+                say(error.message ?: "人声分离没有启动。")
+            }
+        }
+    }
+
+    fun cancelVoiceIsolate() {
+        val job = voiceIsolations.job ?: return
+        viewModelScope.launch {
+            runCatching { api.voiceCancel(job) }
+        }
+    }
+
+    fun setClipVoiceMix(kind: String?, voice: Double = 1.0, background: Double = 0.0) {
+        val clip = selectedClip() ?: return
+        change(if (kind == null) "关闭人声分离" else "人声分离") {
+            apply(Commands.setClipVoice(clip.id, kind, voice, background))
+        }
+    }
+
+    private fun onVoiceIsolate(event: JSONObject) {
+        when (event.optString("event")) {
+            "voice.progress" -> _ui.update { ui ->
+                ui.copy(
+                    isolating = ui.isolating?.let {
+                        Triple(
+                            it.first,
+                            event.optBoolean("fetching", false),
+                            event.optDouble("fraction", 0.0).toFloat(),
+                        )
+                    },
+                )
+            }
+            "voice.done" -> {
+                voiceIsolations.stop()
+                val clipId = event.optString("clipId")
+                val kind = event.optString("kind", "speech")
+                _ui.update { it.copy(isolating = null) }
+                change("人声分离") {
+                    val view = apply(Commands.setClipVoice(clipId, kind, voice = 1.0, background = 0.0))
+                    say("人声分离完成。")
+                    view
+                }
+            }
+            "voice.failed" -> {
+                voiceIsolations.stop()
+                _ui.update { it.copy(isolating = null) }
+                if (event.wasCancelled()) say("已取消人声分离。") else say(event.errorMessage())
+            }
+        }
+    }
+
+    fun enhanceClip(scale: Double = 0.0, strength: Double = 0.75) {
+        val clip = selectedClip() ?: return
+        if (_ui.value.enhancing != null) return say("已有画质增强在进行。")
+        _ui.update { it.copy(enhancing = Triple(clip.id, false, 0f)) }
+        enhancements.expect()
+        viewModelScope.launch {
+            try {
+                enhancements.start(api.clipsEnhance(path, clip.id, scale, strength))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                enhancements.stop()
+                _ui.update { it.copy(enhancing = null) }
+                say(error.message ?: "画质增强没有启动。")
+            }
+        }
+    }
+
+    fun cancelEnhance() {
+        val job = enhancements.job ?: return
+        viewModelScope.launch {
+            runCatching { api.enhanceCancel(job) }
+        }
+    }
+
+    fun toggleClipEnhanced(on: Boolean) {
+        val clip = selectedClip() ?: return
+        change("画质增强") {
+            apply(Commands.setClipEnhanced(clip.id, on))
+        }
+    }
+
+    private fun onEnhance(event: JSONObject) {
+        when (event.optString("event")) {
+            "enhance.progress" -> _ui.update { ui ->
+                ui.copy(
+                    enhancing = ui.enhancing?.let {
+                        Triple(
+                            it.first,
+                            event.optBoolean("fetching", false),
+                            event.optDouble("fraction", 0.0).toFloat(),
+                        )
+                    },
+                )
+            }
+            "enhance.done" -> {
+                enhancements.stop()
+                _ui.update { it.copy(enhancing = null) }
+                change("画质增强") {
+                    val swapped = api.clipsUseEnhanced(path, event)
+                    say("画质增强完成。")
+                    swapped
+                }
+            }
+            "enhance.failed" -> {
+                enhancements.stop()
+                _ui.update { it.copy(enhancing = null) }
+                if (event.wasCancelled()) say("已取消画质增强。") else say(event.errorMessage())
+            }
+        }
     }
 
     /**

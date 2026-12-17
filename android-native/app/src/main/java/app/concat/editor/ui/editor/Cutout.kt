@@ -335,7 +335,6 @@ fun CutoutSheet(
     }
     val elsewhere = running && ui.jobClip != null && ui.jobClip != clip.id
     val context = LocalContext.current
-    val highPrecision = remember(context) { app.concat.editor.models.SherpaModels.isHighRamDevice(context) }
     LaunchedEffect(clip.id) { cutout.adopt(clip) }
     val view by editor.ui.collectAsStateWithLifecycle()
     val targets = remember(scope, clip.id, view.view) {
@@ -508,7 +507,7 @@ fun CutoutSheet(
                         label = {
                             when (it) {
                                 "person" -> "人像"
-                                "object" -> if (clip.kind == ClipKind.Image && highPrecision) "物体·高精度" else "物体"
+                                "object" -> "物体"
                                 else -> "自动"
                             }
                         },
@@ -528,27 +527,16 @@ fun CutoutSheet(
                         },
                     )
                     if (running) {
-                        if (elsewhere) SectionLabel("另一个片段的抠像正在后台分析。")
+                        if (elsewhere) SectionLabel("另一个片段正在后台分析。")
                         JobProgress(ui.stage, ui.fraction)
-                        SectionLabel("关闭面板后会在顶部进度条继续显示进度。")
                     } else if (scope != ApplyScope.Clip && targets.size > 1) {
-                        SectionLabel("会逐个分析 ${targets.size} 个片段，关闭面板后继续并在顶栏显示进度。")
+                        SectionLabel("将逐个分析 ${targets.size} 个片段。")
                     }
-                    SectionLabel(
-                        when {
-                            clip.kind != ClipKind.Image && highPrecision ->
-                                "视频用跟帧模型；人像走 RVM ResNet50，物体走 IS-Net。"
-                            clip.kind != ClipKind.Image ->
-                                "视频用跟帧模型；人像走 RVM MobileNetV3，物体走 IS-Net。"
-                            highPrecision -> "照片用 BiRefNet（INT8，模型按需下载约 42MB），单张分析要几分钟（视芯片）。"
-                            else -> "这台设备内存偏小，照片改用快速模型（IS-Net）。"
-                        },
-                    )
                 }
                 "chroma" -> {
                     SettingSwitchRow(
-                        title = "GPU 实时绿幕 / 蓝幕抠像",
-                        subtitle = "自动识别背景幕布颜色并实时清除溢色，无需等待模型分析",
+                        title = "绿幕 / 蓝幕抠像",
+                        subtitle = null,
                         checked = chromaLink != null,
                         onToggle = {
                             if (chromaLink != null) {
@@ -577,8 +565,8 @@ fun CutoutSheet(
                 }
                 else -> {
                     SettingSwitchRow(
-                        title = "一键去除纯黑背景",
-                        subtitle = "适合火焰、粒子、光斑、烟雾、黑底转场素材叠加，保留发光通透感",
+                        title = "去除纯黑背景",
+                        subtitle = null,
                         checked = blackLink != null,
                         onToggle = {
                             if (blackLink != null) {
