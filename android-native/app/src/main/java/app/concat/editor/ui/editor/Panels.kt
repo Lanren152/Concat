@@ -910,6 +910,61 @@ fun ColorAdjustPanel(
     }
 }
 
+/** Real-time GPU portrait beauty panel backed by `concat.beauty` (smooth, whiten, rosy). */
+@Composable
+fun BeautyPanel(
+    clip: Clip,
+    editor: EditorViewModel,
+    onClose: () -> Unit,
+) {
+    var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
+    val link = clip.videoEffects.firstOrNull { it.id == "concat.beauty" }
+    val snap = link?.raw?.toString().orEmpty()
+    fun init(key: String): Float = (link?.params?.get(key) ?: 0.0).toFloat()
+
+    var smooth by remember(clip.id, snap) { mutableFloatStateOf(init("smoothing")) }
+    var whiten by remember(clip.id, snap) { mutableFloatStateOf(init("whiten")) }
+    var rosy by remember(clip.id, snap) { mutableFloatStateOf(init("rosy")) }
+
+    fun commit() {
+        if (smooth <= 0.5f && whiten <= 0.5f && rosy <= 0.5f) {
+            editor.upsertEffectPackage(scope, "concat.beauty", "美颜", remove = true)
+        } else {
+            editor.upsertEffectPackage(
+                scope = scope,
+                packageId = "concat.beauty",
+                label = "美颜",
+                params = mapOf(
+                    "smoothing" to smooth.toDouble(),
+                    "whiten" to whiten.toDouble(),
+                    "rosy" to rosy.toDouble(),
+                ),
+            )
+        }
+    }
+
+    fun reset() {
+        smooth = 0f
+        whiten = 0f
+        rosy = 0f
+        editor.upsertEffectPackage(scope, "concat.beauty", "美颜", remove = true)
+    }
+
+    ToolPanel(
+        "美颜",
+        onClose = onClose,
+        scope = "作用于：${scope.spoken}的画面",
+        footer = if (link != null) ({
+            GhostButton("重置美颜", onClick = ::reset, modifier = Modifier.fillMaxWidth())
+        }) else null,
+    ) {
+        ScopePicker(scope) { scope = it }
+        ValueSlider("磨皮", smooth, 0f..100f, { "${it.roundToInt()}%" }, onChange = { smooth = it }, stepSize = 5f, onDone = ::commit)
+        ValueSlider("美白", whiten, 0f..100f, { "${it.roundToInt()}%" }, onChange = { whiten = it }, stepSize = 5f, onDone = ::commit)
+        ValueSlider("红润", rosy, 0f..100f, { "${it.roundToInt()}%" }, onChange = { rosy = it }, stepSize = 5f, onDone = ::commit)
+    }
+}
+
 /** Where the picture sits in the frame, how big and which way round. */
 private data class LayoutPreset(
     val label: String,

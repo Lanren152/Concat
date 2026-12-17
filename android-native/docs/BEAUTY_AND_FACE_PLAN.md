@@ -91,6 +91,6 @@
 
 ## 六、推荐落地顺序
 
-1. **Phase 1（立即可做，全机型受益）**：实现 `concat.beauty` WGSL 滤镜包（磨皮 / 美白 / 红润）→ 重编 `libconcat_mobile.so` → 安卓端接入极简 `BeautyPanel`。
+1. **Phase 1（已完成，2026-12-17）**：已实现 `concat.beauty` WGSL 滤镜包（`smoothing` 磨皮 / `whiten` 美白 / `rosy` 红润），`cargo test -p concat-effects` 78 项全过，已重编 `libconcat_mobile.so` 并接入安卓端极简 `BeautyPanel`。
 2. **Phase 2（8G2 旗舰进阶）**：接入 `InsightFace SCRFD-500M + 2d106det` 与 `BiSeNet / SegFormer-B0` ONNX → 落盘 `face` 预分析缓存与 One-Euro 防抖 → 扩展 `BeautyPanel` 静默解锁瘦脸/大眼/下巴与精准皮肤遮罩。
 3. **Phase 3（按需扩展）**：在 `EnhancePanel` 挂入 `GPEN-BFR-256` 作为离线「人像精修」档位。

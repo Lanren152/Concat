@@ -148,7 +148,7 @@ import org.json.JSONObject
 
 /** A tool's options, open above the toolbar or as a page of its own. */
 private enum class Panel {
-    Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, Enhance, ColorAdjust, Animation, Freeze, Keyframes,
+    Speed, ClipAudio, ClipTiming, Transform, Crop, Mask, Cutout, Enhance, Beauty, ColorAdjust, Animation, Freeze, Keyframes,
     TextNew, TextEdit, CaptionText, Effects, Transitions, TransitionDuration, Aspect, Background,
     Captions, Speech, Voiceover, Stickers, Presets, Cover, Denoise, Blend, Stabilize, Markers, TalkCut,
 }
@@ -167,7 +167,7 @@ private const val ORDER_TOOLBAR = 5f
 /** The panels that belong to the selected clip, closed when it is let go. */
 private val CLIP_PANELS = setOf(
     Panel.Speed, Panel.ClipAudio, Panel.ClipTiming, Panel.Transform, Panel.Crop, Panel.Mask,
-    Panel.Cutout, Panel.Enhance, Panel.ColorAdjust, Panel.Animation, Panel.Freeze, Panel.Keyframes, Panel.TextEdit, Panel.CaptionText,
+    Panel.Cutout, Panel.Enhance, Panel.Beauty, Panel.ColorAdjust, Panel.Animation, Panel.Freeze, Panel.Keyframes, Panel.TextEdit, Panel.CaptionText,
     Panel.Effects, Panel.Transitions, Panel.TransitionDuration, Panel.Blend, Panel.Stabilize,
     Panel.Markers,
 )
@@ -581,6 +581,7 @@ fun EditorScreen(
                     onClose = closePanel,
                 )
             }
+            Panel.Beauty -> selected?.let { clip -> BeautyPanel(clip, model, closePanel) }
             Panel.ColorAdjust -> selected?.let { clip -> ColorAdjustPanel(clip, model, closePanel) }
             Panel.ClipTiming -> selected?.let { clip ->
                 ClipTimingPanel(
@@ -2067,6 +2068,7 @@ private fun toolsFor(
             if (m.highRam) {
                 add(Tool(ConcatIcons.Sparkle, "画质增强", active = panel == Panel.Enhance, onClick = open(Panel.Enhance), group = GROUP_PICTURE, hint = "提升画面清晰度。"))
             }
+            add(Tool(ConcatIcons.Sparkle, "美颜", active = panel == Panel.Beauty, onClick = open(Panel.Beauty), group = GROUP_PICTURE, hint = "磨皮、美白与红润气色。"))
             add(Tool(ConcatIcons.Sliders, "调色", active = panel == Panel.ColorAdjust, onClick = open(Panel.ColorAdjust), group = GROUP_PICTURE, hint = "调节曝光、对比度、饱和度与色温。"))
             add(Tool(ConcatIcons.Curves, "混合模式", active = panel == Panel.Blend, onClick = open(Panel.Blend), group = GROUP_PICTURE, hint = "让这段画面和下面的画面叠在一起。"))
             if (selected.kind == ClipKind.Video) {
