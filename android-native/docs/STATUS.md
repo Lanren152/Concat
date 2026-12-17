@@ -9,7 +9,13 @@
 - **视觉与容器体系（0.2.97）**：5 级深炭灰表面 + 顶部 1dp 微亮高光 + 荧光绿 4 锚点收敛；`ToolPanel` 展开 `fillMaxHeight()` 消除底部黑洞与绿线、新增吸底 `footer` 槽、头部单枚 `✓ 完成` 与延迟提交「取消」；`ConcatBottomSheet`、`SegmentedControl`、`SettingSwitchRow`、44dp 热区全量收口；播放控制条图标化 + 软键盘态 40dp 精简条；根 `BackHandler` 统一走面板清理闭包，录音退出与切选草稿面板均有防误丢保护。
 - **流畅性与 Wave 2–3 功能（0.2.98）**：切断高频 `position` 写入 `_ui`、滑块松手提交、`clips.bounds` 按需触发、导入拷贝/4K 压缩移出 `edits.withLock`、缩略图/波形信号量拆分与 40ms 批合并、暂停轮询降频、首页封面降采样 `LruCache`；接入 `assets/cards/` 132 张效果缩略图、GPU 绿幕抠像与一键去黑底、删左侧/删右侧快剪、画面变换 9 档快捷排版、10 套中文花字预设、独立「调色」面板（`concat.adjust`）、人声增强（`concat.enhance-voice`）、响度统一（`concat.loudness`）、BGM 自动闪避、音乐自动卡点、字幕批量高亮、平台导出快捷档与仅导出音频（M4A）、「我的模板」保存与套用。
 - **中英 ASR 与 Beat This! 节拍检测（`a137bc9`、`5a34581`）**：新增 `FireRed v2`（`firered2-ctc`，中英双语高精 + 逐字时间戳）与 `Parakeet`（`parakeet-en`，纯英文高精 + 逐字时间戳）；收口统一模型注册表、8G2 动态 4 线程、下载可取消及剪口播无逐字时间戳防切偏；`concat-api` 与 `concat-mobile` 开启 `beats` feature 并新增无锁 `media.beats`，安卓端支持「小节重拍 / 标准节拍 / 全部鼓点」与 BPM 展示，旧 `.so` 下自动回退波形峰值卡点。
-- **抠像升级与 8GB 内存硬门禁（`3238959`、`d06da33`、`c8ece87`）**：新增 `RVM ResNet50` 视频人像高精模型（≥7GB 机型自动启用，<7GB 保留 `MobileNetV3`）；静态照片高精度抠像由非商用 `RMBG-2.0` 替换为 MIT 协议 `BiRefNet V2 lite INT8`（~41.7 MB，Rust 侧 `quality_mask` 接入 `input_image`/`output_image` 与 `sigmoid`）；修复静态图自动模式无人像时回退硬编码 `ObjectQuality` 的问题；低于 8GB 内存设备自动隐藏未下载的重型 AI 模型（保留已装旧模型以便删除）。
+- **抠像升级与静默分档（`3238959`、`d06da33`、`c8ece87`、`b172232`、`edb7838`）**：新增 `RVM ResNet50` 视频人像高精模型与 MIT 协议 `BiRefNet V2 lite INT8` 静态图抠像；移动端裁剪退役的 `whisper.cpp`、默认模型源切 `HfMirror`；开放高配机全关键帧代理预览（`proxy: moving` + `project.ensureProxies`）、人声/伴奏分离（`voice.isolate`：DFN3 口播 + Spleeter 歌曲）与 AI 画质增强（`clips.enhance`）；全量实行**静默分档**（界面与读屏彻底去除 `8GB`、硬件门槛与内部模型名文案）及**极简文案**（清理冗余副标题）。
+- **无障碍触摸浏览与交互减负收口（本轮）**：
+  - 列表态预览区合并为单无障碍焦点节点（「视频预览，当前 X 秒，播放中/已暂停，双击播放或暂停」），屏蔽画布误触拖动；
+  - 轨道头（`TrackHeader`）与面板小节标题（`SectionLabel`）全部补齐 `heading()`，支持 TalkBack 按标题快跳；
+  - 列表时间轴片段芯片（`ClipChip`）与「追加」热区升至 `44dp` 高、`48dp` 最小宽，新增播放头落点指示点与「当前播放位置在此」读屏提示，并挂载 `customActions`（跳到这段开头 / 在当前位置分割 / 删除片段）；
+  - 主屏根容器补 `isTraversalGroup = true`、`BackgroundTaskBar` 定序 `0.5f`，`ToolPanel` 打开与关闭归焦补 `TYPE_VIEW_FOCUSED`；编辑期操作播报改为隐藏 `LiveRegionMode.Assertive` 防排队打断；播放控制条全量补齐 `44dp` 热区，重命名弹窗统一 `dialogSurface`；
+  - `ToolPanel` 头部拖拽条支持下滑 `56dp` 关闭；精简 `ListSheet` 菜单自解释项副标题与无范围切换单片段面板的重复作用域行。
 
 | 版本 | 内容 | 状态 |
 | --- | --- | --- |

@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -752,6 +753,8 @@ fun ToolPanel(
     val line = scope ?: LocalPanelScope.current
     val chrome = LocalPanelChrome.current
     val head = remember { FocusRequester() }
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    val dismissAction by rememberUpdatedState(onCancel ?: onClose)
     val shape = RoundedCornerShape(topStart = Radii.xl, topEnd = Radii.xl)
     val rimBrush = remember {
         Brush.verticalGradient(
@@ -761,7 +764,9 @@ fun ToolPanel(
         )
     }
     LaunchedEffect(title) {
+        androidx.compose.runtime.withFrameNanos { }
         runCatching { head.requestFocus() }
+        runCatching { hostView.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED) }
     }
     Column(
         modifier
@@ -774,6 +779,23 @@ fun ToolPanel(
             .pointerInput(Unit) { detectTapGestures { } }
             .semantics { paneTitle = title },
     ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    var dragged = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { dragged = 0f },
+                        onDragEnd = {
+                            if (dragged >= 56.dp.toPx()) dismissAction()
+                            dragged = 0f
+                        },
+                        onDragCancel = { dragged = 0f },
+                    ) { _, dragAmount ->
+                        if (dragAmount > 0f) dragged += dragAmount
+                    }
+                },
+        ) {
         Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.width(36.dp).height(3.5.dp).clip(CircleShape).background(ConcatColors.lineStrong))
         }
@@ -821,6 +843,7 @@ fun ToolPanel(
                 }
             }
             IconAction(ConcatIcons.Check, "完成", onConfirm ?: onClose, size = 20.dp, box = 44.dp, tint = ConcatColors.fgHot)
+        }
         }
         line?.takeIf { it.isNotBlank() }?.let { scopeLine ->
             Text(

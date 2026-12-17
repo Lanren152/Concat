@@ -47,8 +47,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -94,6 +99,8 @@ fun AccessibleTimeline(
     onTrackVisible: (trackId: String, visible: Boolean) -> Unit,
     onTrackMuted: (trackId: String, muted: Boolean) -> Unit,
     onSelectAtPlayhead: () -> Unit,
+    onSplitClip: (String) -> Unit = {},
+    onDeleteClip: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val position by remember(playhead) { derivedStateOf { (playhead.value * 5.0).toInt() / 5.0 } }
@@ -243,9 +250,17 @@ fun AccessibleTimeline(
                         items(lane.items.size) { index ->
                             when (val item = lane.items[index]) {
                                 is LaneItem.Gap -> Spacer(Modifier.width(with(density) { item.px.toDp() }))
-                                is LaneItem.Chip -> ClipChip(view, item.clip, item.clip.id == selected, pxPerSecond) {
-                                    onSelect(item.clip.id)
-                                }
+                                is LaneItem.Chip -> ClipChip(
+                                    view = view,
+                                    clip = item.clip,
+                                    isSelected = item.clip.id == selected,
+                                    atPlayhead = position >= item.clip.start - 0.05 && position < item.clip.end - 0.05,
+                                    pxPerSecond = pxPerSecond,
+                                    onClick = { onSelect(item.clip.id) },
+                                    onJumpToStart = { onScrub(item.clip.start) },
+                                    onSplit = { onSplitClip(item.clip.id) },
+                                    onDelete = { onDeleteClip(item.clip.id) },
+                                )
                                 LaneItem.Add -> AddMainTile(onAddToMain)
                             }
                         }
@@ -258,7 +273,7 @@ fun AccessibleTimeline(
         var text by remember(id) { mutableStateOf(aliases[id] ?: "") }
         AlertDialog(
             onDismissRequest = { renamingTrack = null },
-            containerColor = ConcatColors.launchRaised,
+            containerColor = ConcatColors.dialogSurface,
             title = { Text("重命名轨道", style = ConcatType.title) },
             text = {
                 OutlinedTextField(
@@ -307,9 +322,14 @@ private fun TrackHeader(
     ) {
         Box(
             Modifier
+                .heightIn(min = 44.dp)
                 .clickable(onClick = onRename, role = Role.Button)
-                .semantics { contentDescription = "$state，重命名轨道" }
+                .semantics {
+                    heading()
+                    contentDescription = "$state，重命名轨道"
+                }
                 .padding(vertical = 4.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
             Text(
                 label,
@@ -380,7 +400,7 @@ private fun stripLayout(
             items += LaneItem.Gap(px)
             total += px
         }
-        val px = with(density) { (clip.duration * pxPerSecond).toFloat().dp.coerceAtLeast(32.dp).toPx() }
+        val px = with(density) { (clip.duration * pxPerSecond).toFloat().dp.coerceAtLeast(48.dp).toPx() }
         starts += total
         items += LaneItem.Chip(clip)
         total += px
@@ -394,29 +414,64 @@ private fun stripLayout(
 }
 
 @Composable
-private fun ClipChip(view: ProjectView, clip: Clip, isSelected: Boolean, pxPerSecond: Float, onClick: () -> Unit) {
-    val width = (clip.duration * pxPerSecond).toFloat().dp.coerceAtLeast(32.dp)
+private fun ClipChip(
+    view: ProjectView,
+    clip: Clip,
+    isSelected: Boolean,
+    atPlayhead: Boolean,
+    pxPerSecond: Float,
+    onClick: () -> Unit,
+    onJumpToStart: () -> Unit,
+    onSplit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val width = (clip.duration * pxPerSecond).toFloat().dp.coerceAtLeast(48.dp)
     val shape = RoundedCornerShape(Radii.sm)
+    val desc = remember(view, clip, atPlayhead) {
+        val base = describe(view, clip)
+        if (atPlayhead) "$base，当前播放位置在此" else base
+    }
     Box(
-        Modifier.width(width).height(36.dp).clip(shape)
-            .background(if (isSelected) ConcatColors.accentSoft else ConcatColors.raised)
-            .border(1.dp, if (isSelected) ConcatColors.accent else Color.Transparent, shape)
+        Modifier
+            .width(width)
+            .height(44.dp)
             .clickable(onClick = onClick, role = Role.Button)
             .semantics {
-                contentDescription = describe(view, clip)
+                contentDescription = desc
                 if (isSelected) stateDescription = "已选"
-            }
-            .padding(horizontal = 4.dp),
-        contentAlignment = Alignment.CenterStart,
+                customActions = buildList {
+                    add(CustomAccessibilityAction("跳到这段开头") { onJumpToStart(); true })
+                    if (atPlayhead) {
+                        add(CustomAccessibilityAction("在当前位置分割") { onSplit(); true })
+                    }
+                    add(CustomAccessibilityAction("删除片段") { onDelete(); true })
+                }
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            chipName(view, clip),
-            style = ConcatType.caption.copy(fontSize = 10.sp),
-            color = ConcatColors.fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .clip(shape)
+                .background(if (isSelected) ConcatColors.accentSoft else ConcatColors.raised)
+                .border(1.dp, if (isSelected) ConcatColors.accent else Color.Transparent, shape)
+                .padding(horizontal = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (atPlayhead) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(ConcatColors.accent))
+            }
+            Text(
+                chipName(view, clip),
+                style = ConcatType.caption.copy(fontSize = 10.sp),
+                color = ConcatColors.fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {},
+            )
+        }
     }
 }
 
@@ -429,18 +484,27 @@ private fun chipName(view: ProjectView, clip: Clip): String = when (clip.kind) {
 @Composable
 private fun AddMainTile(onClick: () -> Unit) {
     val shape = RoundedCornerShape(Radii.sm)
-    Row(
-        Modifier.padding(start = Spacing.xs).height(36.dp).clip(shape)
-            .background(ConcatColors.accentSoft)
-            .border(1.dp, ConcatColors.accent, shape)
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = "追加视频或图片到主轨" }
-            .padding(horizontal = Spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    Box(
+        Modifier
+            .padding(start = Spacing.xs)
+            .height(44.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "追加视频或图片到主轨" },
+        contentAlignment = Alignment.Center,
     ) {
-        ConcatIcon(ConcatIcons.Plus, tint = ConcatColors.accent, size = 14.dp)
-        Text("追加", style = ConcatType.caption, color = ConcatColors.accent, modifier = Modifier.clearAndSetSemantics {})
+        Row(
+            Modifier
+                .height(36.dp)
+                .clip(shape)
+                .background(ConcatColors.accentSoft)
+                .border(1.dp, ConcatColors.accent, shape)
+                .padding(horizontal = Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            ConcatIcon(ConcatIcons.Plus, tint = ConcatColors.accent, size = 14.dp)
+            Text("追加", style = ConcatType.caption, color = ConcatColors.accent, modifier = Modifier.clearAndSetSemantics {})
+        }
     }
 }
 
@@ -601,7 +665,7 @@ fun ClipTimingPanel(
             }
             AlertDialog(
                 onDismissRequest = { renameOpen = false },
-                containerColor = ConcatColors.launchRaised,
+                containerColor = ConcatColors.dialogSurface,
                 title = { Text("重命名素材", style = ConcatType.title) },
                 text = {
                     OutlinedTextField(

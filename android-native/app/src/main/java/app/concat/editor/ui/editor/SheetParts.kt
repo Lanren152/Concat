@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -41,7 +42,12 @@ import app.concat.editor.ui.theme.ConcatType
 fun SheetTitle(text: String) = Text(text, style = ConcatType.heading, color = ConcatColors.fgHot)
 
 @Composable
-fun SectionLabel(text: String) = Text(text, style = ConcatType.sectionTitle, color = ConcatColors.fgMuted)
+fun SectionLabel(text: String) = Text(
+    text,
+    style = ConcatType.sectionTitle,
+    color = ConcatColors.fgMuted,
+    modifier = Modifier.semantics { heading() },
+)
 
 /** One choice of a few: the same compact row every other option uses. */
 @Composable

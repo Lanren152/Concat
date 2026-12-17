@@ -93,6 +93,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -157,6 +158,7 @@ private enum class Panel {
  * bottom, pinned so a moved or overlaying child cannot reorder them.
  */
 private const val ORDER_TOP_BAR = 0f
+private const val ORDER_TASKS = 0.5f
 private const val ORDER_PREVIEW = 1f
 private const val ORDER_TRANSPORT = 2f
 private const val ORDER_TIMELINE = 3f
@@ -174,6 +176,13 @@ private val CLIP_PANELS = setOf(
 private val EXPANDABLE_PANELS = setOf(
     Panel.Captions, Panel.Speech, Panel.TextNew, Panel.TextEdit, Panel.Mask, Panel.Cutout, Panel.ColorAdjust,
     Panel.Effects, Panel.Markers, Panel.TalkCut, Panel.ClipAudio,
+)
+
+/** Single-clip panels without scope switching: toolbar already shows the selected clip, so skip duplicate scope row. */
+private val QUIET_SCOPE_PANELS = setOf(
+    Panel.Speed, Panel.ClipTiming, Panel.Blend, Panel.Stabilize, Panel.Enhance,
+    Panel.Markers, Panel.Freeze, Panel.Animation, Panel.Keyframes, Panel.Mask,
+    Panel.TransitionDuration,
 )
 
 /** One tool of the bottom toolbar. [group] and [hint] sort and explain it in 更多工具. */
@@ -247,8 +256,13 @@ fun EditorScreen(
     // reader in the app itself: invisible on screen, and outside the system
     // toast that the 屏幕浮窗提示 switch turns off.
     val localView = LocalView.current
-    LaunchedEffect(model, localView) {
-        model.announcements.collect { message -> localView.announceForAccessibility(message) }
+    var liveAnnouncement by remember { mutableStateOf("") }
+    var liveToggle by remember { mutableStateOf(false) }
+    LaunchedEffect(model) {
+        model.announcements.collect { message ->
+            liveToggle = !liveToggle
+            liveAnnouncement = if (liveToggle) message else "$message​"
+        }
     }
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -485,6 +499,7 @@ fun EditorScreen(
             // P2-5: Wait one frame so Toolbar finishes layout before requesting focus.
             androidx.compose.runtime.withFrameNanos { }
             runCatching { triggerFocus.requestFocus() }
+            runCatching { localView.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED) }
         }
     }
     val closePanel: () -> Unit = { panel = null; speechAuto = false }
@@ -709,12 +724,26 @@ fun EditorScreen(
             listMode -> total * 0.22f
             else -> total * Dimens.PREVIEW_SHARE
         }
+        if (liveAnnouncement.isNotEmpty()) {
+            Box(
+                Modifier
+                    .size(1.dp)
+                    .alpha(0f)
+                    .semantics {
+                        liveRegion = LiveRegionMode.Assertive
+                        contentDescription = liveAnnouncement
+                    },
+            )
+        }
         Column(
-            Modifier.fillMaxSize().then(
-                // While a picker or a full page covers the editor, nothing
-                // under it is read out or tapped: the covering thing is the screen.
-                if (pickingMedia) Modifier.clearAndSetSemantics {} else Modifier,
-            ),
+            Modifier
+                .fillMaxSize()
+                .semantics { isTraversalGroup = true }
+                .then(
+                    // While a picker or a full page covers the editor, nothing
+                    // under it is read out or tapped: the covering thing is the screen.
+                    if (pickingMedia) Modifier.clearAndSetSemantics {} else Modifier,
+                ),
         ) {
             TopBar(
                 name = view?.name ?: "",
@@ -877,13 +906,30 @@ fun EditorScreen(
                 }
             }
             if (backgroundTasks.isNotEmpty()) {
-                BackgroundTaskBar(backgroundTasks)
+                BackgroundTaskBar(backgroundTasks, modifier = Modifier.semantics { traversalIndex = ORDER_TASKS })
             }
 
             // The preview, letterboxed on L0 pure black canvas.
+            val mergePreviewForA11y = listMode && !fullscreen && inlineEdit == null && previewHeight > 0.dp
+            val previewSec by remember(model) { derivedStateOf { (model.playhead.value * 2.0).toInt() / 2.0 } }
             BoxWithConstraints(
-                Modifier.fillMaxWidth().height(previewHeight).background(ConcatColors.canvas).padding(vertical = 6.dp)
-                    .semantics { traversalIndex = ORDER_PREVIEW },
+                Modifier
+                    .fillMaxWidth()
+                    .height(previewHeight)
+                    .background(ConcatColors.canvas)
+                    .padding(vertical = 6.dp)
+                    .then(
+                        if (mergePreviewForA11y) {
+                            Modifier
+                                .clickable(role = Role.Button, onClick = model::togglePlay)
+                                .clearAndSetSemantics {
+                                    traversalIndex = ORDER_PREVIEW
+                                    contentDescription = "视频预览，当前 ${spokenSeconds(previewSec)}，${if (ui.playing) "播放中，双击暂停" else "已暂停，双击播放"}"
+                                }
+                        } else {
+                            Modifier.semantics { traversalIndex = ORDER_PREVIEW }
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (view != null) {
@@ -894,7 +940,7 @@ fun EditorScreen(
                     Box(Modifier.size(w, h).background(ConcatColors.canvas)) {
                         PreviewSurface(model, Modifier.fillMaxSize())
                         if (ui.previewSlower) SlowerPreviewNote(Modifier.align(Alignment.BottomCenter))
-                        PreviewOverlay(
+                        if (!mergePreviewForA11y) PreviewOverlay(
                             view = view,
                             playhead = model.playhead,
                             selected = if (inlineEdit != null) null else ui.selected,
@@ -964,6 +1010,8 @@ fun EditorScreen(
                                 onTrackVisible = model::setTrackVisible,
                                 onTrackMuted = model::setTrackMuted,
                                 onSelectAtPlayhead = { model.selectAtPlayhead(null) },
+                                onSplitClip = { id -> model.select(id); model.split() },
+                                onDeleteClip = { id -> model.select(id); model.delete() },
                                 modifier = Modifier.fillMaxSize().semantics { traversalIndex = 0f }
                                     .then(if (panel != null) Modifier.clearAndSetSemantics {} else Modifier),
                             )
@@ -1002,7 +1050,7 @@ fun EditorScreen(
                         ) {
                             val long = shownPanel in EXPANDABLE_PANELS
                             CompositionLocalProvider(
-                                LocalPanelScope provides panelScope,
+                                LocalPanelScope provides (if (shownPanel in QUIET_SCOPE_PANELS && captionIndex < 0) null else panelScope),
                                 LocalPanelChrome provides PanelChrome(long, panelExpanded) { panelExpanded = !panelExpanded },
                             ) {
                                 Box(
@@ -1157,35 +1205,35 @@ fun EditorScreen(
     if (addSheet) {
         ListSheet(
             title = "添加素材",
-            scope = "作用于：当前项目「${view?.name.orEmpty()}」，落点写在下一条里",
+            scope = null,
             entries = listOf(
-                SheetEntry("视频或图片到主轨", "接在主轨最后，或选中片段之后") {
+                SheetEntry("视频或图片到主轨") {
                     addSheet = false
                     addToMain()
                 },
-                SheetEntry("画中画素材", "放到当前位置的画中画轨，叠在主轨画面上") {
+                SheetEntry("画中画素材", "叠在主轨画面上") {
                     addSheet = false
                     insertAt = model.playhead.value
                     pickingOverlay = true
                     pickingMedia = true
                 },
-                SheetEntry("导入音频", "从手机里选一段音乐或音效") {
+                SheetEntry("导入音频") {
                     addSheet = false
                     pickAudio.launch(arrayOf("audio/*"))
                 },
-                SheetEntry("录音配音", "用麦克风现场录一段人声") {
+                SheetEntry("录音配音") {
                     addSheet = false
                     panel = Panel.Voiceover
                 },
-                SheetEntry("图形贴纸", "方形、圆形、箭头等，放在当前位置") {
+                SheetEntry("图形贴纸") {
                     addSheet = false
                     panel = Panel.Stickers
                 },
-                SheetEntry("新建文字", "在当前位置放一条文字片段") {
+                SheetEntry("新建文字") {
                     addSheet = false
                     panel = Panel.TextNew
                 },
-                SheetEntry("内置素材", "纯黑、绿幕、彩条测试卡、电视雪花和几段音效") {
+                SheetEntry("内置素材", "纯色、绿幕、测试卡与音效") {
                     addSheet = false
                     panel = Panel.Presets
                 },
@@ -1196,24 +1244,21 @@ fun EditorScreen(
     if (canvasSheet) {
         ListSheet(
             title = "画布与项目",
-            scope = "作用于：当前项目「${view?.name.orEmpty()}」与全片画布",
+            scope = null,
             entries = listOf(
-                SheetEntry("画布比例", "改整片画框的宽高比") {
+                SheetEntry("画布比例") {
                     canvasSheet = false
                     panel = Panel.Aspect
                 },
-                SheetEntry("画布背景", "画面没铺满时垫在下面的一层") {
+                SheetEntry("画布背景") {
                     canvasSheet = false
                     panel = Panel.Background
                 },
-                SheetEntry("项目封面", "项目列表里显示的那张图") {
+                SheetEntry("项目封面") {
                     canvasSheet = false
                     panel = Panel.Cover
                 },
-                SheetEntry(
-                    "移出未用引用",
-                    "仅移出本工程未用素材清单，不删手机文件；回收空间请进下方「应用设置」",
-                ) {
+                SheetEntry("移出未用引用", "仅清理本工程清单，不删手机文件") {
                     canvasSheet = false
                     scope.launch {
                         val list = model.unusedMedia()
@@ -1222,15 +1267,15 @@ fun EditorScreen(
                         purgeOpen = list.isNotEmpty()
                     }
                 },
-                SheetEntry("重命名项目", "改项目名字，不碰内容") {
+                SheetEntry("重命名项目") {
                     canvasSheet = false
                     renaming = true
                 },
-                SheetEntry("存为我的模板", "把当前片头、比例、字幕样式、调色和配乐保存为可复用模板") {
+                SheetEntry("存为我的模板") {
                     canvasSheet = false
                     savingTemplate = true
                 },
-                SheetEntry("应用设置", "语音模型、云端 API Key、存储回收与播报开关") {
+                SheetEntry("应用设置") {
                     canvasSheet = false
                     onOpenSettings()
                 },
@@ -1305,10 +1350,10 @@ private data class BackgroundTask(
  * speech, model downloads). Collapses to one row when multiple tasks run.
  */
 @Composable
-private fun BackgroundTaskBar(tasks: List<BackgroundTask>) {
+private fun BackgroundTaskBar(tasks: List<BackgroundTask>, modifier: Modifier = Modifier) {
     var expanded by remember { mutableStateOf(false) }
     val shown = if (expanded || tasks.size <= 1) tasks else listOf(tasks.first())
-    Column(Modifier.fillMaxWidth().background(ConcatColors.dockSurface)) {
+    Column(modifier.fillMaxWidth().background(ConcatColors.dockSurface)) {
         shown.forEachIndexed { index, task ->
             val pct = task.fraction?.let { (it.coerceIn(0f, 1f) * 100).toInt() }
             val tenth = pct?.let { (it / 10) * 10 }
@@ -1519,7 +1564,7 @@ private fun Transport(
                     { onSeek(0.0) },
                     enabled = duration > 0 && position > 0.01,
                     size = 18.dp,
-                    box = 40.dp,
+                    box = 44.dp,
                 )
             }
             IconAction(
@@ -1528,7 +1573,7 @@ private fun Transport(
                 { onSeek((position - 1.0).coerceAtLeast(0.0)) },
                 enabled = duration > 0 && position > 0.01,
                 size = 18.dp,
-                box = 40.dp,
+                box = 44.dp,
             )
             IconAction(
                 if (playing) ConcatIcons.Pause else ConcatIcons.Play,
@@ -1546,7 +1591,7 @@ private fun Transport(
                     { onSeek((position + 1.0).coerceAtMost(duration)) },
                     enabled = duration > 0 && position < duration - 0.01,
                     size = 18.dp,
-                    box = 40.dp,
+                    box = 44.dp,
                 )
                 IconAction(
                     ConcatIcons.SkipForward,
@@ -1554,7 +1599,7 @@ private fun Transport(
                     { onSeek(duration) },
                     enabled = duration > 0 && position < duration - 0.01,
                     size = 18.dp,
-                    box = 40.dp,
+                    box = 44.dp,
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -1717,11 +1762,11 @@ private fun MoreToolsSheet(
 }
 
 /** One line of a project menu: what it does, and one plain sentence more. */
-private class SheetEntry(val label: String, val hint: String, val enabled: Boolean = true, val onClick: () -> Unit)
+private class SheetEntry(val label: String, val hint: String = "", val enabled: Boolean = true, val onClick: () -> Unit)
 
-/** The project's own menus: a single column of named rows, each with its one-line explanation. */
+/** The project's own menus: a single column of named rows, with optional short hint. */
 @Composable
-private fun ListSheet(title: String, scope: String, entries: List<SheetEntry>, onDismiss: () -> Unit) {
+private fun ListSheet(title: String, scope: String?, entries: List<SheetEntry>, onDismiss: () -> Unit) {
     ConcatBottomSheet(
         title = title,
         scope = scope,
@@ -1731,19 +1776,23 @@ private fun ListSheet(title: String, scope: String, entries: List<SheetEntry>, o
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 58.dp)
+                    .heightIn(min = if (entry.hint.isNotBlank()) 56.dp else 48.dp)
                     .clip(RoundedCornerShape(Radii.md))
                     .background(ConcatColors.controlWell)
                     .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.md))
                     .clickable(enabled = entry.enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = entry.onClick)
-                    .semantics { contentDescription = "${entry.label}，${entry.hint}" }
+                    .semantics {
+                        contentDescription = if (entry.hint.isNotBlank()) "${entry.label}，${entry.hint}" else entry.label
+                    }
                     .alpha(if (entry.enabled) 1f else 0.4f)
                     .padding(horizontal = Spacing.md, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(entry.label, style = ConcatType.body.copy(fontWeight = FontWeight.Medium), color = ConcatColors.fgHot, modifier = Modifier.clearAndSetSemantics {})
-                    Text(entry.hint, style = ConcatType.caption, color = ConcatColors.fgMuted, maxLines = 2, modifier = Modifier.clearAndSetSemantics {})
+                    if (entry.hint.isNotBlank()) {
+                        Text(entry.hint, style = ConcatType.caption, color = ConcatColors.fgMuted, maxLines = 2, modifier = Modifier.clearAndSetSemantics {})
+                    }
                 }
                 Spacer(Modifier.width(Spacing.sm))
                 ConcatIcon(ConcatIcons.ChevronRight, tint = ConcatColors.fgMuted, size = 18.dp)
