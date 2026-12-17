@@ -225,5 +225,5 @@
 
 ## 0.2.98 重构、性能、新功能与模型升级收口 / GitHub 发布（2026-12-16–17）
 - 汇总与分项验证见 `STATUS.md` 的「0.2.98 重构、性能、新功能与模型升级收口」：0.2.97/0.2.98 UI 重构与性能优化、Wave 2–3 功能、FireRed v2 / Parakeet ASR、Beat This! 节拍检测、RVM ResNet50 与 BiRefNet V2 lite 抠像、静默分档、代理预览 / 人声分离 / AI 画质增强、无障碍触摸浏览、首页直达与画布自适应、纯 GPU 美颜、声音作用域/目录去重/缓存与模型清理/取消导入/片段状态播报闭环。
-- 本轮 `src/Cargo.toml` 版本号停在 0.2.97，未随文档口径升到 0.2.98：APK 为 339,485,568 bytes（versionName 0.2.97，versionCode 16777825）。`gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug` 通过，单测 82 项全过。
-- 已发 GitHub Release：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.98/Concat-0.2.98.apk`（资产 `Concat-0.2.98.apk`，323.8 MB，SHA-256 `7b1eda014b7e243952baf3b3abe53f263d2efcdf4614607648d005f2c6cf830a`）；发布说明涵盖 0.2.93–0.2.98。
+- 版本号已从 0.2.97 升到 0.2.98（`src/Cargo.toml` / `src/Cargo.lock`），重编 `libconcat_mobile.so`（143,187,072 bytes）与 Debug APK：277,661,499 bytes（versionName 0.2.98，versionCode 16777826）。`gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug` 通过，单测 82 项全过。
+- 已发 GitHub Release：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.98/Concat-0.2.98.apk`（资产 `Concat-0.2.98.apk`，约 264.8 MB，SHA-256 `c821e6a4aa2e1544f50e59e2d2ca925a058a5ba66fba6b3ab628ebe9b5b9e035`）；发布说明涵盖 0.2.93–0.2.98。

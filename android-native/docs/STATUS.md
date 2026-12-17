@@ -35,7 +35,7 @@
   - `Catalogue.kt` / `Panels.kt` 的通用浏览目录隐藏已有独立面板的 `concat.adjust`、`concat.beauty`、`concat.chroma-key`、`concat.remove-black`，避免重复入口叠加；
   - `SettingsScreen.kt` 新增「预览与处理缓存」占用统计与安全清理按钮（仅清 `cache/proxy/`、缩略图缓存及未引用的 `enhance-*`/`reversed-*`），并新增「画面与音频模型」已下载占用展示与一键删除（大白话命名，不暴露技术词）；
   - `EditorScreen.kt` / `EditorViewModel.kt` 修复首页直达入口中途取消导入仍弹空面板的问题；`AccessibleTimeline.kt` 片段朗读按需补「，已增强」「，已分离人声」「，已美颜」。
-- **GitHub 发布（2026-12-17）**：最新 Debug APK（339,485,568 字节 / 323.8 MB，versionCode 16777825，应用内 versionName 仍为 0.2.97）已发到 `Lanren152/concat-builds` 的 Release `v0.2.98`：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.98/Concat-0.2.98.apk`（SHA-256 `7b1eda014b7e243952baf3b3abe53f263d2efcdf4614607648d005f2c6cf830a`）；发布说明汇总 0.2.93–0.2.98，构建单测 82 项全过。
+- **GitHub 发布（2026-12-17）**：版本号已升到 0.2.98 并重编引擎与 APK；最新 Debug APK（277,661,499 字节 / 约 264.8 MB，versionName 0.2.98，versionCode 16777826，SHA-256 `c821e6a4aa2e1544f50e59e2d2ca925a058a5ba66fba6b3ab628ebe9b5b9e035`）已发到 `Lanren152/concat-builds` 的 Release `v0.2.98`：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.98/Concat-0.2.98.apk`；发布说明汇总 0.2.93–0.2.98，构建单测 82 项全过。
 
 | 版本 | 内容 | 状态 |
 | --- | --- | --- |
