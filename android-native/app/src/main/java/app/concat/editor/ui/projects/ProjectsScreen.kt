@@ -275,8 +275,14 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
             var openedPath: String? = null
             try {
                 val source = File(project.path)
-                val name = uniqueName("${project.name} copy")
-                val target = File(source.parentFile, name.replace(Regex("[^A-Za-z0-9 _.-]"), "_"))
+                val name = uniqueName("${project.name} 副本")
+                val stem = name.replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_').ifBlank { "project" }
+                var target = File(source.parentFile, stem)
+                var suffix = 2
+                while (target.exists()) {
+                    target = File(source.parentFile, "${stem}_$suffix")
+                    suffix += 1
+                }
                 withContext(Dispatchers.IO) { source.copyRecursively(target, overwrite = false) }
                 app.api.open(target.absolutePath)
                 openedPath = target.absolutePath
@@ -616,18 +622,22 @@ private fun TemplatesSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val slotNote = if (tpl.slots.isEmpty()) "直接套用" else "${tpl.slots.size} 个占位槽"
+                    val usable = tpl.slots.isEmpty()
+                    val slotNote = if (usable) "直接套用" else "含 ${tpl.slots.size} 个占位槽，暂不支持手机套用"
                     Text(
                         "${tpl.width}×${tpl.height} · $slotNote",
                         style = ConcatType.caption,
-                        color = ConcatColors.fgMuted,
+                        color = if (usable) ConcatColors.fgMuted else ConcatColors.warn,
                     )
                 }
                 AccentButton(
-                    "套用",
+                    if (tpl.slots.isEmpty()) "套用" else "暂不支持",
                     onClick = { onApply(tpl) },
+                    enabled = tpl.slots.isEmpty(),
                     height = 36.dp,
-                    modifier = Modifier.semantics { contentDescription = "套用模板 ${tpl.name}" },
+                    modifier = Modifier.semantics {
+                        contentDescription = if (tpl.slots.isEmpty()) "套用模板 ${tpl.name}" else "模板 ${tpl.name} 含占位槽，暂不支持手机套用"
+                    },
                 )
                 IconAction(
                     ConcatIcons.Trash,
@@ -705,7 +715,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
         modifier = Modifier.focusRequester(focus),
         decorationBox = { field ->
             Row(
-                Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(Radii.md)).background(ConcatColors.launchField).padding(horizontal = Spacing.md),
+                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(Radii.md)).background(ConcatColors.launchField).padding(start = Spacing.md, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ConcatIcon(ConcatIcons.Search, tint = ConcatColors.fgDim, size = 18.dp)
@@ -713,6 +723,9 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) Text("搜索项目", style = ConcatType.body, color = ConcatColors.fgDim)
                     field()
+                }
+                if (query.isNotEmpty()) {
+                    IconAction(ConcatIcons.Close, "清空搜索", { onChange("") }, size = 16.dp, box = 40.dp)
                 }
             }
         },

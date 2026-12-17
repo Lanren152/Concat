@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -98,15 +100,42 @@ private data class MediaRow(
     val isVideo: Boolean,
 )
 
-private fun mediaPermissions(): Array<String> =
-    if (Build.VERSION.SDK_INT >= 33) {
-        arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_IMAGES)
+private fun mediaPermissions(videosOnly: Boolean = false): Array<String> = when {
+    Build.VERSION.SDK_INT >= 34 -> if (videosOnly) {
+        arrayOf(
+            Manifest.permission.READ_MEDIA_VIDEO,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        )
     } else {
-        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        arrayOf(
+            Manifest.permission.READ_MEDIA_VIDEO,
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        )
     }
+    Build.VERSION.SDK_INT >= 33 -> if (videosOnly) {
+        arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+    } else {
+        arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_IMAGES)
+    }
+    else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+}
 
-private fun hasMediaPermission(context: Context): Boolean =
-    mediaPermissions().all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+private fun hasFullMediaPermission(context: Context, videosOnly: Boolean = false): Boolean = when {
+    Build.VERSION.SDK_INT >= 33 -> {
+        val videoOk = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        val imageOk = videosOnly || ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+        videoOk && imageOk
+    }
+    else -> ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+}
+
+private fun hasPartialMediaPermission(context: Context): Boolean =
+    Build.VERSION.SDK_INT >= 34 &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+
+private fun hasMediaPermission(context: Context, videosOnly: Boolean = false): Boolean =
+    hasFullMediaPermission(context, videosOnly) || hasPartialMediaPermission(context)
 
 private fun queryMedia(context: Context, videos: Boolean): List<MediaRow> {
     val collection = if (videos) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
@@ -223,17 +252,21 @@ fun MediaPicker(
     }
     var rows by remember { mutableStateOf<List<MediaRow>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var granted by remember { mutableStateOf(hasMediaPermission(context)) }
-    var picked by remember { mutableStateOf<Set<Uri>>(emptySet()) }
+    var granted by remember { mutableStateOf(hasMediaPermission(context, videosOnly)) }
+    var fullAccess by remember { mutableStateOf(hasFullMediaPermission(context, videosOnly)) }
+    var permissionTick by remember { mutableStateOf(0) }
+    var picked by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var original by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var previewIndex by remember { mutableStateOf<Int?>(null) }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        granted = hasMediaPermission(context)
+        granted = hasMediaPermission(context, videosOnly)
+        fullAccess = hasFullMediaPermission(context, videosOnly)
+        permissionTick += 1
     }
 
-    LaunchedEffect(granted, videos) {
+    LaunchedEffect(granted, videos, permissionTick) {
         previewIndex = null
         if (!granted) return@LaunchedEffect
         loading = true
@@ -248,6 +281,9 @@ fun MediaPicker(
 
     fun toggle(uri: Uri) {
         picked = if (uri in picked) picked - uri else picked + uri
+    }
+    val pickOrderMap = remember(picked) {
+        picked.withIndex().associate { (i, uri) -> uri to (i + 1) }
     }
 
     // Drawn over the editor rather than in a dialog window of its own: a
@@ -302,6 +338,15 @@ fun MediaPicker(
                         onValueChange = { query = it; previewIndex = null },
                         singleLine = true,
                         placeholder = { Text("输入文件名关键词筛选") },
+                        trailingIcon = if (query.isNotEmpty()) ({
+                            IconAction(
+                                ConcatIcons.Close,
+                                "清空搜索",
+                                { query = ""; previewIndex = null },
+                                size = 18.dp,
+                                box = 44.dp,
+                            )
+                        }) else null,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { focusManager.clearFocus() }),
                         modifier = Modifier
@@ -324,6 +369,30 @@ fun MediaPicker(
                     Spacer(Modifier.size(8.dp))
                     PickerTab("列表", !grid) { showGrid(false) }
                 }
+                if (granted && !fullAccess) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.md, vertical = 4.dp)
+                            .clip(RoundedCornerShape(Radii.sm))
+                            .background(ConcatColors.controlWell)
+                            .padding(horizontal = Spacing.sm, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "仅授权了部分素材",
+                            style = ConcatType.caption,
+                            color = ConcatColors.fgMuted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { permissions.launch(mediaPermissions(videosOnly)) },
+                            modifier = Modifier.heightIn(min = 36.dp),
+                        ) {
+                            Text("重新选择", style = ConcatType.caption, color = ConcatColors.accent)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(Spacing.xs))
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     when {
@@ -334,7 +403,7 @@ fun MediaPicker(
                         ) {
                             Text("需要读取手机里的视频和图片", style = ConcatType.body, color = ConcatColors.fgMuted)
                             Spacer(Modifier.height(Spacing.sm))
-                            TextButton(onClick = { permissions.launch(mediaPermissions()) }) { Text("允许访问") }
+                            TextButton(onClick = { permissions.launch(mediaPermissions(videosOnly)) }) { Text("允许访问") }
                         }
                         loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("正在读取…", style = ConcatType.body, color = ConcatColors.fgMuted)
@@ -376,7 +445,7 @@ fun MediaPicker(
                                         val (filteredIdx, row) = items[at]
                                         MediaGridItem(
                                             row = row,
-                                            picked = row.uri in picked,
+                                            pickOrder = pickOrderMap[row.uri] ?: 0,
                                             onClick = { toggle(row.uri) },
                                             onLongClick = { previewIndex = filteredIdx },
                                         )
@@ -403,7 +472,7 @@ fun MediaPicker(
                                         val (filteredIdx, row) = items[at]
                                         MediaRowItem(
                                             row = row,
-                                            picked = row.uri in picked,
+                                            pickOrder = pickOrderMap[row.uri] ?: 0,
                                             onClick = { toggle(row.uri) },
                                             onLongClick = { previewIndex = filteredIdx },
                                         )
@@ -427,7 +496,7 @@ fun MediaPicker(
                     Spacer(Modifier.weight(1f))
                     AccentButton(
                         text = "确定（${picked.size}）",
-                        onClick = { onPicked(picked.toList(), original) },
+                        onClick = { onPicked(picked, original) },
                         enabled = picked.isNotEmpty(),
                         height = 44.dp,
                     )
@@ -438,6 +507,8 @@ fun MediaPicker(
             filteredRows.getOrNull(index)?.let { row ->
                 MediaPreview(
                     row = row,
+                    pickOrder = pickOrderMap[row.uri] ?: 0,
+                    onTogglePick = { toggle(row.uri) },
                     onClose = { previewIndex = null },
                     onPrev = if (index > 0) ({ previewIndex = index - 1 }) else null,
                     onNext = if (index < filteredRows.lastIndex) ({ previewIndex = index + 1 }) else null,
@@ -486,7 +557,8 @@ private fun PickerTab(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaGridItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun MediaGridItem(row: MediaRow, pickOrder: Int, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val picked = pickOrder > 0
     val thumb = rememberThumb(row.uri, row.isVideo)
     val description = describeMedia(row)
     Box(
@@ -502,7 +574,7 @@ private fun MediaGridItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, o
             )
             .semantics {
                 contentDescription = description
-                if (picked) stateDescription = "已选"
+                if (picked) stateDescription = "已选，第 $pickOrder 个"
             },
     ) {
         if (thumb != null) {
@@ -512,12 +584,18 @@ private fun MediaGridItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, o
             Box(Modifier.fillMaxSize().border(2.dp, ConcatColors.accent, RoundedCornerShape(4.dp)))
         }
         Box(
-            Modifier.align(Alignment.TopEnd).padding(4.dp).size(18.dp).clip(CircleShape)
+            Modifier.align(Alignment.TopEnd).padding(4.dp).size(20.dp).clip(CircleShape)
                 .background(if (picked) ConcatColors.accent else Color.Black.copy(alpha = 0.45f))
                 .clearAndSetSemantics {},
             contentAlignment = Alignment.Center,
         ) {
-            if (picked) ConcatIcon(ConcatIcons.Check, tint = ConcatColors.onAccent, size = 12.dp)
+            if (picked) {
+                Text(
+                    "$pickOrder",
+                    style = ConcatType.badge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                    color = ConcatColors.onAccent,
+                )
+            }
         }
         if (row.isVideo && row.durationMs > 0) {
             Text(
@@ -537,7 +615,8 @@ private fun MediaGridItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, o
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaRowItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun MediaRowItem(row: MediaRow, pickOrder: Int, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val picked = pickOrder > 0
     val description = describeMedia(row)
     Row(
         Modifier
@@ -552,11 +631,26 @@ private fun MediaRowItem(row: MediaRow, picked: Boolean, onClick: () -> Unit, on
             )
             .semantics {
                 contentDescription = description
-                if (picked) stateDescription = "已选"
+                if (picked) stateDescription = "已选，第 $pickOrder 个"
             }
             .padding(horizontal = Spacing.md, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
+        Box(
+            Modifier.size(22.dp).clip(CircleShape)
+                .background(if (picked) ConcatColors.accent else ConcatColors.controlFill)
+                .clearAndSetSemantics {},
+            contentAlignment = Alignment.Center,
+        ) {
+            if (picked) {
+                Text(
+                    "$pickOrder",
+                    style = ConcatType.badge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                    color = ConcatColors.onAccent,
+                )
+            }
+        }
         Column(Modifier.weight(1f)) {
             Text(row.name, style = ConcatType.body, color = ConcatColors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clearAndSetSemantics {})
             val facts = buildString {
@@ -603,6 +697,8 @@ private fun dayLabel(ms: Long): String {
 @Composable
 private fun MediaPreview(
     row: MediaRow,
+    pickOrder: Int,
+    onTogglePick: () -> Unit,
     onClose: () -> Unit,
     onPrev: (() -> Unit)?,
     onNext: (() -> Unit)?,
@@ -641,6 +737,12 @@ private fun MediaPreview(
                 ) {
                     TextButton(onClick = { onPrev?.invoke() }, enabled = onPrev != null) { Text("上一条") }
                     Spacer(Modifier.weight(1f))
+                    PickerTab(
+                        label = if (pickOrder > 0) "已选（第 $pickOrder 个）" else "选中这条",
+                        active = pickOrder > 0,
+                        onClick = onTogglePick,
+                    )
+                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = { onNext?.invoke() }, enabled = onNext != null) { Text("下一条") }
                 }
             }
@@ -657,15 +759,20 @@ private fun VideoPreview(uri: Uri) {
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var error by remember { mutableStateOf<String?>(null) }
+    var videoAspect by remember { mutableStateOf<Float?>(null) }
     var surfaceHandle by remember { mutableStateOf<android.view.Surface?>(null) }
-    // A new row is a new uri: without it on the key, next/previous kept
-    // playing the first file under the next one's name.
+    // Reset stale state whenever uri changes so errors, progress and aspect never leak across clips.
     LaunchedEffect(texture, uri) {
         val surface = texture
         player?.release()
         player = null
         surfaceHandle?.release()
         surfaceHandle = null
+        error = null
+        duration = 0L
+        position = 0L
+        videoAspect = null
+        playing = false
         if (surface == null) return@LaunchedEffect
         val media = MediaPlayer()
         try {
@@ -673,20 +780,28 @@ private fun VideoPreview(uri: Uri) {
             val handle = android.view.Surface(surface)
             surfaceHandle = handle
             media.setSurface(handle)
+            media.setOnVideoSizeChangedListener { _, w, h ->
+                if (w > 0 && h > 0) videoAspect = w.toFloat() / h.toFloat()
+            }
             media.setOnPreparedListener { ready ->
                 duration = ready.duration.toLong()
+                if (ready.videoWidth > 0 && ready.videoHeight > 0) {
+                    videoAspect = ready.videoWidth.toFloat() / ready.videoHeight.toFloat()
+                }
                 ready.start()
                 playing = true
             }
             media.setOnCompletionListener { playing = false }
             media.setOnErrorListener { _, what, extra ->
                 error = "无法播放（$what/$extra）"
+                playing = false
                 true
             }
             media.prepareAsync()
             player = media
         } catch (failure: Exception) {
             error = failure.message ?: "无法播放"
+            playing = false
             media.release()
         }
     }
@@ -707,7 +822,14 @@ private fun VideoPreview(uri: Uri) {
         }
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            val boxRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else 1f
+            val aspect = videoAspect
+            val viewMod = when {
+                aspect == null -> Modifier.fillMaxSize()
+                aspect > boxRatio -> Modifier.fillMaxWidth().aspectRatio(aspect)
+                else -> Modifier.fillMaxHeight().aspectRatio(aspect)
+            }
             AndroidView(
                 factory = {
                     textureView.apply {
@@ -724,7 +846,7 @@ private fun VideoPreview(uri: Uri) {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxSize(),
+                modifier = viewMod,
             )
             val message = error
             if (message != null) {

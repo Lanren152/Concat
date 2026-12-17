@@ -2364,10 +2364,17 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
+    /** True when every clip covered by [scope] is currently muted. */
+    fun isMutedForScope(scope: ApplyScope): Boolean {
+        val clip = selectedClip() ?: return false
+        val targets = scopedClips(scope, clip.id, sound = true).ifEmpty { listOf(clip) }
+        return targets.all { it.muted }
+    }
+
     fun toggleMute(scope: ApplyScope = ApplyScope.Clip) {
         val clip = selectedClip() ?: return
         val targets = scopedClips(scope, clip.id, sound = true).ifEmpty { listOf(clip) }
-        val muted = !clip.muted
+        val muted = !targets.all { it.muted }
         change(if (muted) "静音" else "取消静音") {
             val view = apply(
                 Commands.batch(targets.map { Commands.updateClip(it.id, JSONObject().put("muted", muted)) }),
@@ -3576,14 +3583,22 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    /** Back: save, close the project, let the preview go, then [done]. */
-    fun close(done: () -> Unit) {
+    /** Back: save, close the project (or delete if untouched blank quick-tool project), let the preview go, then [done]. */
+    fun close(done: () -> Unit, deleteIfUntouched: Boolean = false) {
         if (closed) return done()
         closed = true
         importJob?.cancel()
         saveJob?.cancel()
         val shown = preview
         preview = null
+        val snapshot = _ui.value.view
+        val shouldDelete = deleteIfUntouched &&
+            snapshot != null &&
+            snapshot.clips.isEmpty() &&
+            snapshot.media.isEmpty() &&
+            !snapshot.canUndo &&
+            !snapshot.canRedo &&
+            dirtySince == 0L
         viewModelScope.launch {
             // Let a change still running land before the last save: closing
             // under it would save half the edit.
@@ -3593,8 +3608,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         try {
                             shown?.pause()
                             shown?.release()
-                            writeCard()
-                            api.close(path, save = true)
+                            if (shouldDelete) {
+                                api.close(path, save = false)
+                                runCatching { java.io.File(path).deleteRecursively() }
+                            } else {
+                                writeCard()
+                                api.close(path, save = true)
+                            }
                         } catch (error: Exception) {
                             Log.w(TAG, "close failed", error)
                         }

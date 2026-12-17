@@ -118,6 +118,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.flow.collect
 import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipKind
+import app.concat.editor.api.EditLabels
 import app.concat.editor.api.MediaItem
 import app.concat.editor.api.ProjectView
 import app.concat.editor.concat
@@ -218,6 +219,7 @@ fun EditorScreen(
     startTool: String? = null,
     initialImport: PendingImport? = null,
     onInitialImportConsumed: () -> Unit = {},
+    cleanIfEmpty: Boolean = false,
     pauseSignal: Int = 0,
     onOpenSettings: () -> Unit = {},
 ) {
@@ -404,6 +406,7 @@ fun EditorScreen(
         if (pickingMedia) model.pause()
     }
     var confirmDiscardVoiceover by remember { mutableStateOf(false) }
+    var confirmCancelExport by remember { mutableStateOf(false) }
     BackHandler {
         when {
             pickingMedia -> {
@@ -427,7 +430,7 @@ fun EditorScreen(
                 }
             }
             ui.selected != null -> model.select(null)
-            else -> model.close(onClosed)
+            else -> model.close(onClosed, deleteIfUntouched = cleanIfEmpty)
         }
     }
     if (confirmDiscardVoiceover) {
@@ -582,6 +585,7 @@ fun EditorScreen(
                     },
                     onAutoDuck = { ratio, done -> model.autoDuckBgm(ratio, done) },
                     onClearDuck = model::clearDucking,
+                    mutedForScope = model::isMutedForScope,
                     highRam = model.highRam,
                     denoiseActive = model.denoiseCovers(ApplyScope.Clip),
                     isolating = ui.isolating,
@@ -783,13 +787,15 @@ fun EditorScreen(
                 name = view?.name ?: "",
                 resolution = view?.let { resolutionLabel(it) } ?: "",
                 canExport = view != null && view.clips.isNotEmpty(),
-                onClose = { model.close(onClosed) },
+                onClose = { model.close(onClosed, deleteIfUntouched = cleanIfEmpty) },
                 onRename = { renaming = true },
                 onExport = { exporting = true },
                 listMode = listMode,
                 onToggleList = { listMode = !listMode },
                 canUndo = view?.canUndo == true,
                 canRedo = view?.canRedo == true,
+                undoLabel = view?.undoLabel,
+                redoLabel = view?.redoLabel,
                 onUndo = model::undo,
                 onRedo = model::redo,
                 modifier = Modifier.semantics { traversalIndex = ORDER_TOP_BAR },
@@ -808,7 +814,7 @@ fun EditorScreen(
                             label = "导出中 · ${runningExport.stage}",
                             fraction = runningExport.fraction.coerceIn(0f, 1f),
                             onOpen = { exporting = true },
-                            onCancel = model.exports::cancel,
+                            onCancel = { confirmCancelExport = true },
                         ),
                     )
                 }
@@ -1001,10 +1007,16 @@ fun EditorScreen(
                         )
                         inlineEdit?.let { id ->
                             view.clip(id)?.let { clip ->
-                                InlineTextEditor(clip, w, h, onDone = { content ->
-                                    model.saveText(clip.id, JSONObject(clip.text?.toString() ?: "{}").put("content", content))
-                                    inlineEdit = null
-                                })
+                                InlineTextEditor(
+                                    clip,
+                                    w,
+                                    h,
+                                    onDone = { content ->
+                                        model.saveText(clip.id, JSONObject(clip.text?.toString() ?: "{}").put("content", content))
+                                        inlineEdit = null
+                                    },
+                                    onCancel = { inlineEdit = null },
+                                )
                             }
                         }
                     }
@@ -1237,7 +1249,7 @@ fun EditorScreen(
                     )
                     LinearProgressIndicator(
                         progress = { fraction },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
                         color = ConcatColors.accent,
                         trackColor = ConcatColors.raised,
                     )
@@ -1357,6 +1369,23 @@ fun EditorScreen(
             onSave = { tplName ->
                 savingTemplate = false
                 model.saveAsTemplate(tplName)
+            },
+        )
+    }
+    if (confirmCancelExport) {
+        AlertDialog(
+            onDismissRequest = { confirmCancelExport = false },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("取消导出", style = ConcatType.title, color = ConcatColors.fgHot) },
+            text = { Text("当前导出正在进行中，确定要取消吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCancelExport = false
+                    model.exports.cancel()
+                }) { Text("取消导出", color = ConcatColors.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCancelExport = false }) { Text("继续导出") }
             },
         )
     }
@@ -1511,18 +1540,22 @@ private fun TopBar(
     onToggleList: () -> Unit,
     canUndo: Boolean,
     canRedo: Boolean,
+    undoLabel: String? = null,
+    redoLabel: String? = null,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val undoDesc = EditLabels.spoken(undoLabel)?.let { "撤销：$it" } ?: "撤销"
+    val redoDesc = EditLabels.spoken(redoLabel)?.let { "还原：$it" } ?: "还原"
     Column(modifier.fillMaxWidth().background(ConcatColors.chrome)) {
         Row(
             Modifier.fillMaxWidth().height(Dimens.topBar).padding(horizontal = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconAction(ConcatIcons.Close, "保存并关闭", onClose, box = 44.dp)
-            IconAction(ConcatIcons.Undo, "撤销", onUndo, enabled = canUndo, size = 20.dp, box = 44.dp)
-            IconAction(ConcatIcons.Redo, "还原", onRedo, enabled = canRedo, size = 20.dp, box = 44.dp)
+            IconAction(ConcatIcons.Undo, undoDesc, onUndo, enabled = canUndo, size = 20.dp, box = 44.dp)
+            IconAction(ConcatIcons.Redo, redoDesc, onRedo, enabled = canRedo, size = 20.dp, box = 44.dp)
             Box(
                 Modifier.weight(1f).fillMaxHeight()
                     .clickable(onClickLabel = "重命名", onClick = onRename)
@@ -2138,7 +2171,7 @@ private fun toolsFor(
 
 /** A title's words edited where they sit: the keyboard up, the words over a dimmed frame. */
 @Composable
-private fun InlineTextEditor(clip: Clip, frameWidth: Dp, frameHeight: Dp, onDone: (String) -> Unit) {
+private fun InlineTextEditor(clip: Clip, frameWidth: Dp, frameHeight: Dp, onDone: (String) -> Unit, onCancel: () -> Unit) {
     var content by remember(clip.id) { mutableStateOf(clip.text?.optString("content") ?: clip.name) }
     var emptyError by remember(clip.id) { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
@@ -2155,8 +2188,18 @@ private fun InlineTextEditor(clip: Clip, frameWidth: Dp, frameHeight: Dp, onDone
     }
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
-            .clickable(remember { MutableInteractionSource() }, indication = null) { commit() },
+            .clickable(remember { MutableInteractionSource() }, indication = null) {},
     ) {
+        Box(
+            Modifier.align(Alignment.TopStart).padding(Spacing.xs).size(44.dp).clip(CircleShape)
+                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onCancel)
+                .semantics { contentDescription = "取消编辑" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(34.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
+                ConcatIcon(ConcatIcons.Close, tint = Color.White, size = 18.dp)
+            }
+        }
         BasicTextField(
             value = content,
             onValueChange = { content = it; emptyError = false },
@@ -2198,11 +2241,22 @@ private fun InlineTextEditor(clip: Clip, frameWidth: Dp, frameHeight: Dp, onDone
 @Composable
 private fun RenameDialog(current: String, onDismiss: () -> Unit, onRename: (String) -> Unit) {
     var name by remember { mutableStateOf(current) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ConcatColors.dialogSurface,
         title = { Text("重命名项目", style = ConcatType.title, color = ConcatColors.fgHot) },
-        text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (name.isNotBlank()) onRename(name) }),
+                modifier = Modifier.focusRequester(focus),
+            )
+        },
         confirmButton = { TextButton(onClick = { onRename(name) }, enabled = name.isNotBlank()) { Text("重命名") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
@@ -2211,6 +2265,8 @@ private fun RenameDialog(current: String, onDismiss: () -> Unit, onRename: (Stri
 @Composable
 private fun SaveTemplateDialog(defaultName: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var name by remember { mutableStateOf(defaultName) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ConcatColors.dialogSurface,
@@ -2227,6 +2283,9 @@ private fun SaveTemplateDialog(defaultName: String, onDismiss: () -> Unit, onSav
                     onValueChange = { name = it },
                     singleLine = true,
                     label = { Text("模板名称") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (name.isNotBlank()) onSave(name.trim()) }),
+                    modifier = Modifier.focusRequester(focus),
                 )
             }
         },

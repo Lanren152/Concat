@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
                                 startTool = tool,
                                 initialImport = initialImport,
                                 onInitialImportConsumed = { initialImport = null },
+                                cleanIfEmpty = (opening == null && tool == "speech" && initialImport == null),
                                 pauseSignal = pauseTick,
                                 onOpenSettings = {
                                     pauseTick += 1

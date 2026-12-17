@@ -55,6 +55,12 @@
   - `Captions.kt` 修复 `CaptionRunDialog` 合并保留非重叠旧强调并补 `dialogSurface`、去掉 `（F-W9）`、核对步补删废句与丢弃确认、云端重读确认、改字与字体搜索框自动入焦（补清空与 IME 搜索收起）；
   - `Speech.kt` 试听自动暂停视频并即时切音色、新建清空旧字幕文字、批量重读接入后台进度条与取消；
   - `Sheets.kt` 导出取消补二次确认、去音频副标题重复、编码/帧率偏好读取安全兜底；`SheetParts.kt` `JobProgress` 进度条清语义。
+- **首页/素材选择/片段声音/顶栏弹窗/设置页 5 组 21 处打磨收口（2026-12-17）**：
+  - `AndroidManifest.xml` / `MediaPicker.kt` 支持 Android 14+ `READ_MEDIA_VISUAL_USER_SELECTED` 部分授权与「重新选择」提示条；`VideoPreview` 切视频重置报错/进度并按原宽高比居中显示；预览底部补直选按钮；多选角标与朗读显示导入顺序编号；搜索框补清空按钮；
+  - `Panels.kt` / `EditorViewModel.kt` / `EditorScreen.kt` `ClipAudioPanel` 自动闪避默认比例修正为 `0.20f` 并标注「（当前片段）」、修正本轨/全片 `mutedForScope` 与 `toggleMute` 一致性、修正视频片段存在音量关键帧时的警告并补清除按钮；人声分离与画质增强统一改用 `JobProgress` 进度条；
+  - `ProjectsScreen.kt` / `MainActivity.kt` 复制项目改中文「 副本」并防中文目录名撞车；模板列表含占位槽直接标明并置灰套用；首页「文字朗读」新建的空白项目未编辑直接退出时自动清理；首页搜索框补清空按钮与 44dp 高度；
+  - `EditorScreen.kt` 顶栏 `BackgroundTaskBar` 取消导出补二次确认；撤销/还原按钮读屏携带具体步骤名；导入弹窗进度条清语义；`RenameDialog` / `SaveTemplateDialog` 补自动入焦与回车提交；`InlineTextEditor` 补显式取消按钮且点击暗背景不再误保存；
+  - `SettingsScreen.kt` MiMo API Key 补明文切换、清除确认并在编辑/保存/清除时清掉旧测试提示；存储管理按钮改 `FlowRow` 换行防挤并显示真实项目名；`ModelRow` 进度条清语义并补「解压中」态。
 - **GitHub 发布（2026-12-17）**：版本号已升到 0.2.98 并重编引擎与 APK；最新 Debug APK（277,661,499 字节 / 约 264.8 MB，versionName 0.2.98，versionCode 16777826，SHA-256 `c821e6a4aa2e1544f50e59e2d2ca925a058a5ba66fba6b3ab628ebe9b5b9e035`）已发到 `Lanren152/Concat` 的 Release `v0.2.98`：`https://github.com/Lanren152/Concat/releases/download/v0.2.98/Concat-0.2.98.apk`；发布说明汇总 0.2.93–0.2.98，构建单测 82 项全过。源码与 Releases 现统一在 `Lanren152/Concat`：15 个 Release（v0.2.79–v0.2.92 与 v0.2.98）及其 APK 附件全部保留并可下载，原独立发布仓库已并入，文档内旧下载链接与 `scripts/publish-apk.sh` 默认目标同步更新。
 
 | 版本 | 内容 | 状态 |

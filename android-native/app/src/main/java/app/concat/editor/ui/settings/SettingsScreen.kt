@@ -15,6 +15,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -67,7 +69,9 @@ import app.concat.editor.EditorPrefs
 import app.concat.editor.api.ModelInfo
 import app.concat.editor.api.VersionInfo
 import app.concat.editor.concat
+import app.concat.editor.models.ModelDownload
 import app.concat.editor.models.sizeLabel
+import org.json.JSONObject
 import app.concat.editor.ui.components.DangerButton
 import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.IconAction
@@ -246,6 +250,20 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     )
             }
             .orEmpty()
+        val recentsNames = runCatching { app.api.listProjects() }
+            .getOrDefault(emptyList())
+            .associate { canonical(it.path) to it.name }
+        fun displayName(dir: File): String {
+            recentsNames[canonical(dir.path)]?.takeIf { it.isNotBlank() }?.let { return it }
+            for (fname in listOf("project.concat", "concat.json", "wolfcut.json")) {
+                val f = File(dir, fname)
+                if (f.isFile && f.length() < 2 * 1024 * 1024) {
+                    val parsed = runCatching { JSONObject(f.readText()).optString("name") }.getOrNull()
+                    if (!parsed.isNullOrBlank()) return parsed
+                }
+            }
+            return dir.name
+        }
         val projects = mutableListOf<ProjectStorage>()
         val used = mutableSetOf<String>()
         var complete = true
@@ -257,13 +275,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             if (paths == null) {
                 // A project that cannot be read might use any file: no cleanup.
                 complete = false
-                projects += ProjectStorage(dir.name, folderBytes(dir), 0, 0)
+                projects += ProjectStorage(displayName(dir), folderBytes(dir), 0, 0)
                 continue
             }
             val named = paths.mapTo(mutableSetOf()) { canonical(it) }
             used += named
             projects += ProjectStorage(
-                name = dir.name,
+                name = displayName(dir),
                 folderBytes = folderBytes(dir),
                 mediaCount = named.size,
                 mediaBytes = named.sumOf { File(it).length() },
@@ -381,7 +399,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             items(models.info.transcribers, key = { "t-${it.id}" }) { info ->
                 ModelRow(
                     info,
-                    models.downloads[info.id]?.fraction,
+                    models.downloads[info.id],
                     onDownload = { model.models.download(info) },
                     onCancel = { model.models.cancelDownload(info.id) },
                     onDelete = { deleting = info },
@@ -391,7 +409,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             items(models.info.speech, key = { "s-${it.id}" }) { info ->
                 ModelRow(
                     info,
-                    models.downloads[info.id]?.fraction,
+                    models.downloads[info.id],
                     onDownload = { model.models.download(info) },
                     onCancel = { model.models.cancelDownload(info.id) },
                     onDelete = { deleting = info },
@@ -425,6 +443,8 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                 val context = LocalContext.current
                 var hasKey by remember { mutableStateOf(app.concat.editor.cloud.MiMoTts.hasKey(context)) }
                 var value by remember { mutableStateOf("") }
+                var showKey by remember { mutableStateOf(false) }
+                var confirmClearKey by remember { mutableStateOf(false) }
                 var testNote by remember { mutableStateOf<String?>(null) }
                 var testing by remember { mutableStateOf(false) }
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -443,10 +463,22 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                     )
                     OutlinedTextField(
                         value = value,
-                        onValueChange = { value = it },
+                        onValueChange = {
+                            value = it
+                            testNote = null
+                        },
                         singleLine = true,
                         label = { Text("API Key") },
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        visualTransformation = if (showKey) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconAction(
+                                if (showKey) ConcatIcons.EyeOff else ConcatIcons.Eye,
+                                if (showKey) "隐藏 API Key" else "显示 API Key",
+                                { showKey = !showKey },
+                                size = 18.dp,
+                                box = 44.dp,
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -455,16 +487,32 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                             onClick = {
                                 app.concat.editor.cloud.MiMoTts.saveKey(context, value)
                                 value = ""
+                                testNote = null
                                 hasKey = app.concat.editor.cloud.MiMoTts.hasKey(context)
                             },
                             enabled = value.isNotBlank(),
                         )
                         if (hasKey) {
+                            TextButton(onClick = { confirmClearKey = true }) { Text("清除", color = ConcatColors.danger) }
+                        }
+                if (confirmClearKey) {
+                    AlertDialog(
+                        onDismissRequest = { confirmClearKey = false },
+                        containerColor = ConcatColors.dialogSurface,
+                        title = { Text("清除 API Key", style = ConcatType.title, color = ConcatColors.fgHot) },
+                        text = { Text("清除已保存的小米 MiMo API Key？清除后云端朗读将暂停使用，直到重新填写。") },
+                        confirmButton = {
                             TextButton(onClick = {
+                                confirmClearKey = false
                                 app.concat.editor.cloud.MiMoTts.saveKey(context, "")
                                 hasKey = false
-                            }) { Text("清除") }
-                        }
+                                value = ""
+                                testNote = null
+                            }) { Text("清除", color = ConcatColors.danger) }
+                        },
+                        dismissButton = { TextButton(onClick = { confirmClearKey = false }) { Text("保留") } },
+                    )
+                }
                         GhostButton(
                             if (testing) "正在测试…" else "测试",
                             onClick = {
@@ -561,6 +609,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StorageSection(model: SettingsViewModel) {
     val report by model.storage.collectAsStateWithLifecycle()
@@ -597,7 +646,11 @@ private fun StorageSection(model: SettingsViewModel) {
                     style = ConcatType.caption,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 GhostButton(
                     if (scanning) "正在计算…" else "重新计算",
                     onClick = { model.scanStorage() },
@@ -770,7 +823,7 @@ private fun About(label: String, value: String) {
 @Composable
 private fun ModelRow(
     info: ModelInfo,
-    progress: Float?,
+    download: ModelDownload?,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
@@ -787,23 +840,37 @@ private fun ModelRow(
                 ModelFacts(info)
             }
             when {
-                progress != null -> {
-                    Text("${(progress * 100).toInt()}%", color = ConcatColors.accent, style = ConcatType.timecode)
-                    GhostButton("取消", onClick = onCancel, height = 36.dp)
+                download != null -> {
+                    Text(
+                        if (download.unpacking) "解压中" else "${(download.fraction * 100).toInt()}%",
+                        color = ConcatColors.accent,
+                        style = ConcatType.timecode,
+                    )
+                    if (!download.unpacking) {
+                        GhostButton("取消", onClick = onCancel, height = 36.dp)
+                    }
                 }
                 info.downloaded && info.sizeBytes > 0 -> DangerButton("删除", onClick = onDelete, height = 36.dp)
                 info.downloaded -> Text("已就绪", color = ConcatColors.fgMuted, style = ConcatType.caption)
                 else -> GhostButton("下载", onClick = onDownload, height = 36.dp)
             }
         }
-        if (progress != null) {
+        if (download != null) {
             Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                color = ConcatColors.accent,
-                trackColor = ConcatColors.controlFill,
-            )
+            if (download.unpacking) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).clearAndSetSemantics {},
+                    color = ConcatColors.accent,
+                    trackColor = ConcatColors.controlFill,
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { download.fraction },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).clearAndSetSemantics {},
+                    color = ConcatColors.accent,
+                    trackColor = ConcatColors.controlFill,
+                )
+            }
         }
     }
 }

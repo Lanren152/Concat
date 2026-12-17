@@ -394,7 +394,7 @@ fun ClipAudioPanel(
     var loudTarget by remember(clip.id, loudLink?.raw?.toString()) {
         mutableFloatStateOf((loudLink?.params?.get("target") ?: -16.0).toFloat())
     }
-    var duckRatio by remember(clip.id) { mutableFloatStateOf(0.25f) }
+    var duckRatio by remember(clip.id) { mutableFloatStateOf(0.20f) }
     var duckBusy by remember(clip.id) { mutableStateOf(false) }
     val hasVolumeKeys = !clip.keys["volume"].isNullOrEmpty()
     ToolPanel(
@@ -430,15 +430,10 @@ fun ClipAudioPanel(
                 )
             }
             if (thisIsolating != null) {
-                val pct = (thisIsolating.third.coerceIn(0f, 1f) * 100).roundToInt()
-                val stage = if (thisIsolating.second) "下载模型 $pct%" else "分离中 $pct%"
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                ) {
-                    Text(stage, style = ConcatType.bodySmall, color = ConcatColors.accent, modifier = Modifier.weight(1f))
-                    GhostButton("取消", onClick = onCancelIsolate, height = 36.dp)
+                val frac = thisIsolating.third.coerceIn(0f, 1f)
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                    JobProgress(if (thisIsolating.second) "下载模型" else "分离中", frac)
+                    GhostButton("取消分离", onClick = onCancelIsolate, height = 36.dp, modifier = Modifier.fillMaxWidth())
                 }
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -486,11 +481,22 @@ fun ClipAudioPanel(
         ScopePicker(scope) { scope = it }
         ValueSlider("音量", value, 0f..4f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onVolume(scope, value.toDouble()) })
         if (hasVolumeKeys) {
-            Text(
-                "已开启自动闪避（音量关键帧生效中），若要改恒定音量请先在下方点「清除闪避」。",
-                style = ConcatType.caption,
-                color = ConcatColors.warn,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                Text(
+                    if (clip.kind == ClipKind.Audio) {
+                        "已开启自动闪避（音量关键帧生效中），改恒定音量需先清除闪避。"
+                    } else {
+                        "当前片段存在音量关键帧，恒定音量可能被覆盖。"
+                    },
+                    style = ConcatType.caption,
+                    color = ConcatColors.warn,
+                )
+                GhostButton(
+                    if (clip.kind == ClipKind.Audio) "清除闪避" else "清除音量关键帧",
+                    onClick = onClearDuck,
+                    height = 36.dp,
+                )
+            }
         }
         OptionRow(
             options = listOf(0.0, 0.5, 1.0, 2.0, 3.0, 4.0),
@@ -584,7 +590,7 @@ fun ClipAudioPanel(
             )
         }
         if (clip.kind == ClipKind.Audio) {
-            SectionLabel("背景音乐自动闪避人声")
+            SectionLabel("背景音乐自动闪避人声（当前片段）")
             SegmentedControl(
                 options = listOf(0.20f, 0.35f, 0.50f),
                 selected = duckRatio,
@@ -675,12 +681,7 @@ fun EnhancePanel(
             stepSize = 0.05f,
         )
         if (thisJob != null) {
-            val pct = (thisJob.third.coerceIn(0f, 1f) * 100).roundToInt()
-            Text(
-                if (thisJob.second) "下载模型 $pct%" else "处理中 $pct%",
-                style = ConcatType.bodySmall,
-                color = ConcatColors.accent,
-            )
+            JobProgress(if (thisJob.second) "下载模型" else "处理中", thisJob.third.coerceIn(0f, 1f))
         } else if (clip.kind == ClipKind.Video && clip.duration > 20.0) {
             Text(
                 "片段较长，处理耗时较久。",
