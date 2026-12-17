@@ -1495,6 +1495,14 @@ fun PackagePanel(
     }.orEmpty()
     val applied = links.map { it.third.id }.toSet()
 
+    var category by remember(shelf) { mutableStateOf<String?>(null) }
+    val categories = remember(offered) { offered.map { it.category }.distinct().sorted() }
+    val shownOffered = remember(offered, category) {
+        if (category == null) offered else offered.filter { it.category == category }
+    }
+    LaunchedEffect(shelf, categories) {
+        if (category != null && category !in categories) category = null
+    }
     ToolPanel(
         title,
         onClose = onClose,
@@ -1507,6 +1515,11 @@ fun PackagePanel(
         if (showApplied) {
             AdjustChain(clip, listOf("effect", "filter", "audio", "transition"), catalogue, editor, fill = true)
             return@ToolPanel
+        }
+        if (categories.size > 1) {
+            Box(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)) {
+                ChoiceChips(listOf<String?>(null) + categories, category, { it?.let(::zhCategory) ?: "全部" }) { category = it }
+            }
         }
         when {
             !state.loaded -> PanelLabel("加载中…", Modifier.padding(horizontal = Spacing.lg))
@@ -1534,7 +1547,7 @@ fun PackagePanel(
                     }
                 }
             }
-            items(offered, key = { it.id }) { pkg ->
+            items(shownOffered, key = { it.id }) { pkg ->
                 PackageTileSmall(
                     name = zhPackageName(pkg.id, pkg.name),
                     packageId = pkg.id,
@@ -1557,7 +1570,7 @@ fun PackagePanel(
         val pkg = newest?.let { catalogue.find(it.third.id) }
         val knob = pkg?.params?.firstOrNull { it.key == pkg.intensity } ?: pkg?.params?.firstOrNull { it.type == "float" || it.type == "int" }
         if (clip != null && newest != null && pkg != null && knob != null) {
-            LinkStrength(clip, newest.first, newest.second, newest.third, pkg, knob, editor)
+            LinkStrength(clip, newest.first, newest.second, newest.third, pkg, knob, editor, scope ?: ApplyScope.Clip)
         }
     }
 }
@@ -1631,6 +1644,7 @@ private fun LinkStrength(
     pkg: PackageInfo,
     knob: app.concat.editor.api.ParamInfo,
     editor: EditorViewModel,
+    scope: ApplyScope = ApplyScope.Clip,
 ) {
     var value by remember(clip.id, field, index, link.id, link.params[knob.key]) { mutableFloatStateOf((link.params[knob.key] ?: knob.default).toFloat()) }
     val low = knob.min.toFloat()
@@ -1642,6 +1656,8 @@ private fun LinkStrength(
             link.params.forEach { (key, was) -> params.put(key, was) }
             params.put(knob.key, next)
             editor.setTransitionParams(clip.id, params)
+        } else if (scope != ApplyScope.Clip) {
+            editor.setLinkParamScoped(scope, clip.id, field, link.id, knob.key, next)
         } else {
             editor.setLink(clip.id, field, index, link.withParam(knob.key, next))
         }

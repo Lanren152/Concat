@@ -230,13 +230,12 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         note("audio focus change $change")
         when (change) {
-            // A duck keeps playing, quieter; only a permanent loss means
-            // the sound is wanted elsewhere. A transient loss is usually a
-            // screen reader speaking over the preview, the app's own Toast
-            // among them: pausing for it stopped playback every time the
-            // app announced that it had started.
-            AudioManager.AUDIOFOCUS_LOSS ->
-                if (_ui.value.playing) setPlaying(false)
+            // A duck keeps playing, quieter; permanent loss or a real transient
+            // interruption (a phone call, WeChat voice message, alarm) pauses
+            // playback instead of talking over it.
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            -> if (_ui.value.playing) setPlaying(false)
             else -> Unit
         }
     }
@@ -504,12 +503,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         viewModelScope.launch(Dispatchers.IO) {
             transport.withLock {
                 val shown = preview ?: return@withLock
+                // Bump seekEpoch on both play and pause so a stale seek queued
+                // before the tap cannot drag the paused or just-started frame away.
+                seekEpoch++
                 if (target) {
-                    // Any seek still queued was asked for before this tap:
-                    // the tap starts from the playhead the screen shows, and
-                    // a late seek to where a drag used to be must not follow
-                    // the engine into playback.
-                    seekEpoch++
                     // Play at the end of the edit starts from the top.
                     val end = editEnd()
                     val at = playhead.value
@@ -1198,7 +1195,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     init {
         viewModelScope.launch {
             for ((clipId, field, chain) in liveChains) {
+                if (closed) break
                 edits.withLock {
+                    if (closed) return@withLock
                     try {
                         val view = apply(Commands.setChain(clipId, field, chain))
                         withContext(Dispatchers.IO) { preview?.refresh() }
@@ -1214,7 +1213,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
         viewModelScope.launch {
             for ((clipId, style) in liveTexts) {
+                if (closed) break
                 edits.withLock {
+                    if (closed) return@withLock
                     try {
                         val view = apply(Commands.updateClip(clipId, JSONObject().put("text", JSONObject(style.toString()))))
                         withContext(Dispatchers.IO) { preview?.refresh() }
@@ -1232,7 +1233,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     /** Sends a live text style preview for an existing title without showing a toast or closing the panel. */
     fun previewText(clipId: String, style: JSONObject) {
-        if (style.optString("content").isBlank()) return
+        if (closed || style.optString("content").isBlank()) return
         liveTexts.trySend(clipId to JSONObject(style.toString()))
     }
 
@@ -1241,6 +1242,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * wins, so a drag sends only what the engine can keep up with.
      */
     fun setLink(clipId: String, field: String, index: Int, link: JSONObject) {
+        if (closed) return
         val clip = _ui.value.view?.clip(clipId) ?: return
         // A transition's package and knobs are the clip itself, not a chain an edit replaces.
         if (clip.kind == ClipKind.Transition) return
@@ -1248,6 +1250,27 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         if (index !in chain.indices) return
         chain[index] = link
         liveChains.trySend(Triple(clipId, field, chain))
+    }
+
+    /**
+     * Updates a parameter of [packageId] across [scope] (used when adjusting a
+     * filter/effect strength slider while Track or Film scope is selected).
+     */
+    fun setLinkParamScoped(scope: ApplyScope, clipId: String, field: String, packageId: String, key: String, value: Double) {
+        if (closed) return
+        val audio = field == "filters"
+        val targets = scopedClips(scope, clipId, sound = audio)
+        if (targets.isEmpty()) return
+        val commands = targets.mapNotNull { target ->
+            val links = if (audio) target.filters else target.videoEffects
+            val idx = links.indexOfFirst { it.id == packageId }
+            if (idx < 0) return@mapNotNull null
+            val chain = links.map { it.raw }.toMutableList()
+            chain[idx] = links[idx].withParam(key, value)
+            Commands.setChain(target.id, field, chain)
+        }
+        if (commands.isEmpty()) return
+        change("调整强度") { apply(if (commands.size == 1) commands[0] else Commands.batch(commands)) }
     }
 
     /** A transition clip's knobs, its package kept: sliders send the whole set as they move. */

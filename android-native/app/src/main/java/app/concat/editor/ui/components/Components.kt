@@ -176,13 +176,20 @@ fun GhostButton(
     height: Dp = 40.dp,
 ) {
     val shape = RoundedCornerShape(height / 2)
+    val lastClickAt = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     Row(
         modifier
             .height(height)
             .clip(shape)
             .background(ConcatColors.controlFill)
             .border(1.dp, ConcatColors.lineStrong, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastClickAt.longValue >= 280L) {
+                    lastClickAt.longValue = now
+                    onClick()
+                }
+            }
             .semantics { contentDescription = text }
             .padding(horizontal = Spacing.lg)
             .alpha(if (enabled) 1f else 0.4f),
@@ -215,13 +222,20 @@ fun DangerButton(
     height: Dp = 40.dp,
 ) {
     val shape = RoundedCornerShape(height / 2)
+    val lastClickAt = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     Row(
         modifier
             .height(height)
             .clip(shape)
             .background(ConcatColors.dangerSoft)
             .border(1.dp, ConcatColors.danger.copy(alpha = 0.45f), shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastClickAt.longValue >= 280L) {
+                    lastClickAt.longValue = now
+                    onClick()
+                }
+            }
             .semantics { contentDescription = text }
             .padding(horizontal = Spacing.lg)
             .alpha(if (enabled) 1f else 0.4f),
