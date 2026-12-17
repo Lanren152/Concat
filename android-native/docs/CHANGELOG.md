@@ -222,3 +222,8 @@
 - `ui/editor/Timeline.kt`：新增 `CUT_ROOM = 44.dp` 与共享判定 `cutButtonX(pictures, i, selected, x, minWidth)`：接缝两侧画面片段紧贴、均未被选中、且各自在屏宽上 ≥44dp 才返回接缝中心；`drawMainExtras` 画按钮与 `buttonAt` 命中都只认它（`buttonAt` 新增 `selected` 参数）。窄片段上不再画按钮、也不吃点击；选中相邻片段后接缝处不再有隐藏命中区。
 - 验证：`gradlew :app:testDebugUnitTest` 56 项全过（`TalkCutTest` 12→18 项：更新“相接词与停顿并缝”用例，新增水词聚簇并缝+外扩、保留词隔断+外扩止步、停顿与近旁词并缝且保留外侧边距、两侧都有保留词的停顿边距不变、外扩止于下一保留词、标点不阻断并缝）。备用机 Redmi 10X（USB `kjey9tbedaqgyl6d`，0.2.97）：临时工程导入 `talkcut-a11y.mp4`（9.3 秒）→ 剪口播 → 转写后剪口播（SenseVoice）→ 勾选第 1 句末字“试”和第 2 句首字“你”，两处停顿保持默认勾选 → 摘要“已勾选 2 段，将剪掉 3.2 秒”（旧算法按各自区间为 4 段，中间 0.3 秒空隙会留下成片段）→ 剪掉后全长 6.1 秒，列表时间轴主轨为 3 段（1.7 / 2.1 / 2.3 秒），没有零点几秒碎片；画面时间轴该接缝显示一个白色转场按钮（两侧 1.7/2.1 秒都够宽），其余在屏外。临时工程已删，首页回到 6 个工程。窄片段隐藏按钮只在编译与静态层核对，未在真机造窄片段点按。
 - 说明：无线连接的手机（192.168.31.84:41791）在收到“用备用机”指示前误装过 0.2.97 并启动过一次，之后未再操作；真机验证全在 USB 备用机 Redmi 10X 上做。APK 261,388,891 bytes（versionName 0.2.97，versionCode 16777825），尚未发 GitHub Release。
+
+## 0.2.98 重构、性能、新功能与模型升级收口 / GitHub 发布（2026-12-16–17）
+- 汇总与分项验证见 `STATUS.md` 的「0.2.98 重构、性能、新功能与模型升级收口」：0.2.97/0.2.98 UI 重构与性能优化、Wave 2–3 功能、FireRed v2 / Parakeet ASR、Beat This! 节拍检测、RVM ResNet50 与 BiRefNet V2 lite 抠像、静默分档、代理预览 / 人声分离 / AI 画质增强、无障碍触摸浏览、首页直达与画布自适应、纯 GPU 美颜、声音作用域/目录去重/缓存与模型清理/取消导入/片段状态播报闭环。
+- 本轮 `src/Cargo.toml` 版本号停在 0.2.97，未随文档口径升到 0.2.98：APK 为 339,485,568 bytes（versionName 0.2.97，versionCode 16777825）。`gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug` 通过，单测 82 项全过。
+- 已发 GitHub Release：`https://github.com/Lanren152/concat-builds/releases/download/v0.2.98/Concat-0.2.98.apk`（资产 `Concat-0.2.98.apk`，323.8 MB，SHA-256 `7b1eda014b7e243952baf3b3abe53f263d2efcdf4614607648d005f2c6cf830a`）；发布说明涵盖 0.2.93–0.2.98。
