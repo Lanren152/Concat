@@ -619,8 +619,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * fling is not live: it lands right after a tap on play, and the tap
      * outranks it (0.2.84 log: play true, a fling scrub 4ms later).
      */
-    fun scrubTo(seconds: Double, live: Boolean) {
+    fun scrubTo(seconds: Double, live: Boolean, pauseIfPlaying: Boolean = false) {
         if (!live && _ui.value.playing) return
+        if (live && pauseIfPlaying && _ui.value.playing) {
+            setPlaying(false, announce = false)
+        }
         val duration = _ui.value.view?.duration ?: 0.0
         val at = seconds.coerceIn(0.0, duration)
         scrubbedAt = SystemClock.uptimeMillis()
@@ -643,15 +646,36 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /**
-     * Picks a clip. The playhead stays put while it is inside the clip;
-     * outside it, it goes to the clip's first frame, as editing apps do.
+     * Shows a preview frame at [seconds] without moving the timeline playhead
+     * (used while dragging a trim handle so the timeline stays steady under the finger).
+     * Pass `null` when the drag ends without a commit to restore the playhead frame.
      */
+    fun previewFrame(seconds: Double?) {
+        if (seconds == null) {
+            seekTrail?.cancel()
+            seeks.trySend(SeekReq(playhead.value, seekEpoch))
+            return
+        }
+        if (_ui.value.playing) setPlaying(false, announce = false)
+        val duration = _ui.value.view?.duration ?: 0.0
+        val at = seconds.coerceIn(0.0, duration)
+        val now = SystemClock.uptimeMillis()
+        val epoch = seekEpoch
+        if (now - lastSeekAt >= 120) {
+            lastSeekAt = now
+            seeks.trySend(SeekReq(at, epoch))
+        }
+        seekTrail?.cancel()
+        seekTrail = viewModelScope.launch {
+            delay(90)
+            lastSeekAt = SystemClock.uptimeMillis()
+            seeks.trySend(SeekReq(at, epoch))
+        }
+    }
+
+    /** Picks a clip without moving the playhead or timeline viewport. */
     fun select(clipId: String?) {
-        val ui = _ui.value
         _ui.update { it.copy(selected = clipId) }
-        val clip = clipId?.let { ui.view?.clip(it) } ?: return
-        val at = playhead.value
-        if (at < clip.start - 1e-3 || at >= clip.end - 1e-3) scrubTo(clip.start)
     }
 
     // -- edits --
@@ -680,7 +704,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 try {
                     val view = body()
                     if (view != null) {
-                        val at = (seekTo ?: playhead.value).coerceIn(0.0, view.duration)
+                        val prevAt = playhead.value
+                        val at = (seekTo ?: prevAt).coerceIn(0.0, view.duration)
                         // The reply carries the new document: show it at once,
                         // and let the preview catch up behind it. Reading the
                         // edit through the API already happened, so nothing
@@ -697,7 +722,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         playhead.value = at
                         withContext(Dispatchers.IO) { preview?.refresh() }
                         scheduleAutoSave()
-                        if (seekTo != null) {
+                        if (seekTo != null || abs(at - prevAt) > 1e-3) {
                             scrubbedAt = SystemClock.uptimeMillis()
                             seeks.trySend(SeekReq(at, seekEpoch))
                         }
@@ -1277,20 +1302,41 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    /** On the main lane, swaps a clip with its neighbour and repacks the lane from its start. */
-    fun swapWithNeighbor(clipId: String, up: Boolean) {
+    /** On the main lane, moves a picture clip to [targetIndex] and repacks the lane from its start. */
+    fun reorderMainClip(clipId: String, targetIndex: Int) {
         val view = _ui.value.view ?: return
         val clip = view.clip(clipId) ?: return
         val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return
         if (clip.trackId != mainId) return
-        // Repacking the lane would land a picture on an older project's
-        // sound; the engine would then quietly lift it to a lane above.
         if (view.clips.any { it.trackId == mainId && it.kind == ClipKind.Audio }) {
             say("主轨上还有旧音频，换位会撞上。先把音频移到音频轨。")
             return
         }
-        // Only pictures are swapped and repacked; an older project's
-        // sound on the same lane stays where it was recorded.
+        val lane = view.clips
+            .filter { it.trackId == mainId && (it.kind == ClipKind.Video || it.kind == ClipKind.Image) }
+            .sortedBy { it.start }
+        val index = lane.indexOfFirst { it.id == clipId }
+        if (index < 0) return
+        val target = targetIndex.coerceIn(0, lane.lastIndex)
+        if (target == index) return
+        val reordered = lane.toMutableList().apply { add(target, removeAt(index)) }
+        change("调整顺序", pauseAfter = true) {
+            var at = lane.first().start
+            val moves = reordered.map { c ->
+                val start = at
+                at += c.duration
+                Triple(c.id, start, mainId)
+            }
+            val updated = apply(Commands.moveClips(moves))
+            say("已换到第 ${target + 1} 段。")
+            updated
+        }
+    }
+
+    /** On the main lane, swaps a clip with its neighbour and repacks the lane from its start. */
+    fun swapWithNeighbor(clipId: String, up: Boolean) {
+        val view = _ui.value.view ?: return
+        val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return
         val lane = view.clips
             .filter { it.trackId == mainId && (it.kind == ClipKind.Video || it.kind == ClipKind.Image) }
             .sortedBy { it.start }
@@ -1298,20 +1344,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         if (index < 0) return
         val target = if (up) index - 1 else index + 1
         if (target !in lane.indices) return
-        val reordered = lane.toMutableList().apply { add(target, removeAt(index)) }
-        change("交换位置", pauseAfter = true) {
-            var at = lane.first().start
-            val moves = reordered.map { c ->
-                val start = at
-                at += c.duration
-                Triple(c.id, start, mainId)
-            }
-            val view = apply(Commands.moveClips(moves))
-            // The clips are named by where they sit; say where this one
-            // landed instead of leaving the reader to recount the lane.
-            say("已换到第 ${target + 1} 段。")
-            view
-        }
+        reorderMainClip(clipId, target)
     }
 
     /**
@@ -1505,8 +1538,14 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     fun split() {
-        val clip = selectedClip() ?: return
-        change("分割") { apply(Commands.splitClips(listOf(clip.id), playhead.value)) }
+        val view = _ui.value.view ?: return
+        val clip = selectedClip() ?: return say("请先选中一个片段。")
+        val at = playhead.value
+        val edgeMargin = maxOf(MIN_CLIP_LENGTH, 1.0 / view.fps)
+        if (at <= clip.start + edgeMargin || at >= clip.end - edgeMargin) {
+            return say("把播放位置移到片段中间再分割。")
+        }
+        change("分割") { apply(Commands.splitClips(listOf(clip.id), at)).also { say("已分割片段。") } }
     }
 
     fun delete() {

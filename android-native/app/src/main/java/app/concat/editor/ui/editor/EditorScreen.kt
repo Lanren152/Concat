@@ -1044,10 +1044,12 @@ fun EditorScreen(
                                 playhead = model.playhead,
                                 selected = ui.selected,
                                 playing = ui.playing,
-                                onScrub = { seconds, live -> model.scrubTo(seconds, live) },
+                                onScrub = { seconds, live -> model.scrubTo(seconds, live, pauseIfPlaying = live) },
                                 onSelect = model::select,
                                 onMove = model::move,
+                                onReorderMain = model::reorderMainClip,
                                 onTrim = model::trim,
+                                onTrimPreview = model::previewFrame,
                                 onAddMedia = addToMain,
                                 onTransition = { next ->
                                     model.select(next)

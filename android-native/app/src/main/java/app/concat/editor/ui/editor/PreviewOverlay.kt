@@ -331,6 +331,18 @@ fun PreviewOverlay(
                     return@awaitEachGesture
                 }
                 down.consume()
+                val mainUnselected = clip.trackId == mainTrackId && clip.id != currentSelected
+                if (mainUnselected) {
+                    var tapped = true
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) tapped = false
+                        if (!change.pressed) break
+                    }
+                    if (tapped) select(clip.id)
+                    return@awaitEachGesture
+                }
                 if (clip.id != currentSelected) select(clip.id)
 
                 val start = live?.takeIf { it.first == clip.id }?.second ?: Placement.of(clip)

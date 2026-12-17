@@ -99,6 +99,9 @@ private data class DragPreview(
     /** With a ripple trim: every clip starting at or after this time moves by [shiftBy]. */
     val shiftFrom: Double? = null,
     val shiftBy: Double = 0.0,
+    /** With a main-track head recovery (delta < 0): every clip ending at or before this time shifts left by [shiftBeforeBy]. */
+    val shiftBefore: Double? = null,
+    val shiftBeforeBy: Double = 0.0,
     /** Live floating hint shown during a main-track head trim (U1 B+C). */
     val trimBadge: String? = null,
 )
@@ -260,7 +263,9 @@ fun Timeline(
     onScrub: (seconds: Double, live: Boolean) -> Unit,
     onSelect: (String?) -> Unit,
     onMove: (clipId: String, start: Double, target: LaneTarget) -> Unit,
+    onReorderMain: (clipId: String, targetIndex: Int) -> Unit = { _, _ -> },
     onTrim: (clipId: String, edge: String, delta: Double) -> Unit,
+    onTrimPreview: (Double?) -> Unit = {},
     onAddMedia: () -> Unit,
     onTransition: (nextClipId: String) -> Unit,
     onMuteTrack: (trackId: String, muted: Boolean) -> Unit,
@@ -333,7 +338,9 @@ fun Timeline(
     }
     val choose by rememberUpdatedState(onSelect)
     val move by rememberUpdatedState(onMove)
+    val reorderMain by rememberUpdatedState(onReorderMain)
     val trim by rememberUpdatedState(onTrim)
+    val trimPreviewAt by rememberUpdatedState(onTrimPreview)
     val addMedia by rememberUpdatedState(onAddMedia)
     val transition by rememberUpdatedState(onTransition)
     val muteTrack by rememberUpdatedState(onMuteTrack)
@@ -450,29 +457,29 @@ fun Timeline(
                                 val limited = wanted != raw
                                 if (limited && !atLimit) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 atLimit = limited
-                                // A ripple trim keeps the clip's start and moves its end:
-                                // the tail follows the finger, the head's drag grows or
-                                // shrinks the end the opposite way.
-                                val moving = when {
-                                    !plan.ripple -> if (edge == "start") chosen.start + raw else chosen.end + raw
-                                    edge == "end" -> chosen.end + raw
-                                    else -> chosen.end - raw
-                                }
+                                // Both start and end handles follow the finger directly on screen.
+                                val moving = if (edge == "start") chosen.start + raw else chosen.end + raw
                                 val snapped = snap(listOf(moving), chosen.id, scale, from)
                                 if (snapped != null && snapped.first != lastSnap) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 lastSnap = snapped?.first
                                 delta = snapped?.let { (point, _) ->
-                                    val d = when {
-                                        !plan.ripple -> point - if (edge == "start") chosen.start else chosen.end
-                                        edge == "end" -> point - chosen.end
-                                        else -> chosen.end - point
-                                    }
+                                    val d = point - if (edge == "start") chosen.start else chosen.end
                                     d.coerceIn(low, high)
                                 } ?: raw
                                 drag = trimPreview(chosen, edge, delta, wanted, plan, row, snapped?.first)
+                                val previewAt = if (edge == "start") {
+                                    (chosen.start + delta).coerceIn(chosen.start, (chosen.end - 0.02).coerceAtLeast(chosen.start))
+                                } else {
+                                    (chosen.end + delta).coerceIn(chosen.start, (chosen.end - 0.02).coerceAtLeast(chosen.start))
+                                }
+                                trimPreviewAt(previewAt)
                             }
                             drag = null
-                            if (abs(delta) > 1e-4) trim(chosen.id, edge, delta)
+                            if (abs(delta) > 1e-4) {
+                                trim(chosen.id, edge, delta)
+                            } else {
+                                trimPreviewAt(null)
+                            }
                             return@awaitEachGesture
                         }
 
@@ -525,41 +532,68 @@ fun Timeline(
                             val mainTrack = layout.main?.trackId
                             val picture = hit.kind == ClipKind.Video || hit.kind == ClipKind.Image
                             val onMain = picture && hit.trackId == mainTrack
+                            val mainPics = if (onMain) {
+                                view.clips.filter { it.trackId == mainTrack && (it.kind == ClipKind.Video || it.kind == ClipKind.Image) }.sortedBy { it.start }
+                            } else {
+                                emptyList()
+                            }
+                            val origMainIdx = mainPics.indexOfFirst { it.id == hit.id }
+                            val otherMainPics = mainPics.filter { it.id != hit.id }
+                            var reorderTargetIdx = origMainIdx
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) break
                                 change.consume()
                                 val wanted = max(0.0, timeAt(change.position.x) - grab)
-                                val snapped = snap(listOf(wanted, wanted + hit.duration), hit.id, scale, from)
                                 val rowNow = layout.rowAt(change.position.y).coerceIn(0, layout.rows.size)
                                 val ontoMain = rowNow < layout.rows.size && layout.rows[rowNow].main
-                                // The main lane stays packed: a clip on it keeps its slot
-                                // between its neighbours, and a picture dropped onto it goes
-                                // to the nearest cut, pushing what follows along.
-                                val packed = (onMain && ontoMain) || (picture && ontoMain && !onMain)
-                                var at = when {
-                                    snapped == null -> wanted
-                                    snapped.second == 0 -> snapped.first
-                                    else -> snapped.first - hit.duration
-                                }.coerceAtLeast(0.0)
-                                if (onMain && ontoMain) at = mainFreeStart(view, hit, at)
-                                else if (picture && ontoMain) at = mainInsertStart(view, at, hit.id)
-                                if (snapped != null && !packed && snapped.first != lastSnap) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (onMain && ontoMain && mainPics.size > 1) {
+                                    val fingerTime = timeAt(change.position.x)
+                                    val idx = otherMainPics.count { (it.start + it.end) / 2.0 < fingerTime }
+                                    if (idx != reorderTargetIdx) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        reorderTargetIdx = idx
+                                    }
+                                    val insertBar = when {
+                                        idx <= 0 -> mainPics.first().start
+                                        idx >= otherMainPics.size -> mainPics.last().end
+                                        else -> otherMainPics[idx].start
+                                    }
+                                    start = wanted
+                                    row = rowNow
+                                    drag = DragPreview(hit.id, start, hit.duration, row, insertBar)
+                                } else {
+                                    val snapped = snap(listOf(wanted, wanted + hit.duration), hit.id, scale, from)
+                                    val packed = (onMain && ontoMain) || (picture && ontoMain && !onMain)
+                                    var at = when {
+                                        snapped == null -> wanted
+                                        snapped.second == 0 -> snapped.first
+                                        else -> snapped.first - hit.duration
+                                    }.coerceAtLeast(0.0)
+                                    if (onMain && ontoMain) at = mainFreeStart(view, hit, at)
+                                    else if (picture && ontoMain) at = mainInsertStart(view, at, hit.id)
+                                    if (snapped != null && !packed && snapped.first != lastSnap) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    lastSnap = snapped?.first
+                                    start = at
+                                    row = rowNow
+                                    drag = DragPreview(hit.id, start, hit.duration, row, snapped?.first?.takeIf { !packed })
                                 }
-                                lastSnap = snapped?.first
-                                start = at
-                                row = rowNow
-                                drag = DragPreview(hit.id, start, hit.duration, row, snapped?.first?.takeIf { !packed })
                             }
                             drag = null
-                            val target = when {
-                                row >= layout.rows.size -> LaneTarget.NewTop
-                                else -> LaneTarget.Existing(layout.rows[row].trackId)
+                            val ontoMainEnd = row < layout.rows.size && layout.rows[row].main
+                            if (onMain && ontoMainEnd && mainPics.size > 1) {
+                                if (reorderTargetIdx != origMainIdx) reorderMain(hit.id, reorderTargetIdx)
+                            } else {
+                                val target = when {
+                                    row >= layout.rows.size -> LaneTarget.NewTop
+                                    else -> LaneTarget.Existing(layout.rows[row].trackId)
+                                }
+                                val sameLane = target is LaneTarget.Existing && target.trackId == hit.trackId
+                                if (!sameLane || abs(start - hit.start) > 1e-4) move(hit.id, start, target)
                             }
-                            val sameLane = target is LaneTarget.Existing && target.trackId == hit.trackId
-                            if (!sameLane || abs(start - hit.start) > 1e-4) move(hit.id, start, target)
                             return@awaitEachGesture
                         }
 
@@ -588,12 +622,14 @@ fun Timeline(
                             if (event.changes.count { it.pressed } > 1) pinched = true
                             val zoom = event.calculateZoom()
                             if (zoom != 1f) pxPerSecond = (scaleNow() * zoom).coerceIn(8.dp.toPx(), 600.dp.toPx())
-                            val pan = event.calculatePan()
-                            if (pan.x != 0f) {
-                                at = (at - pan.x / scaleNow()).coerceIn(0.0, currentView.duration)
-                                dragScrub(at)
+                            if (!pinched) {
+                                val pan = event.calculatePan()
+                                if (pan.x != 0f) {
+                                    at = (at - pan.x / scaleNow()).coerceIn(0.0, currentView.duration)
+                                    dragScrub(at)
+                                }
+                                event.changes.firstOrNull { it.id == down.id }?.let { tracker.addPosition(it.uptimeMillis, it.position) }
                             }
-                            event.changes.firstOrNull { it.id == down.id }?.let { tracker.addPosition(it.uptimeMillis, it.position) }
                             event.changes.forEach { it.consume() }
                         }
                         if (!pinched) {
@@ -644,8 +680,13 @@ fun Timeline(
                 for (clip in view.clips) {
                     if (clip.trackId != row.trackId) continue
                     val moving = moving
-                    val shifted = moving?.shiftFrom?.takeIf { clip.id != moving.clipId && abs(moving.shiftBy) > 1e-4 && clip.start >= it - 1e-4 }
-                    val start = clip.start + (if (shifted != null) moving.shiftBy else 0.0)
+                    val shiftAfter = moving?.shiftFrom?.takeIf { clip.id != moving.clipId && abs(moving.shiftBy) > 1e-4 && clip.start >= it - 1e-4 }
+                    val shiftBefore = moving?.shiftBefore?.takeIf { clip.id != moving.clipId && abs(moving.shiftBeforeBy) > 1e-4 && clip.end <= it + 1e-4 }
+                    val start = clip.start + when {
+                        shiftAfter != null -> moving.shiftBy
+                        shiftBefore != null -> moving.shiftBeforeBy
+                        else -> 0.0
+                    }
                     val beingMoved = moving?.clipId == clip.id
                     drawClip(
                         measurer, glyphs, media, projectPath, view, clip, x(start), x(start + clip.duration), row,
@@ -870,28 +911,47 @@ private fun trimPreview(
 ): DragPreview {
     if (plan.ripple) {
         val speed = chosen.speed.coerceAtLeast(1e-6)
-        val shift = if (edge == "end") delta else -delta
         val badge = if (edge == "start") {
             when {
                 wanted < plan.low - 0.02 && plan.low >= -1e-4 -> "已到素材开头，无法再往前取"
-                delta < -1e-3 -> "片头取回 +%.1fs（后段顺延）".format(-delta)
+                delta < -1e-3 -> "片头取回 +%.1fs".format(-delta)
                 delta > 1e-3 -> "片头裁短 −%.1fs".format(delta)
                 else -> null
             }
         } else {
-            null
+            when {
+                wanted > plan.high + 0.02 -> "已到素材结尾"
+                delta > 1e-3 -> "片尾延长 +%.1fs".format(delta)
+                delta < -1e-3 -> "片尾裁短 −%.1fs".format(-delta)
+                else -> null
+            }
         }
-        return DragPreview(
-            chosen.id,
-            chosen.start,
-            if (edge == "start") chosen.duration - delta else chosen.duration + delta,
-            row,
-            snappedAt,
-            sourceStart = if (edge == "start") chosen.sourceStart + delta * speed else null,
-            shiftFrom = chosen.end,
-            shiftBy = shift,
-            trimBadge = badge,
-        )
+        return if (edge == "start") {
+            // Left handle tracks the finger directly; when recovering earlier frames (delta < 0),
+            // preceding clips slide left to make room, then ripple settles on release.
+            DragPreview(
+                clipId = chosen.id,
+                start = chosen.start + delta,
+                duration = chosen.duration - delta,
+                row = row,
+                snappedAt = snappedAt,
+                sourceStart = chosen.sourceStart + delta * speed,
+                shiftBefore = if (delta < -1e-4) chosen.start else null,
+                shiftBeforeBy = if (delta < -1e-4) delta else 0.0,
+                trimBadge = badge,
+            )
+        } else {
+            DragPreview(
+                clipId = chosen.id,
+                start = chosen.start,
+                duration = chosen.duration + delta,
+                row = row,
+                snappedAt = snappedAt,
+                shiftFrom = chosen.end,
+                shiftBy = delta,
+                trimBadge = badge,
+            )
+        }
     }
     return if (edge == "start") {
         DragPreview(chosen.id, chosen.start + delta, chosen.duration - delta, row, snappedAt)

@@ -35,6 +35,15 @@
   - `Catalogue.kt` / `Panels.kt` 的通用浏览目录隐藏已有独立面板的 `concat.adjust`、`concat.beauty`、`concat.chroma-key`、`concat.remove-black`，避免重复入口叠加；
   - `SettingsScreen.kt` 新增「预览与处理缓存」占用统计与安全清理按钮（仅清 `cache/proxy/`、缩略图缓存及未引用的 `enhance-*`/`reversed-*`），并新增「画面与音频模型」已下载占用展示与一键删除（大白话命名，不暴露技术词）；
   - `EditorScreen.kt` / `EditorViewModel.kt` 修复首页直达入口中途取消导入仍弹空面板的问题；`AccessibleTimeline.kt` 片段朗读按需补「，已增强」「，已分离人声」「，已美颜」。
+- **时间轴与剪辑手感 8 项收口（2026-12-17）**：
+  - `EditorViewModel.select` 改为纯选中，画面与列表时间轴点选旁段不再强行拽回片段开头；
+  - `Timeline.kt` 主轨片头手柄拖动改为直接跟手（左拉取回时前段同步左让位，右拉裁短时左边界跟着缩，松手后再顺延合拢），拖动片头/片尾手柄时通过 `previewFrame` 联动预览实时看帧；
+  - 播放中手指拖动画面时间轴自动暂停播放（`pauseIfPlaying = live`），松手惯性滑行与播放条 ±1 秒仍不误停；
+  - 主轨支持长按拖拽越过邻段中线直接换序（`reorderMainClip` + 插入线 + 震动反馈）；
+  - 双指捏合缩放时间轴时锁定横向拖动，锚定当前播放位置不跑偏；
+  - `split()` 增加播放位置越界校验并播报「把播放位置移到片段中间再分割。」；
+  - `PreviewOverlay.kt` 对未选中的主轨视频仅允许轻点选中，防手指误划拖偏画面；
+  - `change()` 在撤销/还原等操作导致 `playhead` 被钳位时同步 `seeks.trySend` 刷新预览并清除已失效选中。
 - **GitHub 发布（2026-12-17）**：版本号已升到 0.2.98 并重编引擎与 APK；最新 Debug APK（277,661,499 字节 / 约 264.8 MB，versionName 0.2.98，versionCode 16777826，SHA-256 `c821e6a4aa2e1544f50e59e2d2ca925a058a5ba66fba6b3ab628ebe9b5b9e035`）已发到 `Lanren152/Concat` 的 Release `v0.2.98`：`https://github.com/Lanren152/Concat/releases/download/v0.2.98/Concat-0.2.98.apk`；发布说明汇总 0.2.93–0.2.98，构建单测 82 项全过。源码与 Releases 现统一在 `Lanren152/Concat`：15 个 Release（v0.2.79–v0.2.92 与 v0.2.98）及其 APK 附件全部保留并可下载，原独立发布仓库已并入，文档内旧下载链接与 `scripts/publish-apk.sh` 默认目标同步更新。
 
 | 版本 | 内容 | 状态 |
