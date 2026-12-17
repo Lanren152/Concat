@@ -197,8 +197,16 @@ private fun rememberThumb(uri: Uri, isVideo: Boolean): Bitmap? {
  * the eye or a list for the reader, each read out in full. Multi-select to
  * import; "原画" imports without the 1080p re-encode.
  */
+/** Initial media picked on the home screen before opening a newly created project. */
+data class PendingImport(val uris: List<Uri>, val original: Boolean)
+
 @Composable
-fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) -> Unit, modifier: Modifier = Modifier) {
+fun MediaPicker(
+    onDismiss: () -> Unit,
+    onPicked: (List<Uri>, original: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    onBlankProject: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     var videos by remember { mutableStateOf(true) }
     // The grid is the default for everyone, readers included: every cell
@@ -244,6 +252,7 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
     // full-screen dialog on some phones lays its content out taller than
     // the window the system gives it, and the bottom row is cut off.
     BackHandler(enabled = previewIndex != null) { previewIndex = null }
+    BackHandler(enabled = previewIndex == null) { onDismiss() }
 
     Box(modifier.fillMaxSize().background(ConcatColors.page)) {
         // Touches that miss the content stop here rather than reaching the
@@ -262,6 +271,14 @@ fun MediaPicker(onDismiss: () -> Unit, onPicked: (List<Uri>, original: Boolean) 
                     Spacer(Modifier.weight(1f))
                     Text("选择素材", style = ConcatType.title, color = ConcatColors.fg)
                     Spacer(Modifier.weight(1f))
+                    if (onBlankProject != null) {
+                        TextButton(
+                            onClick = onBlankProject,
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) {
+                            Text("空白项目", style = ConcatType.label, color = ConcatColors.fgMuted)
+                        }
+                    }
                     IconAction(
                         icon = if (searching) ConcatIcons.Close else ConcatIcons.Search,
                         label = if (searching) "关闭搜索" else "按文件名搜索素材",

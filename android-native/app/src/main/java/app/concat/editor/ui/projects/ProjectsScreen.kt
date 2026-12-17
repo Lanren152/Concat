@@ -73,11 +73,12 @@ import app.concat.editor.api.TemplateInfo
 import app.concat.editor.concat
 import app.concat.editor.export.ExportState
 import app.concat.editor.ui.components.AccentButton
-import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.ConcatBottomSheet
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.IconAction
+import app.concat.editor.ui.editor.MediaPicker
+import app.concat.editor.ui.editor.PendingImport
 import app.concat.editor.ui.icons.ConcatIcons
 import app.concat.editor.ui.secondsLabel
 import app.concat.editor.ui.theme.ConcatColors
@@ -232,6 +233,12 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Creates a project with a timestamped unique name and default portrait frame (auto-matched on first visual import). */
+    fun createDefault(onOpen: (String) -> Unit) {
+        val base = "项目 " + SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date())
+        create(uniqueName(base), Aspect.Portrait, onOpen)
+    }
+
     /** A new name: open, `project.save` with the name, close. */
     fun rename(project: ProjectInfo, name: String) {
         viewModelScope.launch {
@@ -361,14 +368,14 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
  */
 @Composable
 fun ProjectsScreen(
-    onOpen: (path: String, tool: String?) -> Unit,
+    onOpen: (path: String, tool: String?, initialImport: PendingImport?) -> Unit,
     onSettings: () -> Unit = {},
     model: ProjectsViewModel = viewModel(),
 ) {
     val ui by model.ui.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
-    var creating by remember { mutableStateOf<String?>(null) }
+    var pickingForTool by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<ProjectInfo?>(null) }
     var deleting by remember { mutableStateOf<ProjectInfo?>(null) }
     var templatesOpen by remember { mutableStateOf(false) }
@@ -377,9 +384,13 @@ fun ProjectsScreen(
     LaunchedEffect(Unit) { model.reload() }
     val shown = ui.projects.filter { query.isBlank() || it.info.name.contains(query.trim(), ignoreCase = true) }
 
+    Box(Modifier.fillMaxSize().background(ConcatColors.page)) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
-        modifier = Modifier.fillMaxSize().background(ConcatColors.page).safeDrawingPadding(),
+        modifier = Modifier
+            .fillMaxSize()
+            .safeDrawingPadding()
+            .then(if (pickingForTool != null) Modifier.clearAndSetSemantics {} else Modifier),
         contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.md),
         horizontalArrangement = Arrangement.spacedBy(Spacing.md),
         verticalArrangement = Arrangement.spacedBy(Spacing.md),
@@ -401,12 +412,14 @@ fun ProjectsScreen(
                 }
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) { NewProjectCard { creating = "" } }
+        item(span = { GridItemSpan(maxLineSpan) }) { NewProjectCard { pickingForTool = "" } }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                QuickAction(ConcatIcons.Razor, "剪口播", Modifier.weight(1f)) { creating = "talkcut" }
-                QuickAction(ConcatIcons.Captions, "做字幕", Modifier.weight(1f)) { creating = "captions" }
-                QuickAction(ConcatIcons.Mic, "文字朗读", Modifier.weight(1f)) { creating = "speech" }
+                QuickAction(ConcatIcons.Razor, "剪口播", Modifier.weight(1f)) { pickingForTool = "talkcut" }
+                QuickAction(ConcatIcons.Captions, "做字幕", Modifier.weight(1f)) { pickingForTool = "captions" }
+                QuickAction(ConcatIcons.Mic, "文字朗读", Modifier.weight(1f)) {
+                    model.createDefault { path -> onOpen(path, "speech", null) }
+                }
             }
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -438,7 +451,7 @@ fun ProjectsScreen(
         items(shown, key = { it.info.path }) { card ->
             ProjectTile(
                 card,
-                onOpen = { onOpen(card.info.path, null) },
+                onOpen = { onOpen(card.info.path, null, null) },
                 onRename = { renaming = card.info },
                 onDuplicate = { model.duplicate(card.info) },
                 onDelete = { deleting = card.info },
@@ -446,14 +459,22 @@ fun ProjectsScreen(
         }
     }
 
-    creating?.let { tool ->
-        NewProjectDialog(
-            onDismiss = { creating = null },
-            onCreate = { name, aspect ->
-                creating = null
-                model.create(name, aspect) { path -> onOpen(path, tool.ifEmpty { null }) }
+    pickingForTool?.let { tool ->
+        MediaPicker(
+            onDismiss = { pickingForTool = null },
+            onPicked = { uris, original ->
+                pickingForTool = null
+                model.createDefault { path ->
+                    onOpen(path, tool.ifEmpty { null }, PendingImport(uris, original))
+                }
             },
+            onBlankProject = if (tool.isEmpty()) ({
+                pickingForTool = null
+                model.createDefault { path -> onOpen(path, null, null) }
+            }) else null,
+            modifier = Modifier.fillMaxSize().safeDrawingPadding(),
         )
+    }
     }
     renaming?.let { project ->
         NameDialog("重命名项目", project.name, "重命名", onDismiss = { renaming = null }) {
@@ -464,7 +485,7 @@ fun ProjectsScreen(
     deleting?.let { project ->
         AlertDialog(
             onDismissRequest = { deleting = null },
-            containerColor = ConcatColors.launchRaised,
+            containerColor = ConcatColors.dialogSurface,
             title = { Text("删除 \"${project.name}\"？", style = ConcatType.title) },
             text = {
                 Text(
@@ -497,7 +518,7 @@ fun ProjectsScreen(
         val defaultProjectName = "${tpl.name} " + SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date())
         NameDialog("从模板新建项目", defaultProjectName, "创建并打开", onDismiss = { applyingTemplate = null }) { projectName ->
             applyingTemplate = null
-            model.createFromTemplate(tpl, projectName) { path -> onOpen(path, null) }
+            model.createFromTemplate(tpl, projectName) { path -> onOpen(path, null, null) }
         }
     }
     deletingTemplate?.let { tpl ->
@@ -540,12 +561,11 @@ private fun TemplatesSheet(
 ) {
     ConcatBottomSheet(
         title = "我的模板",
-        scope = "在编辑器的「画布与项目 → 存为我的模板」里保存常用片头、字幕样式与配乐",
         onDismiss = onDismiss,
     ) {
         if (templates.isEmpty()) {
             Text(
-                "还没有保存过模板。打开任意项目，点底栏「画布与项目 → 存为我的模板」，就能把固定片头、比例、花字样式和配乐一键打包复用。",
+                "还没有模板，可在「画布与项目 → 存为我的模板」里保存。",
                 style = ConcatType.bodySmall,
                 color = ConcatColors.fgMuted,
                 modifier = Modifier.padding(vertical = Spacing.md),
@@ -620,7 +640,7 @@ private fun NewProjectCard(onClick: () -> Unit) {
             .background(Brush.linearGradient(listOf(ConcatColors.accentSoft, ConcatColors.dockSurface, ConcatColors.chrome)))
             .border(1.dp, ConcatColors.rimHighlight, shape)
             .clickable(onClick = onClick)
-            .semantics { contentDescription = "新建项目，视频、照片和声音，在手机上剪辑" },
+            .semantics { contentDescription = "新建项目" },
         contentAlignment = Alignment.CenterStart,
     ) {
         Row(Modifier.padding(horizontal = Spacing.lg), verticalAlignment = Alignment.CenterVertically) {
@@ -628,11 +648,7 @@ private fun NewProjectCard(onClick: () -> Unit) {
                 ConcatIcon(ConcatIcons.Plus, tint = ConcatColors.onAccent, size = 26.dp)
             }
             Spacer(Modifier.width(Spacing.md))
-            Column {
-                Text("新建项目", style = ConcatType.title.copy(fontSize = ConcatType.title.fontSize * 1.1f), color = ConcatColors.fgHot, modifier = Modifier.clearAndSetSemantics {})
-                Spacer(Modifier.height(2.dp))
-                Text("视频、照片和声音，在手机上剪辑", style = ConcatType.caption, color = ConcatColors.fgMuted, modifier = Modifier.clearAndSetSemantics {})
-            }
+            Text("新建项目", style = ConcatType.title.copy(fontSize = ConcatType.title.fontSize * 1.15f), color = ConcatColors.fgHot, modifier = Modifier.clearAndSetSemantics {})
         }
     }
 }
@@ -645,7 +661,7 @@ private fun QuickAction(icon: ImageVector, label: String, modifier: Modifier, no
             .background(ConcatColors.dockSurface)
             .border(1.dp, ConcatColors.line, shape)
             .clickable(enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = if (note != null) "新建并$label，$note" else "新建并$label" }
+            .semantics { contentDescription = if (note != null) "$label，$note" else label }
             .padding(Spacing.md),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -762,36 +778,11 @@ private fun openedLabel(openedAt: Long): String {
 }
 
 @Composable
-private fun NewProjectDialog(onDismiss: () -> Unit, onCreate: (String, Aspect) -> Unit) {
-    // A name of its own by default: a second "未命名" would be refused as a folder that exists.
-    var name by remember { mutableStateOf("项目 " + SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date())) }
-    var aspect by remember { mutableStateOf(Aspect.Portrait) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = ConcatColors.launchRaised,
-        title = { Text("新建项目", style = ConcatType.title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("名称") })
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    for (option in Aspect.entries) {
-                        ChoiceChip(option.label, selected = aspect == option, onClick = { aspect = option })
-                    }
-                }
-                Text("30 帧/秒", style = ConcatType.caption, color = ConcatColors.fgDim)
-            }
-        },
-        confirmButton = { TextButton(onClick = { onCreate(name.ifBlank { "未命名" }, aspect) }) { Text("创建") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
-}
-
-@Composable
 private fun NameDialog(title: String, current: String, action: String, onDismiss: () -> Unit, onDone: (String) -> Unit) {
     var name by remember { mutableStateOf(current) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = ConcatColors.launchRaised,
+        containerColor = ConcatColors.dialogSurface,
         title = { Text(title, style = ConcatType.title) },
         text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
         confirmButton = { TextButton(onClick = { onDone(name) }, enabled = name.isNotBlank()) { Text(action) } },

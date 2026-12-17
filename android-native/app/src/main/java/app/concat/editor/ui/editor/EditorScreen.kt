@@ -209,6 +209,8 @@ fun EditorScreen(
     session: Int,
     onClosed: () -> Unit,
     startTool: String? = null,
+    initialImport: PendingImport? = null,
+    onInitialImportConsumed: () -> Unit = {},
     pauseSignal: Int = 0,
     onOpenSettings: () -> Unit = {},
 ) {
@@ -266,15 +268,26 @@ fun EditorScreen(
     }
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    var panel by remember {
-        mutableStateOf(
-            when (startTool) {
+    var pendingTool by remember { mutableStateOf(startTool) }
+    var panel by remember { mutableStateOf<Panel?>(null) }
+    LaunchedEffect(ui.view != null, initialImport) {
+        val pending = initialImport ?: return@LaunchedEffect
+        if (ui.view != null) {
+            onInitialImportConsumed()
+            model.import(pending.uris, audio = false, original = pending.original)
+        }
+    }
+    LaunchedEffect(ui.view != null, initialImport, ui.importing, pendingTool) {
+        val toolName = pendingTool ?: return@LaunchedEffect
+        if (ui.view != null && initialImport == null && ui.importing == null) {
+            panel = when (toolName) {
                 "captions" -> Panel.Captions
                 "speech" -> Panel.Speech
                 "talkcut" -> Panel.TalkCut
                 else -> null
-            },
-        )
+            }
+            pendingTool = null
+        }
     }
     // Announce background task completion/failure when the user has already left the panel (U2).
     var prevSoundMixing by remember { mutableStateOf(false) }
@@ -2002,8 +2015,8 @@ private fun toolsFor(
         if (selected.kind == ClipKind.Text) {
             add(Tool(ConcatIcons.Split, "分割片段", onClick = a.split, group = GROUP_CUT, hint = "在播放位置把这段文字切成两段。"))
         }
-        add(Tool(ConcatIcons.DeleteLeft, "删左侧", onClick = { m.trimToPlayhead("left") }, group = GROUP_CUT, hint = "直接剪掉播放头左边的半截，省去分割再删。"))
-        add(Tool(ConcatIcons.DeleteRight, "删右侧", onClick = { m.trimToPlayhead("right") }, group = GROUP_CUT, hint = "直接剪掉播放头右边的半截，省去分割再删。"))
+        add(Tool(ConcatIcons.DeleteLeft, "删左侧", onClick = { m.trimToPlayhead("left") }, group = GROUP_CUT, hint = "直接剪掉播放位置左边的半截，省去分割再删。"))
+        add(Tool(ConcatIcons.DeleteRight, "删右侧", onClick = { m.trimToPlayhead("right") }, group = GROUP_CUT, hint = "直接剪掉播放位置右边的半截，省去分割再删。"))
         if (selected.kind == ClipKind.Video || selected.kind == ClipKind.Audio) {
             add(Tool(ConcatIcons.SpeedCurve, "变速与曲线", active = panel == Panel.Speed, onClick = open(Panel.Speed), group = GROUP_CUT, hint = "改倍速，或选一条快慢曲线。"))
         }

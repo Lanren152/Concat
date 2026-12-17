@@ -304,7 +304,7 @@ fun KeyframePanel(
     ToolPanel("属性关键帧", onClose = onClose) {
         if (!inRange) {
             Text(
-                "播放位置不在当前片段内，请把播放头移到片段里再打点。",
+                "播放位置不在当前片段内，请把播放位置移到片段里再打点。",
                 style = ConcatType.label,
                 color = ConcatColors.warn,
             )

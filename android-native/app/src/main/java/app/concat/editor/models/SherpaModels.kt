@@ -70,7 +70,7 @@ object SherpaModels {
             id = FIRERED2,
             arch = AsrArch.FireRedCtc,
             label = "FireRed v2 中英全能",
-            blurb = "中英双语高精度，自带逐字时间戳，适合字幕与剪口播（推荐 8GB+ 机型）。约 776 MB 下载。",
+            blurb = "中英双语高精度，自带逐字时间戳，适合字幕与剪口播。约 776 MB 下载。",
             repo = "csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25",
             files = listOf(
                 ModelFile("model.int8.onnx", 775_861_420),
@@ -84,7 +84,7 @@ object SherpaModels {
             id = SENSEVOICE,
             arch = AsrArch.SenseVoice,
             label = "SenseVoice 轻量快读",
-            blurb = "中英日韩粤，轻量极速且自带逐字时间戳，低配机首选。约 238 MB 下载。",
+            blurb = "中英日韩粤，轻量极速且自带逐字时间戳。约 238 MB 下载。",
             repo = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
             files = listOf(
                 ModelFile("model.int8.onnx", 237_115_547),

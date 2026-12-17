@@ -887,6 +887,17 @@ class FakeEngineBridge(context: Context) : EngineBridge {
                 }
             }
             "addTrack" -> addTrack(session, top = !command.optBoolean("bottom"))
+            "setClipVoice" -> {
+                val clip = clip(command.getString("clipId")) ?: return null
+                val voice = command.optJSONObject("voice")
+                if (voice == null) clip.remove("voice") else clip.put("voice", voice)
+                null
+            }
+            "setClipEnhanced" -> {
+                val clip = clip(command.getString("clipId")) ?: return null
+                clip.optJSONObject("enhanced")?.put("on", command.optBoolean("on", false))
+                null
+            }
             "addTransitionClip" -> {
                 val start = max(0.0, command.getDouble("start"))
                 val length = command.optDouble("duration", 1.0).takeIf { !it.isNaN() } ?: 1.0

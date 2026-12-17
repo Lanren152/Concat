@@ -263,6 +263,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private var mainEndView: ProjectView? = null
     private var mainEnd = 0.0
     private var closed = false
+    private var manualAspect = false
     private var importJob: Job? = null
 
     init {
@@ -270,9 +271,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             try {
                 val view = api.open(path)
                 _ui.update { it.copy(view = view) }
-                if (highRam && EditorPrefs.autoProxyPreview(getApplication())) {
-                    viewModelScope.launch(Dispatchers.IO) { runCatching { api.projectEnsureProxies(path) } }
-                }
+                ensureProxiesIfEnabled()
                 val made = withContext(Dispatchers.IO) { api.engine.preview(path) }
                 preview = made
                 // The transport is the app's one: failures from the last
@@ -958,7 +957,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val at = playhead.value
         val edgeMargin = maxOf(MIN_CLIP_LENGTH, 1.0 / view.fps)
         if (at <= clip.start + edgeMargin || at >= clip.end - edgeMargin) {
-            return say("把播放头移到片段内部再操作。")
+            return say("把播放位置移到片段内部再操作。")
         }
         val edge = if (side == "left") "start" else "end"
         val delta = if (side == "left") at - clip.start else -(clip.end - at)
@@ -2390,9 +2389,23 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     /** The frame's shape: `project.setVideo`, the rate kept. */
     fun setAspect(width: Int, height: Int) {
+        manualAspect = true
         val view = _ui.value.view ?: return
         if (view.width == width && view.height == height) return
         change("画幅") { api.setVideo(path, width, height, view.rateNum, view.rateDen) }
+    }
+
+    /** Matches canvas aspect ratio to the first visual clip when the project had no prior visuals and user didn't pick manually. */
+    private suspend fun maybeAutoMatchCanvas(current: ProjectView, mediaIds: List<String>, hadVisualBefore: Boolean): ProjectView {
+        if (hadVisualBefore || manualAspect) return current
+        val first = mediaIds.firstNotNullOfOrNull { id ->
+            current.media.firstOrNull { it.id == id && it.width > 0 && it.height > 0 }
+        } ?: return current
+        val target = autoCanvasSize(first.width, first.height) ?: return current
+        if (target.first == current.width && target.second == current.height) return current
+        return runCatching {
+            api.setVideo(path, target.first, target.second, current.rateNum, current.rateDen)
+        }.getOrDefault(current)
     }
 
     fun setBackground(background: JSONObject) {
@@ -3105,6 +3118,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         return@withLock
                     }
                     var view: ProjectView? = _ui.value.view
+                    val hadVisualBefore = view?.clips?.any { it.kind == ClipKind.Video || it.kind == ClipKind.Image } == true
                     val ids = mutableListOf<String>()
                     val soundFiles = mutableListOf<String>()
                     for (file in prep.files) {
@@ -3133,16 +3147,18 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         else -> view?.pictureEnd ?: 0.0
                     }
                     val mainId = view?.let { v -> v.tracks.getOrNull(mainTrackIndex(v))?.id }
-                    val placed = if (audio) {
+                    val rawPlaced = if (audio) {
                         placeAudio(soundFiles, start, null)
                     } else {
                         apply(Commands.addClipsInSequence(ids, start, if (insertAt != null) mainId else null))
                     }
+                    val placed = if (audio) rawPlaced else maybeAutoMatchCanvas(rawPlaced, ids, hadVisualBefore)
                     committed = true
                     unplaced.clear()
                     landed = if (audio) soundFiles.size else ids.size
                     withContext(Dispatchers.IO) { preview?.refresh() }
                     scheduleAutoSave()
+                    if (!audio) ensureProxiesIfEnabled()
                     _ui.update { it.copy(view = placed, importing = null) }
                     say("已导入 $landed 个素材${prep.note}")
                 }
@@ -3158,6 +3174,12 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 _ui.update { it.copy(importing = null) }
                 if (!closed) say(error.message ?: "导入未成功。")
             }
+        }
+    }
+
+    private fun ensureProxiesIfEnabled() {
+        if (highRam && EditorPrefs.autoProxyPreview(getApplication())) {
+            viewModelScope.launch(Dispatchers.IO) { runCatching { api.projectEnsureProxies(path) } }
         }
     }
 
@@ -3192,6 +3214,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         return@withLock
                     }
                     var view: ProjectView? = _ui.value.view
+                    val hadVisualBefore = view?.clips?.any { it.kind == ClipKind.Video || it.kind == ClipKind.Image } == true
                     var lastCreated: String? = null
                     val at = insertAt ?: playhead.value
                     val mediaIds = ArrayList<String>(prep.files.size)
@@ -3208,21 +3231,20 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                         _ui.update { it.copy(importing = null) }
                         return@withLock
                     }
-                    // Add lane and place clip(s) together so undo removes both in a single step.
-                    val trackId = "overlay-lane-${System.nanoTime()}"
-                    view = apply(
-                        Commands.batch(
-                            listOf(
-                                Commands.addTrack(bottom = false).put("id", trackId),
-                                Commands.addClipsInSequence(mediaIds, at, trackId = trackId, ripple = false),
-                            ),
-                        ),
-                    )
-                    lastCreated = view.createdId
+                    val afterTrack = apply(Commands.addTrack(bottom = false))
+                    val trackId = afterTrack.createdId ?: afterTrack.tracks.lastOrNull()?.id
+                    val placedOverlay = if (trackId != null) {
+                        apply(Commands.addClipsInSequence(mediaIds, at, trackId = trackId, ripple = false))
+                    } else {
+                        afterTrack
+                    }
+                    lastCreated = placedOverlay.createdId
+                    view = maybeAutoMatchCanvas(placedOverlay, mediaIds, hadVisualBefore)
                     committed = true
                     unplaced.clear()
                     withContext(Dispatchers.IO) { preview?.refresh() }
                     scheduleAutoSave()
+                    ensureProxiesIfEnabled()
                     _ui.update { it.copy(view = view ?: it.view, selected = lastCreated ?: it.selected, importing = null) }
                     say("已添加 ${mediaIds.size} 个画中画素材${prep.note}")
                 }
@@ -3566,3 +3588,31 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 }
 
+
+/**
+ * Computes an even-aligned canvas resolution matching [sourceWidth]x[sourceHeight]:
+ * snaps common ratios (9:16, 16:9, 1:1, 3:4, 4:3) to standard 1080p sizes, and
+ * preserves non-standard ratios capped at short side 1080 / long side 1920.
+ */
+internal fun autoCanvasSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int>? {
+    if (sourceWidth <= 0 || sourceHeight <= 0) return null
+    val ratio = sourceWidth.toDouble() / sourceHeight.toDouble()
+    val presets = listOf(
+        Triple(9.0 / 16.0, 1080, 1920),
+        Triple(16.0 / 9.0, 1920, 1080),
+        Triple(1.0, 1080, 1080),
+        Triple(3.0 / 4.0, 1080, 1440),
+        Triple(4.0 / 3.0, 1440, 1080),
+    )
+    for ((targetRatio, w, h) in presets) {
+        if (kotlin.math.abs(ratio - targetRatio) / targetRatio <= 0.025) {
+            return w to h
+        }
+    }
+    val shortSide = minOf(sourceWidth, sourceHeight).toDouble()
+    val longSide = maxOf(sourceWidth, sourceHeight).toDouble()
+    val scale = minOf(1080.0 / shortSide, 1920.0 / longSide)
+    val w = (kotlin.math.round(sourceWidth * scale).toInt() and 1.inv()).coerceAtLeast(2)
+    val h = (kotlin.math.round(sourceHeight * scale).toInt() and 1.inv()).coerceAtLeast(2)
+    return w to h
+}

@@ -26,6 +26,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.concat.editor.engine.Wakefulness
 import app.concat.editor.ui.EngineFailedScreen
 import app.concat.editor.ui.editor.EditorScreen
+import app.concat.editor.ui.editor.PendingImport
 import app.concat.editor.ui.projects.ProjectsScreen
 import app.concat.editor.ui.settings.SettingsScreen
 import app.concat.editor.ui.theme.ConcatTheme
@@ -71,6 +72,7 @@ class MainActivity : ComponentActivity() {
             ConcatTheme {
                 var open by rememberSaveable { mutableStateOf(opening) }
                 var tool by rememberSaveable { mutableStateOf(openingTool) }
+                var initialImport by remember { mutableStateOf<PendingImport?>(null) }
                 // A new editor each time a project opens, even the same one again.
                 var session by rememberSaveable { mutableIntStateOf(0) }
                 var settings by rememberSaveable { mutableStateOf(false) }
@@ -85,9 +87,10 @@ class MainActivity : ComponentActivity() {
                     ) {
                         if (path == null) {
                             ProjectsScreen(
-                                onOpen = { project, startTool ->
+                                onOpen = { project, startTool, pending ->
                                     session += 1
                                     tool = startTool
+                                    initialImport = pending
                                     open = project
                                 },
                                 onSettings = { settings = true },
@@ -99,9 +102,12 @@ class MainActivity : ComponentActivity() {
                                 onClosed = {
                                     open = null
                                     tool = null
+                                    initialImport = null
                                     settings = false
                                 },
                                 startTool = tool,
+                                initialImport = initialImport,
+                                onInitialImportConsumed = { initialImport = null },
                                 pauseSignal = pauseTick,
                                 onOpenSettings = {
                                     pauseTick += 1

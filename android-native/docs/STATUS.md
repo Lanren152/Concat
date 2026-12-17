@@ -16,6 +16,10 @@
   - 列表时间轴片段芯片（`ClipChip`）与「追加」热区升至 `44dp` 高、`48dp` 最小宽，新增播放头落点指示点与「当前播放位置在此」读屏提示，并挂载 `customActions`（跳到这段开头 / 在当前位置分割 / 删除片段）；
   - 主屏根容器补 `isTraversalGroup = true`、`BackgroundTaskBar` 定序 `0.5f`，`ToolPanel` 打开与关闭归焦补 `TYPE_VIEW_FOCUSED`；编辑期操作播报改为隐藏 `LiveRegionMode.Assertive` 防排队打断；播放控制条全量补齐 `44dp` 热区，重命名弹窗统一 `dialogSurface`；
   - `ToolPanel` 头部拖拽条支持下滑 `56dp` 关闭；精简 `ListSheet` 菜单自解释项副标题与无范围切换单片段面板的重复作用域行。
+- **首页直达选素材、首帧自动适配画布与复查修复（2026-12-17）**：
+  - 首页移除前置 `NewProjectDialog`：点「新建项目」直接拉起 `MediaPicker`（顶栏留「空白项目」兜底，取消不建空草稿）；「剪口播」「做字幕」先选视频再建工程并自动导入直达对应面板；「文字朗读」秒建工程直开朗读面板；读屏清零「新建并…」冗余拼接。
+  - 首个画面素材自动匹配画布宽高比（`autoCanvasSize`：常见比例对齐 1080p 标准尺寸，非标比例保真且短边封顶 1080 / 长边封顶 1920 偶数对齐；已有画面或手动调过画幅后不再改写，新增 `AutoCanvasSizeTest`）。
+  - 复查修复：`importOverlay` 改由引擎先 `addTrack` 返回真实轨 ID 再放片段（修真引擎报错）；导入视频后自动补触发代理预览；清零 `SherpaModels` 残留的 `8GB+`/`低配机` 文案与 4 处残留「播放头」；`FakeEngineBridge` 补 `setClipVoice`/`setClipEnhanced`；`ProjectsScreen` 弹窗底色统一 `dialogSurface`。
 
 | 版本 | 内容 | 状态 |
 | --- | --- | --- |
