@@ -192,17 +192,16 @@ fun SpeedPanel(
         )
         if (clip.speedCurve.isNotEmpty()) PanelLabel("改速度会变回匀速。")
         if (clip.kind.hasSound) {
-            SectionLabel("音调")
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                ChoiceChip("保持音调", selected = keep, onClick = {
-                    keep = true
-                    onApply(clip.speed, true)
-                })
-                ChoiceChip("磁带变调", selected = !keep, onClick = {
-                    keep = false
-                    onApply(clip.speed, false)
-                })
-            }
+            SettingSwitchRow(
+                title = "变速时保持原声调",
+                subtitle = null,
+                checked = keep,
+                onToggle = {
+                    val next = !keep
+                    keep = next
+                    onApply(clip.speed, next)
+                },
+            )
         }
         PanelLabel("时长 ${"%.1f".format(clip.duration)} 秒，${"%.2f".format(clip.speed)} 倍速")
     }
@@ -734,6 +733,7 @@ fun MarkersPanel(
     var sensitivity by remember(clip.id) { mutableIntStateOf(1) }
     var beatBusy by remember(clip.id) { mutableStateOf(false) }
     var tempoBpm by remember(clip.id) { mutableStateOf<Double?>(null) }
+    var confirmClear by remember { mutableStateOf(false) }
     val sortedMarkers = remember(clip.markers) { clip.markers.sortedBy { it.at } }
     ToolPanel("标记与卡点", onClose = onClose, scroll = false) {
         LazyColumn(
@@ -806,10 +806,27 @@ fun MarkersPanel(
             }
             if (sortedMarkers.isNotEmpty()) {
                 item(key = "clear-all") {
-                    ChoiceChip("清除全部标记", selected = false, onClick = onClear, action = true)
+                    ChoiceChip("清除全部标记", selected = false, onClick = { confirmClear = true }, action = true)
                 }
             }
         }
+    }
+    if (confirmClear) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("清除全部标记", style = ConcatType.title, color = ConcatColors.fgHot) },
+            text = { Text("删掉这个片段上的全部 ${sortedMarkers.size} 个标记？") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmClear = false
+                    onClear()
+                }) { Text("清除", color = ConcatColors.danger) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmClear = false }) { Text("保留") }
+            },
+        )
     }
 }
 
@@ -1009,10 +1026,15 @@ fun TransformPanel(
     var y by remember(clip.id, clip.offsetY) { mutableFloatStateOf(clip.offsetY.toFloat()) }
     var turn by remember(clip.id, clip.rotation) { mutableFloatStateOf(clip.rotation.toFloat()) }
     fun send() = onTransform(scope, scale.toDouble(), x.toDouble(), y.toDouble(), turn.toDouble())
+    val modified = abs(scale - 1f) > 0.01f || abs(x) > 0.005f || abs(y) > 0.005f ||
+        abs(turn) > 0.5f || abs(clip.opacity - 1.0) > 0.01 || clip.flipH
     ToolPanel(
         "画面变换",
         onClose = onClose,
         scope = "作用于：${scope.spoken}的画面",
+        footer = if (modified || scope != ApplyScope.Clip) ({
+            GhostButton("重置画面变换", onClick = { onReset(scope) }, modifier = Modifier.fillMaxWidth())
+        }) else null,
     ) {
         ScopePicker(scope) { scope = it }
         SectionLabel("快捷排版")
@@ -1040,11 +1062,8 @@ fun TransformPanel(
         ValueSlider("旋转", turn, -180f..180f, { "${it.toInt()}°" }, onChange = { turn = it }, onDone = { send() })
         var opacity by remember(clip.id, clip.opacity) { mutableFloatStateOf(clip.opacity.toFloat()) }
         ValueSlider("不透明度", opacity, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { opacity = it }, onDone = { onOpacity(scope, opacity.toDouble()) })
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            if (clip.kind == ClipKind.Video || clip.kind == ClipKind.Image) {
-                ChoiceChip(if (clip.flipH) "取消水平翻转" else "水平翻转", selected = clip.flipH, onClick = { onFlip(scope) }, action = true)
-            }
-            ChoiceChip("重置画面变换", selected = false, onClick = { onReset(scope) }, action = true)
+        if (clip.kind == ClipKind.Video || clip.kind == ClipKind.Image) {
+            ChoiceChip(if (clip.flipH) "取消水平翻转" else "水平翻转", selected = clip.flipH, onClick = { onFlip(scope) }, action = true)
         }
     }
 }
@@ -1232,8 +1251,12 @@ fun TextPanel(
     onSave: (JSONObject) -> Unit,
     onClose: () -> Unit,
     loadFamilies: suspend () -> List<String> = { emptyList() },
+    onPreview: ((JSONObject) -> Unit)? = null,
 ) {
     val base = existing?.text
+    val originalJson = remember(existing?.id) { base?.toString()?.let { JSONObject(it) } }
+    var committed by remember(existing?.id) { mutableStateOf(false) }
+    var previewed by remember(existing?.id) { mutableStateOf(false) }
     var style by remember(existing?.id) { mutableStateOf(JSONObject(base?.toString() ?: "{}")) }
     var content by remember(existing?.id) { mutableStateOf(base?.optString("content") ?: "") }
     // The document's size is a fraction of the frame's height.
@@ -1246,12 +1269,32 @@ fun TextPanel(
     val focus = remember { FocusRequester() }
     LaunchedEffect(existing?.id) { if (existing == null) focus.requestFocus() }
     LaunchedEffect(Unit) { families = runCatching { loadFamilies() }.getOrDefault(emptyList()) }
+    androidx.compose.runtime.DisposableEffect(existing?.id) {
+        onDispose {
+            if (!committed && previewed && originalJson != null && onPreview != null) {
+                onPreview(originalJson)
+            }
+        }
+    }
+    fun pushPreview(nextStyle: JSONObject, nextSize: Float, nextLine: Float) {
+        if (existing != null && onPreview != null && content.isNotBlank()) {
+            val preview = JSONObject(nextStyle.toString())
+                .put("content", content.trim())
+                .put("fontSize", nextSize.toDouble())
+                .put("lineHeight", nextLine.toDouble())
+            previewed = true
+            onPreview(preview)
+        }
+    }
     fun put(block: (JSONObject) -> Unit) {
         val next = JSONObject(style.toString())
         block(next)
+        val nextSize = next.optDouble("fontSize", size.toDouble()).toFloat()
+        val nextLine = next.optDouble("lineHeight", line.toDouble()).toFloat()
         style = next
-        size = next.optDouble("fontSize", size.toDouble()).toFloat()
-        line = next.optDouble("lineHeight", line.toDouble()).toFloat()
+        size = nextSize
+        line = nextLine
+        pushPreview(next, nextSize, nextLine)
     }
     fun save() {
         if (content.isBlank()) {
@@ -1262,6 +1305,7 @@ fun TextPanel(
             .put("content", content.trim())
             .put("fontSize", size.toDouble())
             .put("lineHeight", line.toDouble())
+        committed = true
         onSave(next)
         onClose()
     }
@@ -1329,7 +1373,7 @@ fun TextPanel(
             ChoiceChip("特粗", selected = weight >= 800, onClick = { put { it.put("fontWeight", 900.0) } })
             ChoiceChip("斜体", selected = italic, onClick = { put { it.put("italic", !italic) } })
         }
-        ValueSlider("大小", size, 0.03f..0.2f, { "${(it * 100).toInt()}%" }, onChange = { size = it })
+        ValueSlider("大小", size, 0.03f..0.2f, { "${(it * 100).toInt()}%" }, onChange = { size = it }, onDone = { pushPreview(style, size, line) })
         SectionLabel("颜色")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             for (hex in TEXT_COLOURS) {
@@ -1390,7 +1434,7 @@ fun TextPanel(
             ChoiceChip("中", selected = align == "center", onClick = { put { it.put("align", "center") } })
             ChoiceChip("右", selected = align == "right", onClick = { put { it.put("align", "right") } })
         }
-        ValueSlider("行距", line, 0.8f..2.0f, { "%.1f".format(it) }, onChange = { line = it })
+        ValueSlider("行距", line, 0.8f..2.0f, { "%.1f".format(it) }, onChange = { line = it }, onDone = { pushPreview(style, size, line) })
         if (existing != null) {
             GhostButton("局部样式", onClick = { runsOpen = true }, modifier = Modifier.fillMaxWidth())
         }
@@ -1398,6 +1442,7 @@ fun TextPanel(
     if (runsOpen && existing != null) {
         CaptionRunDialog(
             content = content,
+            existingRuns = style.optJSONArray("runs"),
             title = "局部样式",
             onApply = { runs ->
                 put { it.put("runs", runs) }
@@ -1433,6 +1478,9 @@ fun PackagePanel(
     val clip = editorUi.view?.clip(editorUi.selected)
     val kinds = shelf.kinds(clip)
     LaunchedEffect(Unit) { catalogue.load() }
+    val filterIds = remember(state.packages) {
+        state.packages.filter { it.kind == "filter" && it.id !in DEDICATED_PANEL_PACKAGE_IDS }.map { it.id }.toSet()
+    }
     val offered = state.packages.filter { it.kind in kinds && it.id !in DEDICATED_PANEL_PACKAGE_IDS }
     // The chain's links this shelf owns, as (field, index, link).
     val links = clip?.let { c ->
@@ -1469,14 +1517,19 @@ fun PackagePanel(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.lg),
         ) {
             if (shelf != Shelf.Transitions) {
+                val activeScope = scope ?: ApplyScope.Clip
+                val removableLinks = links.filter { it.third.id !in DEDICATED_PANEL_PACKAGE_IDS }
+                val removableIds = (offered.map { it.id } + removableLinks.map { it.third.id }).toSet()
                 item(key = "none") {
                     PackageTileSmall(
                         name = "无",
                         tint = null,
-                        selected = links.isEmpty(),
-                        enabled = clip != null && links.isNotEmpty(),
+                        selected = removableLinks.isEmpty(),
+                        enabled = clip != null && (removableLinks.isNotEmpty() || activeScope != ApplyScope.Clip),
                     ) {
-                        clip?.let { c -> editor.removeLinks(c.id, links.map { it.first to it.second }) }
+                        clip?.let { c ->
+                            editor.removeLinksScoped(activeScope, c.id, kinds, removableIds, shelf.title)
+                        }
                     }
                 }
             }
@@ -1487,7 +1540,15 @@ fun PackagePanel(
                     tint = tileColour(pkg),
                     selected = pkg.id in applied,
                     enabled = clip != null || shelf == Shelf.Transitions,
-                ) { editor.applyPackage(pkg.kind, pkg.id, zhPackageName(pkg.id, pkg.name), scope ?: ApplyScope.Clip) }
+                ) {
+                    editor.applyPackage(
+                        pkg.kind,
+                        pkg.id,
+                        zhPackageName(pkg.id, pkg.name),
+                        scope ?: ApplyScope.Clip,
+                        replaceFilterIds = if (pkg.kind == "filter") filterIds else emptySet(),
+                    )
+                }
             }
         }
         // The newest link's strength, live as the finger moves.

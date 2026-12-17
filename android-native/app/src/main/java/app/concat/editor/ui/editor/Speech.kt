@@ -187,7 +187,16 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
      */
     fun target(editor: EditorViewModel, key: String?) {
         if (key == null) {
-            _ui.update { it.copy(textClip = null, linked = false, stale = false, note = null, error = null) }
+            _ui.update { ui ->
+                ui.copy(
+                    text = if (ui.textClip != null) "" else ui.text,
+                    textClip = null,
+                    linked = false,
+                    stale = false,
+                    note = null,
+                    error = null,
+                )
+            }
             return
         }
         // A sound made from free text is linked under its own id; its
@@ -429,7 +438,10 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
     }
 
     private fun preview(editor: EditorViewModel, label: String, work: suspend () -> File) {
-        if (_ui.value.previewing != null) return
+        editor.pause()
+        previewJob?.cancel()
+        previewJob = null
+        stopPlayback()
         _ui.update { it.copy(previewing = label, error = null, note = null) }
         editor.announce("正在试听 $label。")
         previewJob = viewModelScope.launch {
@@ -476,6 +488,12 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
 
     fun cancel() {
         stopPlayback()
+        rereadJob?.let { job ->
+            rereadJob = null
+            job.cancel()
+            _ui.update { it.copy(running = false, stage = "", fraction = 0f, note = "已取消批量重读。") }
+            return
+        }
         msJob?.let { job ->
             msJob = null
             finished = null
@@ -548,25 +566,32 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
             var done = 0
             var skipped = 0
             var failed = 0
+            _ui.update { it.copy(running = true, stage = "批量重读 1/${ids.size}", fraction = 0f, error = null) }
             editor.say("开始重读 ${ids.size} 句改过的字幕。")
-            for (id in ids) {
-                val clip = editor.ui.value.view?.clip(id) ?: continue
-                val link = editor.speechLink(id) ?: continue
-                val text = clip.text?.optString("content").orEmpty().trim()
-                if (text.isBlank() || link.text == text) continue
-                if (link.source == "system") {
-                    skipped++
-                    continue
+            try {
+                ids.forEachIndexed { idx, id ->
+                    _ui.update { it.copy(stage = "批量重读 ${idx + 1}/${ids.size}", fraction = idx.toFloat() / ids.size) }
+                    val clip = editor.ui.value.view?.clip(id) ?: return@forEachIndexed
+                    val link = editor.speechLink(id) ?: return@forEachIndexed
+                    val text = clip.text?.optString("content").orEmpty().trim()
+                    if (text.isBlank() || link.text == text) return@forEachIndexed
+                    if (link.source == "system") {
+                        skipped++
+                        return@forEachIndexed
+                    }
+                    val file = runCatching { speechFile(link, text) }.getOrNull()
+                    if (file == null) {
+                        failed++
+                        return@forEachIndexed
+                    }
+                    editor.placeSpeechForText(id, file, link.source, link.voice, text)
+                    done++
                 }
-                val file = runCatching { speechFile(link, text) }.getOrNull()
-                if (file == null) {
-                    failed++
-                    continue
-                }
-                editor.placeSpeechForText(id, file, link.source, link.voice, text)
-                done++
+                editor.say("重读完成：$done 句，跳过 $skipped 句，失败 $failed 句。")
+            } finally {
+                rereadJob = null
+                _ui.update { it.copy(running = false, stage = "", fraction = 0f) }
             }
-            editor.say("重读完成：$done 句，跳过 $skipped 句，失败 $failed 句。")
         }
     }
 

@@ -111,13 +111,13 @@ fun JobProgress(stage: String, fraction: Float) {
         if (fraction > 0f) {
             LinearProgressIndicator(
                 progress = { fraction },
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).clearAndSetSemantics {},
                 color = ConcatColors.accent,
                 trackColor = ConcatColors.controlFill,
             )
         } else {
             LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).clearAndSetSemantics {},
                 color = ConcatColors.accent,
                 trackColor = ConcatColors.controlFill,
             )

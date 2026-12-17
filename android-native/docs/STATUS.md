@@ -44,6 +44,17 @@
   - `split()` 增加播放位置越界校验并播报「把播放位置移到片段中间再分割。」；
   - `PreviewOverlay.kt` 对未选中的主轨视频仅允许轻点选中，防手指误划拖偏画面；
   - `change()` 在撤销/还原等操作导致 `playhead` 被钳位时同步 `seeks.trySend` 刷新预览并清除已失效选中。
+- **全子功能体验与 Bug 11 块统一收口（2026-12-17）**：
+  - `EditorScreen.kt` 打开画面调参面板时若播放头不在当前片段内自动跳到片段开头；
+  - `Panels.kt` / `EditorViewModel.kt` 已有文字编辑支持实时预览样式、取消/返回/切走自动还原；`SpeedPanel` 改用「变速时保持原声调」开关；`TransformPanel` / `CropPanel` 重置按钮统一至底部 `footer`；`MarkersPanel` 清除全部标记补二次确认；`PackagePanel`「无」严格跟随作用域并跳过专属面板 ID；
+  - `ClipLook.kt` `MaskPanel` 底部 `footer` 补「重置本层 / 删除本层」；
+  - `Cutout.kt` 绿幕/去黑底移除重复开关，AI 抠像切本轨/全片隐藏画笔修正；`CutoutBrush.kt` 无智能笔迹改动退出不重跑全片跟踪，清除笔迹补二次确认；
+  - `Voiceover.kt` 新增默认开启「录音时静音播放画面」（临时静音媒体声道并在停止/丢弃时自动恢复与暂停）；
+  - `Catalogue.kt` / `EditorViewModel.kt` 通用目录点选滤镜改为替换非专属滤镜并留在浏览网格；
+  - `TalkCut.kt` 增加主轨快照失效保护、静音片段跳过提示、双模式范围同步、单段/单句试听自动到点停、增大单字热区与清空后恢复勾选；
+  - `Captions.kt` 修复 `CaptionRunDialog` 合并保留非重叠旧强调并补 `dialogSurface`、去掉 `（F-W9）`、核对步补删废句与丢弃确认、云端重读确认、改字与字体搜索框自动入焦（补清空与 IME 搜索收起）；
+  - `Speech.kt` 试听自动暂停视频并即时切音色、新建清空旧字幕文字、批量重读接入后台进度条与取消；
+  - `Sheets.kt` 导出取消补二次确认、去音频副标题重复、编码/帧率偏好读取安全兜底；`SheetParts.kt` `JobProgress` 进度条清语义。
 - **GitHub 发布（2026-12-17）**：版本号已升到 0.2.98 并重编引擎与 APK；最新 Debug APK（277,661,499 字节 / 约 264.8 MB，versionName 0.2.98，versionCode 16777826，SHA-256 `c821e6a4aa2e1544f50e59e2d2ca925a058a5ba66fba6b3ab628ebe9b5b9e035`）已发到 `Lanren152/Concat` 的 Release `v0.2.98`：`https://github.com/Lanren152/Concat/releases/download/v0.2.98/Concat-0.2.98.apk`；发布说明汇总 0.2.93–0.2.98，构建单测 82 项全过。源码与 Releases 现统一在 `Lanren152/Concat`：15 个 Release（v0.2.79–v0.2.92 与 v0.2.98）及其 APK 附件全部保留并可下载，原独立发布仓库已并入，文档内旧下载链接与 `scripts/publish-apk.sh` 默认目标同步更新。
 
 | 版本 | 内容 | 状态 |

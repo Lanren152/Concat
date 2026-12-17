@@ -166,6 +166,9 @@ fun CatalogueSheet(
     var category by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { catalogue.load() }
 
+    val filterIds = remember(state.packages) {
+        state.packages.filter { it.kind == "filter" && it.id !in DEDICATED_PANEL_PACKAGE_IDS }.map { it.id }.toSet()
+    }
     val offered = state.packages.filter { it.kind in kinds && it.id !in DEDICATED_PANEL_PACKAGE_IDS }
     val shown = offered.filter { pkg ->
         (category == null || pkg.category == category) &&
@@ -223,8 +226,13 @@ fun CatalogueSheet(
                         }
                         items(packages, key = { it.id }) { pkg ->
                             PackageTile(pkg, enabled = clip != null || shelf == Shelf.Transitions) {
-                                editor.applyPackage(pkg.kind, pkg.id, zhPackageName(pkg.id, pkg.name), activeScope)
-                                if (pkg.params.any { it.sliderable }) tab = 1
+                                editor.applyPackage(
+                                    pkg.kind,
+                                    pkg.id,
+                                    zhPackageName(pkg.id, pkg.name),
+                                    activeScope,
+                                    replaceFilterIds = if (pkg.kind == "filter") filterIds else emptySet(),
+                                )
                             }
                         }
                     }

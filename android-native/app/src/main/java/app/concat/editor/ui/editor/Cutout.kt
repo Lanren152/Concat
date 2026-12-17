@@ -414,7 +414,7 @@ fun CutoutSheet(
                 } else {
                     ActionRow(
                         buildList {
-                            if (clip.cutout != null) add(PanelAction(brushLabel(clip.cutout), onClick = onBrush))
+                            if (scope == ApplyScope.Clip && clip.cutout != null) add(PanelAction(brushLabel(clip.cutout), onClick = onBrush))
                             val start = if (clip.cutout == null) "开始抠像" else "重新分析"
                             add(
                                 PanelAction(
@@ -534,19 +534,9 @@ fun CutoutSheet(
                     }
                 }
                 "chroma" -> {
-                    SettingSwitchRow(
-                        title = "绿幕 / 蓝幕抠像",
-                        subtitle = null,
-                        checked = chromaLink != null,
-                        onToggle = {
-                            if (chromaLink != null) {
-                                editor.upsertEffectPackage(scope, "concat.chroma-key", "绿幕抠像", remove = true)
-                            } else {
-                                commitChroma()
-                            }
-                        },
-                    )
-                    if (chromaLink != null) {
+                    if (chromaLink == null) {
+                        SectionLabel("点底部按钮开启实时绿幕/蓝幕抠像。")
+                    } else {
                         ValueSlider("抠图强度", chromaStrength, 50f..200f, { "${it.roundToInt()}%" }, onChange = { chromaStrength = it }, onDone = ::commitChroma)
                         ValueSlider("暗部阴影容差", chromaShadows, 0f..90f, { "${it.roundToInt()}%" }, onChange = { chromaShadows = it }, onDone = ::commitChroma)
                         ValueSlider("去除绿边溢色", chromaSpill, 0f..100f, { "${it.roundToInt()}%" }, onChange = { chromaSpill = it }, onDone = ::commitChroma)
@@ -564,19 +554,9 @@ fun CutoutSheet(
                     }
                 }
                 else -> {
-                    SettingSwitchRow(
-                        title = "去除纯黑背景",
-                        subtitle = null,
-                        checked = blackLink != null,
-                        onToggle = {
-                            if (blackLink != null) {
-                                editor.upsertEffectPackage(scope, "concat.remove-black", "去黑底", remove = true)
-                            } else {
-                                commitBlack()
-                            }
-                        },
-                    )
-                    if (blackLink != null) {
+                    if (blackLink == null) {
+                        SectionLabel("点底部按钮去除画面纯黑背景。")
+                    } else {
                         ValueSlider("黑底阈值", blackLevel, 0f..50f, { "${it.roundToInt()}%" }, onChange = { blackLevel = it }, onDone = ::commitBlack)
                         ValueSlider("高光实体强度", blackStrength, 50f..400f, { "${it.roundToInt()}%" }, onChange = { blackStrength = it }, stepSize = 5f, onDone = ::commitBlack)
                     }

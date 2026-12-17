@@ -136,6 +136,8 @@ fun CutoutBrushDialog(
     var pendingRead by remember { mutableStateOf(false) }
     // The seed reading in flight, so "完成" can let it land first.
     var seedJob by remember { mutableStateOf<String?>(null) }
+    var touchedSmart by remember(clip.id) { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val picture by produceState<Bitmap?>(null, mediaPath, clip.kind, sourceAt) {
@@ -249,9 +251,9 @@ fun CutoutBrushDialog(
         return Offset((content.x - rect.left) / rect.width, (content.y - rect.top) / rect.height)
     }
 
-    // P0-5: Run full-clip tracking on any exit path (including back button) when smart strokes exist.
+    // Only re-run full-clip tracking when smart strokes actually changed during this session.
     fun finishAndDismiss() {
-        if (strokes.any { it.optString("tool").startsWith("smart") }) {
+        if (touchedSmart && strokes.any { it.optString("tool").startsWith("smart") }) {
             editor.readCutoutRegions(mediaPath, after = seedJob) { job -> cuts.adoptJob(editor, clip, job) }
         }
         onDismiss()
@@ -263,11 +265,19 @@ fun CutoutBrushDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("画笔修正", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = ConcatColors.fg)
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { if (strokes.isNotEmpty()) writeStrokes(strokes.dropLast(1)) }, enabled = strokes.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            if (strokes.isNotEmpty()) {
+                                if (strokes.last().optString("tool").startsWith("smart")) touchedSmart = true
+                                writeStrokes(strokes.dropLast(1))
+                            }
+                        },
+                        enabled = strokes.isNotEmpty(),
+                    ) {
                         Text("撤销")
                     }
                     if (strokes.isNotEmpty()) {
-                        TextButton(onClick = { writeStrokes(emptyList()) }) { Text("清除") }
+                        TextButton(onClick = { confirmClear = true }) { Text("清除") }
                     }
                     TextButton(onClick = ::finishAndDismiss) { Text("完成") }
                 }
@@ -346,6 +356,7 @@ fun CutoutBrushDialog(
                                             strokes = next
                                             editor.updateCutout(clip.id, cutoutWith(next))
                                             if (tool.startsWith("smart")) {
+                                                touchedSmart = true
                                                 if (busy) pendingRead = true else startSeedRead()
                                             }
                                         }
@@ -453,6 +464,24 @@ fun CutoutBrushDialog(
                 Spacer(Modifier.height(4.dp))
             }
         }
+    }
+    if (confirmClear) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("清除全部笔迹", color = ConcatColors.fgHot) },
+            text = { Text("清除已涂画的全部 ${strokes.size} 笔修正？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    if (strokes.any { it.optString("tool").startsWith("smart") }) touchedSmart = true
+                    writeStrokes(emptyList())
+                }) { Text("清除", color = ConcatColors.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("保留") }
+            },
+        )
     }
 }
 

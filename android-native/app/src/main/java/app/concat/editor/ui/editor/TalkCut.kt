@@ -118,9 +118,26 @@ data class TalkCutUi(
     val pauses: List<PauseMark> = emptyList(),
     val markedPauses: Set<Int> = emptySet(),
     val skippedClips: Int = 0,
+    val mutedSkipped: Int = 0,
+    /** Main-track clip fingerprint when sound/transcript results were computed. */
+    val resultSignature: String? = null,
+    val prevMarked: Set<Int>? = null,
+    val prevMarkedPauses: Set<Int>? = null,
     /** False when the transcript came from a sentence-only model (e.g. Qwen3-ASR) without exact word times. */
     val wordLevel: Boolean = true,
 )
+
+private fun mainTrackSignature(view: app.concat.editor.api.ProjectView?): String {
+    if (view == null) return ""
+    val clean = view.withoutSoundLayers()
+    val mainId = clean.tracks.getOrNull(mainTrackIndex(clean))?.id ?: return ""
+    return clean.clips
+        .filter { it.trackId == mainId && (it.kind == ClipKind.Video || it.kind == ClipKind.Image) }
+        .sortedBy { it.start }
+        .joinToString("|") {
+            "%s:%.3f:%.3f:%.3f:%d".format(it.id, it.start, it.duration, it.sourceStart, if (it.muted) 1 else 0)
+        }
+}
 
 /**
  * 剪口播: cutting the pauses, the breath and the stumbles out of someone
@@ -134,12 +151,47 @@ class TalkCutViewModel(application: Application, private val path: String) : And
     private val _ui = MutableStateFlow(TalkCutUi())
     val ui: StateFlow<TalkCutUi> = _ui
     private var job: Job? = null
+    private var previewJob: Job? = null
 
     fun setMode(mode: Int) = _ui.update { it.copy(mode = mode) }
 
+    fun stopPreview(editor: EditorViewModel? = null) {
+        val wasRunning = previewJob?.isActive == true
+        previewJob?.cancel()
+        previewJob = null
+        if (wasRunning) editor?.pause()
+    }
+
+    fun previewRange(editor: EditorViewModel, from: Double, to: Double) {
+        previewJob?.cancel()
+        val spanMs = ((to - from).coerceAtLeast(0.15) * 1000.0).toLong().coerceAtMost(30_000L)
+        editor.scrubTo(from, live = true)
+        editor.setPlayingSilent(true)
+        previewJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(spanMs)
+            editor.pause()
+            previewJob = null
+        }
+    }
+
+    /** Clears stale detection/transcript timestamps if the main track changed outside the panel. */
+    fun invalidateIfStale(currentSig: String, editor: EditorViewModel? = null): Boolean {
+        val saved = _ui.value.resultSignature ?: return false
+        if (saved == currentSig) return false
+        stopPreview(editor)
+        clearAfterCut()
+        editor?.say("时间轴已改动，请重新检测或转写。")
+        return true
+    }
+
+    override fun onCleared() {
+        previewJob?.cancel()
+        job?.cancel()
+    }
+
     // -- sound pauses --
 
-    fun setSoundWhole(whole: Boolean) = _ui.update { it.copy(soundWhole = whole, soundCuts = null, soundPicked = emptySet()) }
+    fun setSoundWhole(whole: Boolean) = _ui.update { it.copy(soundWhole = whole, whole = whole, soundCuts = null, soundPicked = emptySet(), resultSignature = if (it.step == TalkStep.Ready) it.resultSignature else null) }
     fun setSoundLevel(level: Int) = _ui.update { it.copy(soundLevel = level, soundCuts = null, soundPicked = emptySet()) }
     fun setSoundMinPause(seconds: Double) = _ui.update { it.copy(soundMinPause = seconds, soundCuts = null, soundPicked = emptySet()) }
     fun setSoundKeep(seconds: Double) = _ui.update { it.copy(soundKeep = seconds, soundCuts = null, soundPicked = emptySet()) }
@@ -175,14 +227,15 @@ class TalkCutViewModel(application: Application, private val path: String) : And
                 return@launch
             }
             val cuts = result.cuts.sortedBy { it.from }.map { it.from to it.to }
-            _ui.update { it.copy(soundBusy = false, soundCuts = cuts, soundPicked = cuts.indices.toSet()) }
+            val sig = mainTrackSignature(editor.ui.value.view)
+            _ui.update { it.copy(soundBusy = false, soundCuts = cuts, soundPicked = cuts.indices.toSet(), resultSignature = sig) }
             if (cuts.isEmpty()) editor.say("没有找到够长的停顿。")
         }
     }
 
     // -- transcript --
 
-    fun setWhole(whole: Boolean) = _ui.update { it.copy(whole = whole) }
+    fun setWhole(whole: Boolean) = _ui.update { it.copy(whole = whole, soundWhole = whole, soundCuts = null, soundPicked = emptySet()) }
     fun setModel(id: String) = _ui.update { it.copy(model = id, error = null) }
     fun dismissError() = _ui.update { it.copy(error = null) }
 
@@ -194,14 +247,21 @@ class TalkCutViewModel(application: Application, private val path: String) : And
         val mainId = view.tracks.getOrNull(mainTrackIndex(view))?.id ?: return
         val picked = view.clip(editor.ui.value.selected)
         val onlyClip = picked?.takeIf { it.kind == ClipKind.Video && it.trackId == mainId && it.duration > 0 }?.id
-        val clips = view.clips
-            .filter { it.trackId == mainId && it.kind == ClipKind.Video && !it.muted && it.duration > 0 }
+        val scopedVideos = view.clips
+            .filter { it.trackId == mainId && it.kind == ClipKind.Video && it.duration > 0 }
             .filter { now.whole || onlyClip == null || it.id == onlyClip }
             .sortedBy { it.start }
+        val mutedCount = scopedVideos.count { it.muted }
+        val clips = scopedVideos.filter { !it.muted }
         if (clips.isEmpty()) {
-            _ui.update { it.copy(error = "主轨上没有可以转写的画面片段。") }
+            _ui.update {
+                it.copy(
+                    error = if (mutedCount > 0) "主轨上的画面都已静音，请先取消静音再转写。" else "主轨上没有可以转写的画面片段。",
+                )
+            }
             return
         }
+        val sig = mainTrackSignature(editor.ui.value.view)
         job?.cancel()
         _ui.update {
             it.copy(
@@ -217,6 +277,8 @@ class TalkCutViewModel(application: Application, private val path: String) : And
                 pauses = emptyList(),
                 markedPauses = emptySet(),
                 skippedClips = 0,
+                mutedSkipped = mutedCount,
+                resultSignature = null,
             )
         }
         job = viewModelScope.launch(Dispatchers.IO) {
@@ -299,6 +361,7 @@ class TalkCutViewModel(application: Application, private val path: String) : And
                         wordLevel = wordLevel,
                         markedPauses = pauses.indices.toSet(),
                         skippedClips = skipped,
+                        resultSignature = sig,
                     )
                 }
             } catch (error: CancellationException) {
@@ -348,7 +411,17 @@ class TalkCutViewModel(application: Application, private val path: String) : And
         state.copy(markedPauses = if (all) emptySet() else state.pauses.indices.toSet())
     }
 
-    fun clearMarks() = _ui.update { it.copy(marked = emptySet(), markedPauses = emptySet()) }
+    fun clearMarks() = _ui.update {
+        if (it.marked.isEmpty() && it.markedPauses.isEmpty()) it
+        else it.copy(prevMarked = it.marked, prevMarkedPauses = it.markedPauses, marked = emptySet(), markedPauses = emptySet())
+    }
+
+    fun restoreMarks() = _ui.update {
+        val m = it.prevMarked
+        val p = it.prevMarkedPauses
+        if (m == null && p == null) it
+        else it.copy(marked = m ?: emptySet(), markedPauses = p ?: emptySet(), prevMarked = null, prevMarkedPauses = null)
+    }
 
     fun setMinPause(seconds: Double) = _ui.update { state ->
         if (state.words.isEmpty()) {
@@ -385,6 +458,10 @@ class TalkCutViewModel(application: Application, private val path: String) : And
             pauses = emptyList(),
             markedPauses = emptySet(),
             skippedClips = 0,
+            mutedSkipped = 0,
+            resultSignature = null,
+            prevMarked = null,
+            prevMarkedPauses = null,
         )
     }
 }
@@ -402,6 +479,12 @@ fun TalkCutSheet(
     val store = editor.models
     val models by store.state.collectAsStateWithLifecycle()
     val hasResults = (ui.mode == 0 && !ui.soundCuts.isNullOrEmpty()) || (ui.mode == 1 && ui.step == TalkStep.Ready)
+    val currentSig = remember(editorUi.view) { mainTrackSignature(editorUi.view) }
+    LaunchedEffect(currentSig, ui.resultSignature) {
+        if (ui.resultSignature != null && currentSig.isNotEmpty() && ui.resultSignature != currentSig) {
+            talk.invalidateIfStale(currentSig, editor)
+        }
+    }
     LaunchedEffect(hasResults) { if (hasResults) onExpand() }
     val view = editorUi.view?.withoutSoundLayers()
     val fps = view?.fps ?: 30.0
@@ -456,6 +539,8 @@ fun TalkCutSheet(
                                 AccentButton(
                                     if (cutting) "正在剪辑…" else "剪掉 ${pickedCuts.size} 段",
                                     onClick = {
+                                        if (talk.invalidateIfStale(currentSig, editor)) return@AccentButton
+                                        talk.stopPreview(editor)
                                         cutting = true
                                         val saved = pickedCuts.sumOf { it.second - it.first }
                                         editor.cutRanges(
@@ -500,8 +585,7 @@ fun TalkCutSheet(
                                 "试听第一处",
                                 onClick = {
                                     transcriptSpans.firstOrNull()?.let { first ->
-                                        editor.scrubTo(first.first)
-                                        if (!editor.ui.value.playing) editor.togglePlay()
+                                        talk.previewRange(editor, first.first, first.second)
                                     }
                                 },
                                 enabled = transcriptSpans.isNotEmpty() && !cutting,
@@ -510,6 +594,8 @@ fun TalkCutSheet(
                             AccentButton(
                                 if (cutting) "正在剪辑…" else "剪掉 ${transcriptSpans.size} 段",
                                 onClick = {
+                                    if (talk.invalidateIfStale(currentSig, editor)) return@AccentButton
+                                    talk.stopPreview(editor)
                                     cutting = true
                                     editor.cutRanges(
                                         "剪口播",
@@ -542,9 +628,9 @@ fun TalkCutSheet(
                     onSelect = talk::setMode,
                 )
                 when (ui.mode) {
-                    0 -> SoundPauses(talk, ui, onlyClip, fps)
+                    0 -> SoundPauses(talk, editor, ui, onlyClip, fps)
                     else -> TranscriptMode(
-                        talk, ui, onlyClip, fps,
+                        talk, editor, ui, onlyClip, fps,
                         orderedTranscribers, models.downloads, store::download,
                         transcriptSpans, transcriptSaved,
                     )
@@ -557,6 +643,7 @@ fun TalkCutSheet(
 @Composable
 private fun ColumnScope.SoundPauses(
     talk: TalkCutViewModel,
+    editor: EditorViewModel,
     ui: TalkCutUi,
     onlyClip: String?,
     fps: Double,
@@ -619,7 +706,11 @@ private fun ColumnScope.SoundPauses(
                 ) { Text("全不选", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
             }
             for ((index, cut) in cuts.withIndex()) {
-                CutRow(index, cut, index in ui.soundPicked, fps) { talk.toggleSoundCut(index) }
+                CutRow(
+                    index, cut, index in ui.soundPicked, fps,
+                    onToggle = { talk.toggleSoundCut(index) },
+                    onPreview = { talk.previewRange(editor, cut.first, cut.second) },
+                )
             }
         }
     }
@@ -659,29 +750,49 @@ private fun PickRow(label: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun CutRow(index: Int, cut: Pair<Double, Double>, on: Boolean, fps: Double, onToggle: () -> Unit) {
+private fun CutRow(
+    index: Int,
+    cut: Pair<Double, Double>,
+    on: Boolean,
+    fps: Double,
+    onToggle: () -> Unit,
+    onPreview: () -> Unit,
+) {
     val length = cut.second - cut.first
     val shape = RoundedCornerShape(10.dp)
     Row(
         Modifier.fillMaxWidth().clip(shape)
             .background(if (on) ConcatColors.dangerSoft else ConcatColors.controlWell)
             .border(1.dp, if (on) ConcatColors.danger.copy(alpha = 0.35f) else ConcatColors.line, shape)
-            .toggleable(value = on, role = Role.Checkbox, onValueChange = { onToggle() })
-            .semantics(mergeDescendants = true) {
-                contentDescription = "第 ${index + 1} 段停顿，${timecode(cut.first, fps)} 起，长 %.1f 秒".format(length)
-                stateDescription = if (on) "已勾选剪掉" else "保留"
-            }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        CheckMark(on)
-        Text(
-            "第 ${index + 1} 段 · ${timecode(cut.first, fps)} 起 · %.1f 秒".format(length),
-            color = ConcatColors.fg,
-            style = ConcatType.bodySmall,
-            modifier = Modifier.weight(1f).clearAndSetSemantics {},
-        )
+        Row(
+            Modifier.weight(1f)
+                .heightIn(min = 40.dp)
+                .toggleable(value = on, role = Role.Checkbox, onValueChange = { onToggle() })
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "第 ${index + 1} 段停顿，${timecode(cut.first, fps)} 起，长 %.1f 秒".format(length)
+                    stateDescription = if (on) "已勾选剪掉" else "保留"
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CheckMark(on)
+            Text(
+                "第 ${index + 1} 段 · ${timecode(cut.first, fps)} 起 · %.1f 秒".format(length),
+                color = ConcatColors.fg,
+                style = ConcatType.bodySmall,
+                modifier = Modifier.weight(1f).clearAndSetSemantics {},
+            )
+        }
+        TextButton(
+            onClick = onPreview,
+            modifier = Modifier.semantics { contentDescription = "试听第 ${index + 1} 段停顿" },
+        ) {
+            Text("试听", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {})
+        }
     }
 }
 
@@ -704,6 +815,7 @@ private fun CheckMark(on: Boolean) {
 @Composable
 private fun ColumnScope.TranscriptMode(
     talk: TalkCutViewModel,
+    editor: EditorViewModel,
     ui: TalkCutUi,
     onlyClip: String?,
     fps: Double,
@@ -786,8 +898,13 @@ private fun ColumnScope.TranscriptMode(
                     ToggleChip("重复 ${ui.repeat.size}", repeatOn, talk::toggleRepeat)
                 }
                 ToggleChip("停顿 ${ui.pauses.size}", pausesOn, talk::togglePauses)
+                val canRestore = ui.marked.isEmpty() && ui.markedPauses.isEmpty() && (ui.prevMarked != null || ui.prevMarkedPauses != null)
                 Box(Modifier.height(40.dp), contentAlignment = Alignment.Center) {
-                    TextButton(onClick = talk::clearMarks) { Text("全不选", style = ConcatType.caption) }
+                    if (canRestore) {
+                        TextButton(onClick = talk::restoreMarks) { Text("恢复勾选", style = ConcatType.caption) }
+                    } else {
+                        TextButton(onClick = talk::clearMarks) { Text("全不选", style = ConcatType.caption) }
+                    }
                 }
             }
             if (!ui.wordLevel) {
@@ -805,6 +922,7 @@ private fun ColumnScope.TranscriptMode(
                     ChoiceChips(TalkCut.KEEPS, ui.keep, { "$it 秒" }, talk::setKeep)
                 }
             }
+            if (ui.mutedSkipped > 0) SectionLabel("有 ${ui.mutedSkipped} 段静音画面已跳过，不参与转写。")
             if (ui.skippedClips > 0) SectionLabel("有 ${ui.skippedClips} 段带变速曲线的画面没有转写，已跳过。")
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
@@ -843,6 +961,10 @@ private fun ColumnScope.TranscriptMode(
                                 modifier = Modifier.clearAndSetSemantics {},
                             )
                             Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = { talk.previewRange(editor, line.start, line.end) },
+                                modifier = Modifier.semantics { contentDescription = "试听第 ${lineIndex + 1} 句" },
+                            ) { Text("试听", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
                             LineToggle(allMarked)
                         }
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
@@ -917,7 +1039,7 @@ private fun WordPiece(word: TalkWord, marked: Boolean, onToggle: () -> Unit) {
                 contentDescription = word.text.trim()
                 stateDescription = if (marked) "已勾选剪掉" else "保留"
             }
-            .padding(horizontal = 3.dp, vertical = 8.dp),
+            .padding(horizontal = 6.dp, vertical = 10.dp),
     ) {
         Text(
             word.text,

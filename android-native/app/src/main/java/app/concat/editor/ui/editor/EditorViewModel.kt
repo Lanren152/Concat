@@ -468,6 +468,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     fun pause() = setPlaying(false)
 
+    /** Plays or pauses without TalkBack announcements (used during voiceover and TalkCut audition). */
+    fun setPlayingSilent(playing: Boolean) = setPlaying(playing, announce = false)
+
     /**
      * Whether the phone would play the preview into silence: the media
      * stream muted, or its volume at zero. Screen readers that quiet media
@@ -1130,7 +1133,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * (`filters`). A transition is a clip of its own, centred on the cut
      * into the selected clip, or at the playhead with nothing selected.
      */
-    fun applyPackage(kind: String, packageId: String, name: String, scope: ApplyScope = ApplyScope.Clip) {
+    fun applyPackage(
+        kind: String,
+        packageId: String,
+        name: String,
+        scope: ApplyScope = ApplyScope.Clip,
+        replaceFilterIds: Set<String> = emptySet(),
+    ) {
         if (kind == "transition") {
             val clip = selectedClip()
             if (clip?.kind == ClipKind.Transition) {
@@ -1166,7 +1175,12 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             val links = if (kind == "audio") target.filters else target.videoEffects
             // Tapping a package already on the clip must not stack a second copy.
             if (links.any { it.id == packageId }) return@mapNotNull null
-            Commands.setChain(target.id, field, links.map { it.raw } + AppliedEffect.fresh(packageId))
+            val kept = if (kind == "filter" && replaceFilterIds.isNotEmpty()) {
+                links.filter { it.id !in replaceFilterIds }
+            } else {
+                links
+            }
+            Commands.setChain(target.id, field, kept.map { it.raw } + AppliedEffect.fresh(packageId))
         }
         if (commands.isEmpty()) {
             return say(if (scope == ApplyScope.Clip) "这个效果已经加过了。" else "这些片段都已经有这个效果了。")
@@ -1179,6 +1193,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     private val liveChains = Channel<Triple<String, String, List<JSONObject>>>(Channel.CONFLATED)
+    private val liveTexts = Channel<Pair<String, JSONObject>>(Channel.CONFLATED)
 
     init {
         viewModelScope.launch {
@@ -1197,6 +1212,28 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 }
             }
         }
+        viewModelScope.launch {
+            for ((clipId, style) in liveTexts) {
+                edits.withLock {
+                    try {
+                        val view = apply(Commands.updateClip(clipId, JSONObject().put("text", JSONObject(style.toString()))))
+                        withContext(Dispatchers.IO) { preview?.refresh() }
+                        _ui.update { it.copy(view = view) }
+                        scheduleAutoSave()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Log.w(TAG, "live text preview failed", error)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Sends a live text style preview for an existing title without showing a toast or closing the panel. */
+    fun previewText(clipId: String, style: JSONObject) {
+        if (style.optString("content").isBlank()) return
+        liveTexts.trySend(clipId to JSONObject(style.toString()))
     }
 
     /**
@@ -1249,6 +1286,43 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             Commands.setChain(clipId, field, chain.filterIndexed { i, _ -> i !in gone })
         }
         change("移除") { apply(if (commands.size == 1) commands[0] else Commands.batch(commands)) }
+    }
+
+    /** Removes all matching non-dedicated links across [scope] in a single undo step. */
+    fun removeLinksScoped(scope: ApplyScope, clipId: String, kinds: List<String>, packageIds: Set<String>, label: String) {
+        val audio = "audio" in kinds
+        val video = "effect" in kinds || "filter" in kinds
+        val targets = buildSet {
+            if (audio) addAll(scopedClips(scope, clipId, sound = true))
+            if (video) addAll(scopedClips(scope, clipId, sound = false))
+        }
+        if (targets.isEmpty() || packageIds.isEmpty()) return
+        val commands = mutableListOf<JSONObject>()
+        var clearedClips = 0
+        for (target in targets) {
+            var touched = false
+            if (audio) {
+                val kept = target.filters.filter { it.id !in packageIds }
+                if (kept.size != target.filters.size) {
+                    commands += Commands.setChain(target.id, "filters", kept.map { it.raw })
+                    touched = true
+                }
+            }
+            if (video) {
+                val kept = target.videoEffects.filter { it.id !in packageIds }
+                if (kept.size != target.videoEffects.size) {
+                    commands += Commands.setChain(target.id, "videoEffects", kept.map { it.raw })
+                    touched = true
+                }
+            }
+            if (touched) clearedClips++
+        }
+        if (commands.isEmpty()) return
+        change("清除$label") {
+            val view = apply(if (commands.size == 1) commands[0] else Commands.batch(commands))
+            if (scope != ApplyScope.Clip) say("已清除${scope.spoken}里 $clearedClips 段的$label。")
+            view
+        }
     }
 
     /**

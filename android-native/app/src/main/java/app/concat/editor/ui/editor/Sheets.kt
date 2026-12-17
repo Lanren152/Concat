@@ -111,7 +111,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
     val summaryLine = if (audioOnly) {
         val dur = view?.duration ?: 0.0
         buildString {
-            append("M4A 音频（AAC） · 保存到 Music/Concat")
+            append("M4A 音频（AAC）")
             if (dur > 0.05) append(" · 时长 ").append(shortTimecode(dur))
         }
     } else {
@@ -148,6 +148,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         if (needs) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else model.export(preset, options)
     }
+    var confirmCancel by remember { mutableStateOf(false) }
     val close = {
         model.exports.dismiss()
         onDismiss()
@@ -174,7 +175,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                     )
                 }
                 is ExportState.Running -> {
-                    GhostButton("取消导出", onClick = model.exports::cancel, modifier = Modifier.fillMaxWidth())
+                    GhostButton("取消导出", onClick = { confirmCancel = true }, modifier = Modifier.fillMaxWidth())
                 }
                 is ExportState.Done -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -255,9 +256,10 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         }
                     }
                     SectionLabel("视频编码")
+                    val codecOptions = listOf("h264" to "H.264", "hevc" to "HEVC", "av1" to "AV1")
                     SegmentedControl(
-                        options = listOf("h264" to "H.264", "hevc" to "HEVC", "av1" to "AV1"),
-                        selected = listOf("h264" to "H.264", "hevc" to "HEVC", "av1" to "AV1").first { it.first == codec },
+                        options = codecOptions,
+                        selected = codecOptions.firstOrNull { it.first == codec } ?: codecOptions.first(),
                         label = { it.second },
                         onSelect = { (id, _) ->
                             codec = id
@@ -266,9 +268,10 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         },
                     )
                     SectionLabel("帧率")
+                    val fpsOptions = listOf<Pair<Int?, String>>(null to "保持原帧率", 30 to "30 fps", 60 to "60 fps")
                     SegmentedControl(
-                        options = listOf<Pair<Int?, String>>(null to "保持原帧率", 30 to "30 fps", 60 to "60 fps"),
-                        selected = listOf<Pair<Int?, String>>(null to "保持原帧率", 30 to "30 fps", 60 to "60 fps").first { it.first == fps },
+                        options = fpsOptions,
+                        selected = fpsOptions.firstOrNull { it.first == fps } ?: fpsOptions.first(),
                         label = { it.second },
                         onSelect = { (value, _) ->
                             fps = value
@@ -342,5 +345,22 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                 if (!now.cancelled) Text(now.message, style = ConcatType.bodySmall, color = ConcatColors.warn)
             }
         }
+    }
+    if (confirmCancel) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmCancel = false },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("取消导出", style = ConcatType.title, color = ConcatColors.fgHot) },
+            text = { Text("当前导出正在进行中，确定要取消吗？") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmCancel = false
+                    model.exports.cancel()
+                }) { Text("取消导出", color = ConcatColors.danger) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmCancel = false }) { Text("继续导出") }
+            },
+        )
     }
 }

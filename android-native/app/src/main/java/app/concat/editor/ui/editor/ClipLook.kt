@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import app.concat.editor.api.Clip
 import app.concat.editor.ui.components.ApplyScope
 import app.concat.editor.ui.components.ChoiceChip
+import app.concat.editor.ui.components.GhostButton
 import app.concat.editor.ui.components.OptionRow
 import app.concat.editor.ui.components.PanelLabel
 import app.concat.editor.ui.components.ScopePicker
@@ -71,16 +72,21 @@ fun CropPanel(clip: Clip, onApply: (ApplyScope, JSONObject) -> Unit, onClose: ()
     fun percent(value: Float) = "${(value * 100).toInt()}%"
     // Each side may take what its opposite leaves, less a tenth of the picture.
     fun room(opposite: Float) = 0f..(0.9f - opposite).coerceAtLeast(0f)
+    val hasCrop = left > 0f || top > 0f || right > 0f || bottom > 0f
     ToolPanel(
         "画面裁剪",
         onClose = onClose,
         scope = "作用于：${scope.spoken}的画面",
-        actions = {
-            ChoiceChip("重置", false, onClick = {
-                left = 0f; top = 0f; right = 0f; bottom = 0f
-                send()
-            }, action = true)
-        },
+        footer = if (hasCrop || scope != ApplyScope.Clip) ({
+            GhostButton(
+                "重置裁剪",
+                onClick = {
+                    left = 0f; top = 0f; right = 0f; bottom = 0f
+                    send()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }) else null,
     ) {
         ScopePicker(scope) { scope = it }
         ValueSlider("左", left, room(right), ::percent, onChange = { left = it }, onDone = ::send)
@@ -159,7 +165,34 @@ fun MaskPanel(
         onApply(JSONObject().put("masks", out))
     }
     fun percent(value: Float) = "${(value * 100).toInt()}%"
-    ToolPanel("画面蒙版", onClose = onClose) {
+    ToolPanel(
+        "画面蒙版",
+        onClose = onClose,
+        footer = if (shape != null) ({
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                GhostButton(
+                    "重置本层",
+                    onClick = {
+                        x = 0f; y = 0f; scale = 1f; rotation = 0f
+                        feather = 0f; expand = 0f; opacity = 1f
+                        invert = false; mode = "add"
+                        send()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                GhostButton(
+                    "删除本层",
+                    onClick = {
+                        val out = org.json.JSONArray()
+                        masks.forEachIndexed { i, m -> if (i != index) out.put(m) }
+                        if (out.length() > 0) onLayer((index - 1).coerceAtLeast(0)) else onLayer(0)
+                        onApply(JSONObject().put("masks", out))
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }) else null,
+    ) {
         if (masks.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 for (i in masks.indices) ChoiceChip("第 ${i + 1} 层", i == index, onClick = { onLayer(i) })

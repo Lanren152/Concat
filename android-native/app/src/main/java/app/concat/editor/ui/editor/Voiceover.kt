@@ -5,7 +5,9 @@ package app.concat.editor.ui.editor
 
 import android.Manifest
 import android.app.Application
+import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
@@ -60,6 +62,7 @@ import app.concat.editor.concat
 import app.concat.editor.ui.components.AccentButton
 import app.concat.editor.ui.components.DangerButton
 import app.concat.editor.ui.components.GhostButton
+import app.concat.editor.ui.components.SettingSwitchRow
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.theme.ConcatColors
 import app.concat.editor.ui.theme.ConcatType
@@ -78,7 +81,11 @@ sealed interface VoiceoverState {
     data class Recording(val elapsed: Double, val level: Float) : VoiceoverState
 }
 
-data class VoiceoverUi(val state: VoiceoverState = VoiceoverState.Idle, val error: String? = null)
+data class VoiceoverUi(
+    val state: VoiceoverState = VoiceoverState.Idle,
+    val error: String? = null,
+    val playMuted: Boolean = true,
+)
 
 /**
  * A voiceover from the microphone: a count-in of 3-2-1, then AAC in an
@@ -94,11 +101,40 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
     private var file: File? = null
     private var at = 0.0
     private var session: Job? = null
+    private var editorRef: EditorViewModel? = null
+    private var mutedByUs = false
+    private var playingByUs = false
+
+    fun togglePlayMuted() = _ui.update { it.copy(playMuted = !it.playMuted) }
+
+    private fun muteMedia() {
+        val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (!am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                mutedByUs = true
+            }
+        }
+    }
+
+    private fun restoreMedia() {
+        if (playingByUs) {
+            playingByUs = false
+            editorRef?.pause()
+        }
+        if (mutedByUs) {
+            mutedByUs = false
+            val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            runCatching { am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) }
+        }
+    }
 
     fun start(editor: EditorViewModel) {
         if (session?.isActive == true) return
+        editorRef = editor
         editor.pause()
         at = editor.playhead.value
+        val followSilent = _ui.value.playMuted
         session = viewModelScope.launch {
             for (n in 3 downTo 1) {
                 _ui.update { it.copy(state = VoiceoverState.CountIn(n), error = null) }
@@ -119,11 +155,16 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             } catch (error: Exception) {
                 Log.e(TAG, "录音器无法启动", error)
-                _ui.update { VoiceoverUi(error = "麦克风无法启动。") }
+                _ui.update { it.copy(state = VoiceoverState.Idle, error = "麦克风无法启动。") }
                 return@launch
             }
             recorder = made
             file = target
+            if (followSilent) {
+                muteMedia()
+                playingByUs = true
+                editor.setPlayingSilent(true)
+            }
             val began = SystemClock.elapsedRealtime()
             while (recorder === made) {
                 val level = try {
@@ -154,6 +195,7 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
     private fun finish(): File? {
         session?.cancel()
         session = null
+        restoreMedia()
         val made = recorder
         recorder = null
         val take = file
@@ -265,6 +307,12 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
             }
             when (val state = ui.state) {
                 VoiceoverState.Idle -> {
+                    SettingSwitchRow(
+                        title = "录音时静音播放画面",
+                        subtitle = null,
+                        checked = ui.playMuted,
+                        onToggle = voiceover::togglePlayMuted,
+                    )
                     Button(
                         onClick = ::begin,
                         shape = CircleShape,

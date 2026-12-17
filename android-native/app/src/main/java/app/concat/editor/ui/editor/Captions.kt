@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -376,6 +377,13 @@ class CaptionsViewModel(application: Application, private val path: String) : An
         })
     }
 
+    fun deleteSegment(index: Int) = _ui.update { ui ->
+        if (index !in ui.segments.indices) return@update ui
+        val next = ui.segments.toMutableList().apply { removeAt(index) }
+        if (next.isEmpty()) ui.copy(step = CaptionsStep.Setup, segments = emptyList())
+        else ui.copy(segments = next)
+    }
+
     fun discard() = _ui.update { it.copy(step = CaptionsStep.Setup, segments = emptyList()) }
 
     /** The words, as corrected, over their clip as titles. */
@@ -394,6 +402,8 @@ class CaptionsViewModel(application: Application, private val path: String) : An
 @Composable
 fun CaptionTextPanel(clip: Clip, onSave: (String) -> Unit, onClose: () -> Unit) {
     var text by remember(clip.id) { mutableStateOf(clip.text?.optString("content") ?: clip.name) }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(clip.id) { runCatching { focus.requestFocus() } }
     ToolPanel(
         "改这句文字",
         onClose = onClose,
@@ -408,7 +418,7 @@ fun CaptionTextPanel(clip: Clip, onSave: (String) -> Unit, onClose: () -> Unit) 
         OutlinedTextField(
             value = text,
             onValueChange = { text = it },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus),
             label = { Text("这一句的文字") },
             minLines = 2,
             maxLines = 5,
@@ -462,6 +472,8 @@ fun CaptionsSheet(
     var replacing by remember { mutableStateOf(false) }
     var runsFor by remember { mutableStateOf<String?>(null) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var confirmRereadCloud by remember { mutableStateOf(false) }
     var find by remember { mutableStateOf("") }
     var replacement by remember { mutableStateOf("") }
     val context = LocalContext.current
@@ -613,7 +625,7 @@ fun CaptionsSheet(
             })
             ui.step == CaptionsStep.Review -> ({
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    GhostButton("丢弃", onClick = captions::discard, modifier = Modifier.weight(0.8f))
+                    GhostButton("丢弃", onClick = { confirmDiscard = true }, modifier = Modifier.weight(0.8f))
                     AccentButton(
                         "放入字幕轨",
                         onClick = { captions.place(editor) { activeTab = "list" } },
@@ -688,7 +700,10 @@ fun CaptionsSheet(
                                 },
                                 onClearHighlights = { editor.clearCaptionHighlights() },
                                 staleCount = stale.size,
-                                onRereadStale = { speech.rereadStale(editor, stale.map { it.id }) },
+                                onRereadStale = {
+                                    if (stale.any { links[it.id]?.source == "cloud" }) confirmRereadCloud = true
+                                    else speech.rereadStale(editor, stale.map { it.id })
+                                },
                             )
                         }
                         "list" -> {
@@ -855,6 +870,10 @@ fun CaptionsSheet(
                                             modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 行：并到上一行" },
                                         ) { Text("并到上一行", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
                                     }
+                                    TextButton(
+                                        onClick = { captions.deleteSegment(index) },
+                                        modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 行：删除" },
+                                    ) { Text("删除", color = ConcatColors.danger, style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
                                 }
                             }
                         }
@@ -869,6 +888,7 @@ fun CaptionsSheet(
             val targetText = if (editing == id && draft.isNotBlank()) draft.trim() else clip.text?.optString("content").orEmpty()
             CaptionRunDialog(
                 content = targetText,
+                existingRuns = clip.text?.optJSONArray("runs"),
                 onApply = { runs ->
                     if (editing == id && draft.isNotBlank() && draft.trim() != clip.text?.optString("content")) {
                         editor.setCaptionText(clip.id, draft.trim())
@@ -893,6 +913,37 @@ fun CaptionsSheet(
                 }) { Text("删除", color = ConcatColors.danger) }
             },
             dismissButton = { TextButton(onClick = { confirmDeleteAll = false }) { Text("取消") } },
+        )
+    }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("丢弃识别结果", style = ConcatType.title, color = ConcatColors.fgHot) },
+            text = { Text("丢弃刚识别出的 ${ui.segments.size} 行字幕？丢弃后需要重新识别。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDiscard = false
+                    captions.discard()
+                }) { Text("丢弃", color = ConcatColors.danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("继续核对") } },
+        )
+    }
+    if (confirmRereadCloud) {
+        val cloudCount = stale.count { links[it.id]?.source == "cloud" }
+        AlertDialog(
+            onDismissRequest = { confirmRereadCloud = false },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("重读改过的字幕", style = ConcatType.title, color = ConcatColors.fgHot) },
+            text = { Text("共 ${stale.size} 句，其中 $cloudCount 句使用云端语音（按字符计费）。开始重读吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRereadCloud = false
+                    speech.rereadStale(editor, stale.map { it.id })
+                }) { Text("开始重读", color = ConcatColors.accent) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRereadCloud = false }) { Text("取消") } },
         )
     }
 }
@@ -1078,10 +1129,12 @@ private fun ColumnScope.CaptionList(
                     }
                 }
                 if (editing == clip.id) {
+                    val editFocus = remember(clip.id) { androidx.compose.ui.focus.FocusRequester() }
+                    LaunchedEffect(clip.id) { runCatching { editFocus.requestFocus() } }
                     OutlinedTextField(
                         value = draft,
                         onValueChange = onDraft,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(editFocus),
                         maxLines = 3,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     )
@@ -1258,6 +1311,7 @@ fun CaptionRunDialog(
     onApply: (JSONArray) -> Unit,
     onDismiss: () -> Unit,
     title: String = "局部强调",
+    existingRuns: JSONArray? = null,
 ) {
     var from by remember(content) { mutableIntStateOf(-1) }
     var to by remember(content) { mutableIntStateOf(-1) }
@@ -1267,7 +1321,8 @@ fun CaptionRunDialog(
     val last = if (from < 0) -1 else maxOf(from, if (to >= 0) to else from)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        containerColor = ConcatColors.dialogSurface,
+        title = { Text(title, color = ConcatColors.fgHot) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SectionLabel("点第一个字和最后一个字，选中要强调的一段。")
@@ -1342,9 +1397,26 @@ fun CaptionRunDialog(
             TextButton(
                 onClick = {
                     if (first >= 0) {
-                        val run = JSONObject().put("start", first).put("end", last + 1).put("color", colour)
+                        val newStart = first
+                        val newEnd = last + 1
+                        val run = JSONObject().put("start", newStart).put("end", newEnd).put("color", colour)
                         if (bold) run.put("fontWeight", 700.0)
-                        onApply(JSONArray().put(run))
+                        val merged = mutableListOf<JSONObject>()
+                        if (existingRuns != null) {
+                            for (i in 0 until existingRuns.length()) {
+                                val old = existingRuns.optJSONObject(i) ?: continue
+                                val os = old.optInt("start", -1)
+                                val oe = old.optInt("end", -1)
+                                if (os >= 0 && oe > os && (oe <= newStart || os >= newEnd)) {
+                                    merged += JSONObject(old.toString())
+                                }
+                            }
+                        }
+                        merged += run
+                        merged.sortBy { it.optInt("start", 0) }
+                        val out = JSONArray()
+                        merged.forEach { out.put(it) }
+                        onApply(out)
                     }
                 },
                 enabled = first >= 0,
@@ -1411,7 +1483,7 @@ private fun ColumnScope.CaptionTidy(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("批量高亮重点（F-W9）", style = ConcatType.body.copy(fontWeight = FontWeight.Medium), color = ConcatColors.fgHot)
+                Text("批量高亮重点", style = ConcatType.body.copy(fontWeight = FontWeight.Medium), color = ConcatColors.fgHot)
                 OutlinedTextField(
                     value = keywordText,
                     onValueChange = { keywordText = it },
@@ -1505,6 +1577,9 @@ private fun TidyRow(title: String, hint: String, onClick: () -> Unit) {
 @Composable
 fun FontPickerDialog(families: List<String>, selected: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    LaunchedEffect(families.isNotEmpty()) { if (families.isNotEmpty()) runCatching { focus.requestFocus() } }
     val shown = remember(families, query) {
         if (query.isBlank()) families
         else families.filter { it.contains(query.trim(), ignoreCase = true) }
@@ -1525,9 +1600,20 @@ fun FontPickerDialog(families: List<String>, selected: String, onPick: (String) 
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     singleLine = true,
                     placeholder = { Text("搜索字体名称") },
+                    trailingIcon = if (query.isNotEmpty()) ({
+                        app.concat.editor.ui.components.IconAction(
+                            ConcatIcons.Close,
+                            "清空搜索",
+                            { query = "" },
+                            size = 18.dp,
+                            box = 44.dp,
+                        )
+                    }) else null,
+                    keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { keyboard?.hide() }),
                 )
                 if (shown.isEmpty()) {
                     Text("没有匹配 \"$query\" 的字体。", color = ConcatColors.fgMuted, style = ConcatType.bodySmall)

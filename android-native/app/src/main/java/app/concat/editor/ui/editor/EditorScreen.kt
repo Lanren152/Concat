@@ -172,6 +172,13 @@ private val CLIP_PANELS = setOf(
     Panel.Markers,
 )
 
+/** Visual parameter panels that need the preview on the selected clip so slider changes show at once. */
+private val VISUAL_FOCUS_PANELS = setOf(
+    Panel.Beauty, Panel.ColorAdjust, Panel.Transform, Panel.Crop, Panel.Mask, Panel.Cutout,
+    Panel.Animation, Panel.Effects, Panel.Enhance, Panel.Blend, Panel.Stabilize, Panel.Keyframes,
+    Panel.TextEdit, Panel.CaptionText,
+)
+
 /** The panels long enough to earn the expand control; the rest stay docked. */
 private val EXPANDABLE_PANELS = setOf(
     Panel.Captions, Panel.Speech, Panel.TextNew, Panel.TextEdit, Panel.Mask, Panel.Cutout, Panel.ColorAdjust,
@@ -414,6 +421,7 @@ fun EditorScreen(
                 } else {
                     if (panel == Panel.Speech) speech.detach()
                     if (panel == Panel.Voiceover) voiceover.discard()
+                    if (panel == Panel.TalkCut) talkcut.stopPreview(model)
                     panel = null
                     speechAuto = false
                 }
@@ -521,7 +529,11 @@ fun EditorScreen(
             runCatching { localView.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED) }
         }
     }
-    val closePanel: () -> Unit = { panel = null; speechAuto = false }
+    val closePanel: () -> Unit = {
+        if (panel == Panel.TalkCut) talkcut.stopPreview(model)
+        panel = null
+        speechAuto = false
+    }
     val panelContent: @Composable (Panel?) -> Unit = { which ->
         when (which) {
             Panel.Speed -> selected?.let { clip -> SpeedPanel(clip, { s, k -> model.setSpeed(s, k) }, model::setSpeedCurve, closePanel) }
@@ -639,6 +651,7 @@ fun EditorScreen(
                     { style -> model.saveText(clip.id, style) },
                     closePanel,
                     loadFamilies = model::fontFamilies,
+                    onPreview = { style -> model.previewText(clip.id, style) },
                 )
             }
             Panel.CaptionText -> selected?.let { clip ->
@@ -1098,7 +1111,16 @@ fun EditorScreen(
                         actions = ToolActions(
                             openPanel = {
                                 if (it == Panel.Mask) maskLayer = 0
-                                panel = if (panel == it) null else it
+                                val opening = panel != it
+                                if (opening && it in VISUAL_FOCUS_PANELS) {
+                                    selected?.let { clip ->
+                                        val at = model.playhead.value
+                                        if (at < clip.start - 1e-3 || at >= clip.end - 1e-3) {
+                                            model.scrubTo(clip.start)
+                                        }
+                                    }
+                                }
+                                panel = if (opening) it else null
                             },
                             openTalkCut = { fromClip ->
                                 talkCutFromClip = fromClip
