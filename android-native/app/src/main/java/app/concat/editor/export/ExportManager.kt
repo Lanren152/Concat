@@ -140,7 +140,7 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
         val audioOnly = options.audioOnly
         val (w, h) = if (audioOnly) sized(width, height, 240) else sized(width, height, preset.shortSide)
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val safe = title.replace(Regex("[^A-Za-z0-9 _-]"), "_").ifBlank { "Concat" }
+        val safe = title.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().trim('.').ifBlank { "Concat" }
         val output = File(dir, "$safe-${System.currentTimeMillis()}.mp4")
         return try {
             val job = api.exportRun(

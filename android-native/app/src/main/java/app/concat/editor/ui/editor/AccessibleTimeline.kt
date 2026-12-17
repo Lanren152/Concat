@@ -159,7 +159,7 @@ fun AccessibleTimeline(
                 0f..total.toFloat(),
                 { "${spokenSeconds(it.toDouble())}，全长 ${spokenSeconds(view.duration)}" },
                 onChange = { onScrub(it.toDouble()) },
-                stepSize = 1f,
+                stepSize = 0.5f,
                 modifier = Modifier.weight(1f),
             )
         }

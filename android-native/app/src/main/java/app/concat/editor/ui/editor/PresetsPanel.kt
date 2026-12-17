@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -41,6 +43,7 @@ import app.concat.editor.ui.theme.Spacing
  * their sounds, and the sounds on their own. Picking one puts it in the
  * timeline at the playhead; the panel stays open for the next one.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PresetsPanel(
     onPicture: (Preset) -> Unit,
@@ -56,7 +59,11 @@ fun PresetsPanel(
     ) {
         SectionLabel("纯色画面")
         PanelLabel("时长 5 秒起，放进后可拉长。")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
             for (solid in Presets.solids) {
                 ChoiceChip(solid.title, selected = false, onClick = { onSolid(solid.hex) })
             }

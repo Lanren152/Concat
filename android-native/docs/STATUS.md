@@ -61,6 +61,10 @@
   - `ProjectsScreen.kt` / `MainActivity.kt` 复制项目改中文「 副本」并防中文目录名撞车；模板列表含占位槽直接标明并置灰套用；首页「文字朗读」新建的空白项目未编辑直接退出时自动清理；首页搜索框补清空按钮与 44dp 高度；
   - `EditorScreen.kt` 顶栏 `BackgroundTaskBar` 取消导出补二次确认；撤销/还原按钮读屏携带具体步骤名；导入弹窗进度条清语义；`RenameDialog` / `SaveTemplateDialog` 补自动入焦与回车提交；`InlineTextEditor` 补显式取消按钮且点击暗背景不再误保存；
   - `SettingsScreen.kt` MiMo API Key 补明文切换、清除确认并在编辑/保存/清除时清掉旧测试提示；存储管理按钮改 `FlowRow` 换行防挤并显示真实项目名；`ModelRow` 进度条清语义并补「解压中」态。
+- **边角细节 3 处收口（2026-12-17）**：
+  - `ExportManager.kt` 导出文件名保留中文（仅替换系统非法字符 `\ / : * ? " < > |` 与控制字符）；
+  - `AccessibleTimeline.kt` 列表时间轴「播放位置」滑块步长细化为 `0.5f`（半秒）；
+  - `PresetsPanel.kt` 内置纯色画面胶囊改用 `FlowRow` 自动换行，小屏与大字号下不挤变形。
 - **GitHub 发布（2026-12-17）**：版本号已升到 0.2.98 并重编引擎与 APK；最新 Debug APK（277,661,499 字节 / 约 264.8 MB，versionName 0.2.98，versionCode 16777826，SHA-256 `c821e6a4aa2e1544f50e59e2d2ca925a058a5ba66fba6b3ab628ebe9b5b9e035`）已发到 `Lanren152/Concat` 的 Release `v0.2.98`：`https://github.com/Lanren152/Concat/releases/download/v0.2.98/Concat-0.2.98.apk`；发布说明汇总 0.2.93–0.2.98，构建单测 82 项全过。源码与 Releases 现统一在 `Lanren152/Concat`：15 个 Release（v0.2.79–v0.2.92 与 v0.2.98）及其 APK 附件全部保留并可下载，原独立发布仓库已并入，文档内旧下载链接与 `scripts/publish-apk.sh` 默认目标同步更新。
 
 | 版本 | 内容 | 状态 |
