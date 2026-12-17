@@ -78,9 +78,18 @@ fn reply_schema(method: &str, generator: &mut SchemaGenerator) -> Option<Value> 
         | "captions.place"
         | "clips.freeze"
         | "clips.replace"
-        | "clips.useReversed" => of::<EditorView>(generator),
-        "project.close" | "project.save" | "export.cancel" | "captions.cancel"
-        | "models.delete" | "speech.cancel" | "reverse.cancel" => of::<Done>(generator),
+        | "clips.useReversed"
+        | "clips.useEnhanced" => of::<EditorView>(generator),
+        "project.close"
+        | "project.save"
+        | "project.ensureProxies"
+        | "export.cancel"
+        | "captions.cancel"
+        | "models.delete"
+        | "speech.cancel"
+        | "reverse.cancel"
+        | "voice.cancel"
+        | "enhance.cancel" => of::<Done>(generator),
         "project.list" => of::<Vec<ProjectInfo>>(generator),
         "project.document" => json!({
             "type": "object",
@@ -96,7 +105,9 @@ fn reply_schema(method: &str, generator: &mut SchemaGenerator) -> Option<Value> 
         | "captions.transcribe"
         | "models.download"
         | "speech.speak"
-        | "clips.reverse" => of::<Started>(generator),
+        | "clips.reverse"
+        | "voice.isolate"
+        | "clips.enhance" => of::<Started>(generator),
         "models.list" => of::<ModelsInfo>(generator),
         "shapes.list" => of::<Vec<ShapeCard>>(generator),
         "clips.bounds" => of::<Vec<ClipBounds>>(generator),

@@ -14,7 +14,8 @@ concat-export.workspace = true
 concat-host.workspace = true
 # Transcription, for captions.transcribe: whisper.cpp, run on the
 # scheduler's background lane like the window's Captions sheet.
-concat-speech.workspace = true
+concat-speech = { path = "../concat-speech", default-features = false }
+concat-vision = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 # The frame method hands back a PNG: the one picture format every
@@ -25,11 +26,15 @@ base64 = "0.22"
 schemars = { workspace = true, optional = true }
 
 [features]
+default = ["whisper"]
+whisper = ["concat-speech/whisper"]
 # A JSON Schema for every request, generated from the types and their doc
 # comments: what concat-mcp gives an agent for each tool's arguments.
 schema = ["dep:schemars", "concat-host/schema"]
 # Beat This! small0 beat detection for `media.beats`.
 beats = ["concat-speech/beats"]
+# Voice / vocal stem separation for `voice.isolate`.
+isolate = ["concat-speech/isolate", "dep:concat-vision"]
 
 [dev-dependencies]
 tempfile = "3"

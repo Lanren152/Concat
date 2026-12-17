@@ -270,6 +270,10 @@ pub struct Api {
     speech: Arc<concat_speech::Speech>,
     /// The one-at-a-time slot reversed copies are written through.
     reversers: Arc<concat_host::Reversers>,
+    /// The one-at-a-time slot AI enhance runs through.
+    enhancers: Arc<concat_host::Enhancers>,
+    /// The one-at-a-time slot voice isolation runs through.
+    voice_gate: Arc<concat_host::SingleFlight>,
 }
 
 /// A way to stop the jobs of one [`Api`] from any thread, without waiting
@@ -280,6 +284,8 @@ pub struct Stopper {
     book: Arc<job::Book>,
     cutouts: Arc<Cutouts>,
     brushes: Arc<concat_host::Brushes>,
+    enhancers: Arc<concat_host::Enhancers>,
+    voice_gate: Arc<concat_host::SingleFlight>,
 }
 
 impl Stopper {
@@ -301,6 +307,8 @@ impl Stopper {
             // reads on its own slot and is stopped here too.
             self.cutouts.cancel();
             self.brushes.cancel();
+            self.enhancers.cancel();
+            self.voice_gate.cancel();
         }
         running
     }
@@ -331,6 +339,8 @@ impl Api {
             titles: Titles::new(&dirs),
             cutouts: Arc::new(Cutouts::new(&dirs.data)),
             brushes: Arc::new(concat_host::Brushes::new(&dirs.data)),
+            enhancers: Arc::new(concat_host::Enhancers::new(&dirs.data)),
+            voice_gate: Arc::new(concat_host::SingleFlight::new()),
             stabilizers: Arc::new(Stabilizers::new()),
             monitor: Monitor::new(),
             exporter: Exporter::new(),
@@ -368,6 +378,8 @@ impl Api {
             book: Arc::clone(&self.book),
             cutouts: Arc::clone(&self.cutouts),
             brushes: Arc::clone(&self.brushes),
+            enhancers: Arc::clone(&self.enhancers),
+            voice_gate: Arc::clone(&self.voice_gate),
         }
     }
 
@@ -692,6 +704,37 @@ impl Api {
             } => view(self.use_reversed(&path, &clip_id, &file, source_start, covered)?),
             Request::ReverseCancel { job } => {
                 self.cancel_reverse(&job)?;
+                Ok(Reply::Done(Done {}))
+            }
+            Request::ProjectEnsureProxies { path } => {
+                self.ensure_proxies(&path)?;
+                Ok(Reply::Done(Done {}))
+            }
+            Request::VoiceIsolate {
+                path,
+                clip_id,
+                kind,
+            } => Ok(Reply::Started(self.isolate_voice(&path, &clip_id, &kind)?)),
+            Request::VoiceCancel { job } => {
+                self.cancel_voice(&job)?;
+                Ok(Reply::Done(Done {}))
+            }
+            Request::ClipsEnhance {
+                path,
+                clip_id,
+                scale,
+                strength,
+            } => Ok(Reply::Started(
+                self.enhance_clip(&path, &clip_id, scale, strength)?,
+            )),
+            Request::ClipsUseEnhanced {
+                path,
+                clip_id,
+                file,
+                copy_start,
+            } => view(self.use_enhanced(&path, &clip_id, &file, copy_start)?),
+            Request::EnhanceCancel { job } => {
+                self.cancel_enhance(&job)?;
                 Ok(Reply::Done(Done {}))
             }
             Request::ExportCancel { job } => {
@@ -2163,6 +2206,367 @@ impl Api {
             ));
         }
         self.reversers.cancel();
+        Ok(())
+    }
+
+    /// [`Request::ProjectEnsureProxies`]: queues background intra-frame proxies
+    /// for all video items in the open project.
+    fn ensure_proxies(&self, path: &str) -> Result<(), ApiError> {
+        let session = self.session(path)?;
+        let project = Path::new(session.path());
+        for (_, item) in session.document().media.iter() {
+            if item.kind != dm::MediaKind::Video || item.placeholder || item.path.is_empty() {
+                continue;
+            }
+            let Some(size) = item.size else {
+                continue;
+            };
+            let range = item.range.as_ref().and_then(concat_export::engine_range);
+            let hdr = matches!(item.color, dm::ColorSpace::Hlg | dm::ColorSpace::Pq);
+            concat_host::proxy::ensure(
+                project,
+                &item.path,
+                size.width.get(),
+                size.height.get(),
+                range,
+                hdr,
+            );
+        }
+        Ok(())
+    }
+
+    /// [`Request::VoiceIsolate`]: splits a clip's audio into voice/vocals and background.
+    #[cfg(feature = "isolate")]
+    fn isolate_voice(&mut self, path: &str, clip_id: &str, kind: &str) -> Result<Started, ApiError> {
+        if self.voice_gate.is_busy() {
+            return Err(ApiError::failed("a voice isolation job is already running"));
+        }
+        let voice_kind = match kind {
+            "speech" => dm::VoiceKind::Speech,
+            "vocals" => dm::VoiceKind::Vocals,
+            other => {
+                return Err(ApiError::invalid(format!(
+                    "unknown voice isolation kind {other:?}: expected 'speech' or 'vocals'"
+                )));
+            }
+        };
+        let (project_path, source_path, stream, dir) = {
+            let session = self.session(path)?;
+            let clip = facts(&session.document(), clip_id)?;
+            let media = clip.media.as_ref().ok_or_else(|| {
+                ApiError::invalid(format!("clip {clip_id} has no audio file to isolate"))
+            })?;
+            if !media.has_sound {
+                return Err(ApiError::invalid(format!(
+                    "clip {clip_id} has no sound stream"
+                )));
+            }
+            let project_path = session.path().to_owned();
+            let dir = concat_export::voice_stems_dir(
+                Path::new(&project_path),
+                &media.path,
+                clip.stream,
+                &voice_kind,
+            );
+            (
+                project_path,
+                PathBuf::from(&media.path),
+                clip.stream.map(|idx| idx as usize),
+                dir,
+            )
+        };
+        let started = Started {
+            job: self.jobs.mint(),
+            path: project_path.clone(),
+            output: String::new(),
+        };
+        let job_id = started.job.clone();
+        let clip_id = clip_id.to_owned();
+        let kind_str = kind.to_owned();
+        let events = Arc::clone(&self.events);
+        let gate = Arc::clone(&self.voice_gate);
+        let data_dir = self.dirs.data.clone();
+        self.background(started, "voice", move || {
+            let stems = concat_speech::isolate::Stems {
+                voice: dir.join("voice.wav"),
+                rest: dir.join("rest.wav"),
+            };
+            if stems.voice.is_file() && stems.rest.is_file() {
+                return Event::VoiceDone {
+                    job: job_id,
+                    path: project_path,
+                    clip_id,
+                    kind: kind_str,
+                };
+            }
+            let run = match gate.begin("voice isolation") {
+                Ok(run) => run,
+                Err(msg) => {
+                    return Event::VoiceFailed {
+                        job: job_id,
+                        path: project_path,
+                        error: ApiError::failed(msg),
+                    };
+                }
+            };
+            let cancel = run.cancel_flag();
+            let memory = concat_host::memory::total();
+            let workers = match voice_kind {
+                dm::VoiceKind::Vocals => concat_speech::vocals::workers_for(memory),
+                _ => concat_speech::isolate::workers_for(memory),
+            };
+            let mut last = (false, -1.0f32);
+            let mut report = |fetching: bool, fraction: f32| {
+                if fetching != last.0 || (fraction - last.1).abs() >= 0.01 || fraction == 0.0 {
+                    last = (fetching, fraction);
+                    events(Event::VoiceProgress {
+                        job: job_id.clone(),
+                        path: project_path.clone(),
+                        clip_id: clip_id.clone(),
+                        fetching,
+                        fraction,
+                    });
+                }
+            };
+            let result = std::fs::create_dir_all(&dir)
+                .map_err(|error| Halt::Failed(format!("could not create {}: {error}", dir.display())))
+                .and_then(|()| match voice_kind {
+                    dm::VoiceKind::Vocals => {
+                        let vocals = concat_host::cutout::fetch_model(
+                            &data_dir,
+                            concat_vision::models::ModelId::SpleeterVocals,
+                            cancel,
+                            &mut |got, total| {
+                                report(true, got as f32 / total.max(1) as f32);
+                            },
+                        )?;
+                        let accompaniment = concat_host::cutout::fetch_model(
+                            &data_dir,
+                            concat_vision::models::ModelId::SpleeterAccompaniment,
+                            cancel,
+                            &mut |got, total| {
+                                report(true, got as f32 / total.max(1) as f32);
+                            },
+                        )?;
+                        report(false, 0.0);
+                        let networks = concat_speech::vocals::Networks {
+                            vocals,
+                            accompaniment,
+                        };
+                        concat_speech::vocals::separate(
+                            &source_path,
+                            stream,
+                            &networks,
+                            &stems,
+                            workers,
+                            cancel,
+                            &mut |fraction| report(false, fraction),
+                        )
+                    }
+                    _ => concat_speech::isolate::isolate(
+                        &source_path,
+                        stream,
+                        &stems,
+                        workers,
+                        cancel,
+                        &mut |fraction| report(false, fraction),
+                    ),
+                });
+            match result {
+                Ok(()) => Event::VoiceDone {
+                    job: job_id,
+                    path: project_path,
+                    clip_id,
+                    kind: kind_str,
+                },
+                Err(halt) => Event::VoiceFailed {
+                    job: job_id,
+                    path: project_path,
+                    error: halt_error(halt, "Voice isolation was cancelled"),
+                },
+            }
+        })
+    }
+
+    #[cfg(not(feature = "isolate"))]
+    fn isolate_voice(&mut self, _path: &str, _clip_id: &str, _kind: &str) -> Result<Started, ApiError> {
+        Err(ApiError::failed("voice isolation is not enabled in this build"))
+    }
+
+    /// [`Request::VoiceCancel`].
+    fn cancel_voice(&mut self, job: &str) -> Result<(), ApiError> {
+        self.jobs.reap(&self.book);
+        if !self.jobs.running.iter().any(|(name, _)| name == job) {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("no job {job} is running"),
+            ));
+        }
+        self.voice_gate.cancel();
+        Ok(())
+    }
+
+    /// [`Request::ClipsEnhance`]: AI super-resolution / restoration on a clip's span or still.
+    fn enhance_clip(
+        &mut self,
+        path: &str,
+        clip_id: &str,
+        scale: f32,
+        strength: Option<f32>,
+    ) -> Result<Started, ApiError> {
+        if self.enhancers.is_busy() {
+            return Err(ApiError::failed("an enhance job is already running"));
+        }
+        let strength = strength
+            .unwrap_or(concat_host::enhance::DEFAULT_STRENGTH)
+            .clamp(0.0, 1.0);
+        let (request, project_path, copy_start) = {
+            let session = self.session(path)?;
+            let clip = facts(&session.document(), clip_id)?;
+            let still = match clip.kind {
+                Some(ClipKind::Video) => false,
+                Some(ClipKind::Image) => true,
+                _ => {
+                    return Err(ApiError::invalid(format!(
+                        "clip {clip_id} is neither video nor image: nothing to enhance"
+                    )));
+                }
+            };
+            let media = clip.media.as_ref().ok_or_else(|| {
+                ApiError::invalid(format!("clip {clip_id} has no file to enhance"))
+            })?;
+            let size = media.size.ok_or_else(|| {
+                ApiError::invalid(format!("clip {clip_id} has no picture size"))
+            })?;
+            let w = size.width.get();
+            let h = size.height.get();
+            let long = w.max(h) as f32;
+            let short = w.min(h) as f32;
+            let max_scale = (2560.0 / long).min(1440.0 / short).min(4.0).max(1.0);
+            let resolved_scale = if scale <= 0.0 {
+                max_scale.min(2.0)
+            } else {
+                scale.clamp(1.0, max_scale)
+            };
+            let span = if still {
+                None
+            } else {
+                let start = clip.source_start;
+                let covered = clip.duration * clip.speed.max(0.0625);
+                let length = media
+                    .length
+                    .map_or(f64::MAX, |len| concat_doc::TickDur::from(len).display_seconds());
+                let from = (start - 1.0).max(0.0);
+                let to = (start + covered + 1.0).min(length);
+                Some((from, (to - from).max(covered)))
+            };
+            let target = concat_host::enhance::target_for(
+                Path::new(session.path()),
+                &media.path,
+                resolved_scale,
+                strength,
+                still,
+                span,
+            )
+            .ok_or_else(|| ApiError::failed(format!("could not read {}", media.path)))?;
+            let copy_start = span.map_or(0.0, |(from, _)| from);
+            let request = concat_host::EnhanceRequest {
+                media_path: media.path.clone(),
+                still,
+                scale: resolved_scale,
+                strength,
+                target,
+                span,
+            };
+            (request, session.path().to_owned(), copy_start)
+        };
+        let started = Started {
+            job: self.jobs.mint(),
+            path: project_path.clone(),
+            output: String::new(),
+        };
+        let job_id = started.job.clone();
+        let clip_id = clip_id.to_owned();
+        let events = Arc::clone(&self.events);
+        let enhancers = Arc::clone(&self.enhancers);
+        self.background(started, "enhance", move || {
+            let mut last = (false, -1.0f32);
+            let result = enhancers.enhance(&request, &mut |progress| {
+                let now = match progress {
+                    concat_host::enhance::Progress::Fetching { received, total } => {
+                        (true, received as f32 / total.max(1) as f32)
+                    }
+                    concat_host::enhance::Progress::Analysing(fraction) => (false, fraction),
+                };
+                if now.0 != last.0 || (now.1 - last.1).abs() >= 0.01 {
+                    last = now;
+                    events(Event::EnhanceProgress {
+                        job: job_id.clone(),
+                        path: project_path.clone(),
+                        clip_id: clip_id.clone(),
+                        fetching: now.0,
+                        fraction: now.1,
+                    });
+                }
+            });
+            match result {
+                Ok(file) => Event::EnhanceDone {
+                    job: job_id,
+                    path: project_path,
+                    clip_id,
+                    file: file.to_string_lossy().into_owned(),
+                    copy_start,
+                },
+                Err(halt) => Event::EnhanceFailed {
+                    job: job_id,
+                    path: project_path,
+                    error: halt_error(halt, "The enhance was cancelled"),
+                },
+            }
+        })
+    }
+
+    /// [`Request::ClipsUseEnhanced`]: attaches the enhanced copy to the clip.
+    fn use_enhanced(
+        &mut self,
+        path: &str,
+        clip_id: &str,
+        file: &str,
+        copy_start: f64,
+    ) -> Result<EditorView, ApiError> {
+        let (clip_item, mut item) = {
+            let session = self.session(path)?;
+            let clip = facts(&session.document(), clip_id)?;
+            let mut item = media::probe(file).map_err(ApiError::failed)?.to_new_media();
+            if let Some(original) = &clip.media {
+                item.name = format!("{} (enhanced)", original.name);
+            }
+            (clip.id, item)
+        };
+        item.origin = Some(dm::MediaOrigin::Processed);
+        self.apply_doc(
+            path,
+            DocCommand::ReplaceClipMedia {
+                item: clip_item,
+                file: item,
+                enhanced: true,
+                copy_start: concat_doc::TickDur::from_display_seconds(copy_start.max(0.0))
+                    .unwrap_or(concat_doc::TickDur::ZERO),
+                source_start: None,
+            },
+        )
+    }
+
+    /// [`Request::EnhanceCancel`].
+    fn cancel_enhance(&mut self, job: &str) -> Result<(), ApiError> {
+        self.jobs.reap(&self.book);
+        if !self.jobs.running.iter().any(|(name, _)| name == job) {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("no job {job} is running"),
+            ));
+        }
+        self.enhancers.cancel();
         Ok(())
     }
 

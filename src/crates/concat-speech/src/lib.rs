@@ -30,6 +30,10 @@ pub mod isolate;
 pub mod kokoro;
 #[cfg(feature = "parakeet")]
 pub mod parakeet;
+#[cfg(feature = "whisper")]
+pub mod transcribe;
+#[cfg(not(feature = "whisper"))]
+#[path = "transcribe_stub.rs"]
 pub mod transcribe;
 pub mod tts;
 #[cfg(feature = "isolate")]
@@ -88,7 +92,7 @@ pub struct DownloadProgress {
 ///
 /// `file` is what the model is called on the mirror. Setting `cancel`
 /// ends it with [`Halt::Cancelled`].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub(crate) fn fetch_model(
     file: &str,
     upstream: &str,

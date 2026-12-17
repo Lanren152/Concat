@@ -580,6 +580,64 @@ pub enum Request {
         /// The job [`Started`] named.
         job: String,
     },
+    /// Queues background intra-frame proxy generation for all videos in an
+    /// open project (fast scrubbing / playback on high-RAM devices).
+    #[serde(rename = "project.ensureProxies")]
+    ProjectEnsureProxies {
+        /// The project folder.
+        path: String,
+    },
+    /// Separates a clip's sound into voice/vocals and background stems in the
+    /// project cache, as a background job.
+    #[serde(rename = "voice.isolate")]
+    VoiceIsolate {
+        /// The project folder.
+        path: String,
+        /// The clip whose audio stream will be split.
+        clip_id: String,
+        /// `"speech"` (DeepFilterNet3) or `"vocals"` (Spleeter 2-stems).
+        kind: String,
+    },
+    /// Stops a running voice isolation job.
+    #[serde(rename = "voice.cancel")]
+    VoiceCancel {
+        /// The job [`Started`] named.
+        job: String,
+    },
+    /// Runs AI super-resolution / restoration on a video span or still image,
+    /// writing an enhanced copy into the project cache.
+    #[serde(rename = "clips.enhance")]
+    ClipsEnhance {
+        /// The project folder.
+        path: String,
+        /// The video or image clip.
+        clip_id: String,
+        /// Scale factor (`<= 0` for auto up to 2x / 2K cap).
+        #[serde(default)]
+        scale: f32,
+        /// Blend strength `0..=1` (default 0.75).
+        #[serde(default)]
+        strength: Option<f32>,
+    },
+    /// Points a clip at the enhanced copy produced by [`Event::EnhanceDone`].
+    #[serde(rename = "clips.useEnhanced")]
+    ClipsUseEnhanced {
+        /// The project folder.
+        path: String,
+        /// The clip.
+        clip_id: String,
+        /// The enhanced file path.
+        file: String,
+        /// Where in the original the enhanced copy begins, seconds (0 for stills).
+        #[serde(default)]
+        copy_start: f64,
+    },
+    /// Stops a running enhance job.
+    #[serde(rename = "enhance.cancel")]
+    EnhanceCancel {
+        /// The job [`Started`] named.
+        job: String,
+    },
 
     /// Composites the true frame at one instant. Written as a PNG to
     /// `output` when there is one, and handed back inline as a
@@ -1472,6 +1530,80 @@ pub enum Event {
         /// Why.
         error: ApiError,
     },
+    /// Voice isolation moved on.
+    #[serde(rename = "voice.progress")]
+    VoiceProgress {
+        /// The job.
+        job: String,
+        /// The project folder.
+        path: String,
+        /// The clip being split.
+        clip_id: String,
+        /// True while downloading the separation models.
+        fetching: bool,
+        /// Progress `0..=1`.
+        fraction: f32,
+    },
+    /// Voice isolation finished; stems are ready on disk.
+    #[serde(rename = "voice.done")]
+    VoiceDone {
+        /// The job.
+        job: String,
+        /// The project folder.
+        path: String,
+        /// The clip.
+        clip_id: String,
+        /// `"speech"` or `"vocals"`.
+        kind: String,
+    },
+    /// Voice isolation failed or was cancelled.
+    #[serde(rename = "voice.failed")]
+    VoiceFailed {
+        /// The job.
+        job: String,
+        /// The project folder.
+        path: String,
+        /// Why.
+        error: ApiError,
+    },
+    /// AI enhance moved on.
+    #[serde(rename = "enhance.progress")]
+    EnhanceProgress {
+        /// The job.
+        job: String,
+        /// The project folder.
+        path: String,
+        /// The clip being enhanced.
+        clip_id: String,
+        /// True while downloading the enhance model.
+        fetching: bool,
+        /// Progress `0..=1`.
+        fraction: f32,
+    },
+    /// AI enhance finished; pass `file` and `copy_start` to `clips.useEnhanced`.
+    #[serde(rename = "enhance.done")]
+    EnhanceDone {
+        /// The job.
+        job: String,
+        /// The project folder.
+        path: String,
+        /// The clip.
+        clip_id: String,
+        /// The enhanced file written.
+        file: String,
+        /// Offset into the original file, seconds.
+        copy_start: f64,
+    },
+    /// AI enhance failed or was cancelled.
+    #[serde(rename = "enhance.failed")]
+    EnhanceFailed {
+        /// The job.
+        job: String,
+        /// The project folder.
+        path: String,
+        /// Why.
+        error: ApiError,
+    },
 }
 
 impl Event {
@@ -1507,7 +1639,13 @@ impl Event {
             | Event::SpeechFailed { job, .. }
             | Event::ReverseProgress { job, .. }
             | Event::ReverseDone { job, .. }
-            | Event::ReverseFailed { job, .. } => job,
+            | Event::ReverseFailed { job, .. }
+            | Event::VoiceProgress { job, .. }
+            | Event::VoiceDone { job, .. }
+            | Event::VoiceFailed { job, .. }
+            | Event::EnhanceProgress { job, .. }
+            | Event::EnhanceDone { job, .. }
+            | Event::EnhanceFailed { job, .. } => job,
         }
     }
 }

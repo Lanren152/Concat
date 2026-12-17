@@ -47,14 +47,14 @@ concat-log.workspace = true
 # Intel Mac's is not used: transcribe.rs, `whisper_gpu`). `raw-api` for
 # ggml's backend registry: where whisper.cpp is a shared build, its CPU
 # kernels are loaded by hand (transcribe.rs, `cpu_backend`).
-whisper-rs = { version = "0.16", features = ["raw-api"] }
+whisper-rs = { version = "0.16", features = ["raw-api"], optional = true }
 
 # Voice isolation's STFT: pure Rust, MIT or Apache-2.0.
 realfft = { version = "3.5", optional = true }
 
 
 [target.'cfg(target_os = "macos")'.dependencies]
-whisper-rs = { version = "0.16", features = ["metal"] }
+whisper-rs = { version = "0.16", features = ["metal"], optional = true }
 # The CoreML provider, so Chatterbox can run on the Mac's own GPU and Neural
 # Engine when Settings › Speech asks for it. Pulls pyke's CoreML build of the
 # runtime in place of the plain one.
@@ -67,6 +67,9 @@ ort = { workspace = true, optional = true, features = ["coreml"] }
 ort = { workspace = true, optional = true, features = ["directml"] }
 
 [features]
+default = ["whisper"]
+# On-device whisper.cpp transcription (desktop default; disabled on mobile).
+whisper = ["dep:whisper-rs"]
 # Many voices in eight languages: Kokoro on ONNX Runtime, with spelling
 # rules of our own for each language; see kokoro/mod.rs.
 kokoro = ["dep:concat-infer", "dep:concat-vision"]

@@ -294,6 +294,25 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
     }
     put("volume", json!(item.sound.volume.value));
     put("pan", json!(item.sound.pan));
+    if let Some(voice) = &item.sound.voice {
+        let kind = match voice.kind {
+            concat_doc::model::VoiceKind::Vocals => "vocals",
+            concat_doc::model::VoiceKind::Speech | concat_doc::model::VoiceKind::Unknown(_) => "speech",
+        };
+        put("voice", json!({
+            "kind": kind,
+            "voice": voice.voice,
+            "background": voice.background,
+        }));
+    }
+    if let Content::Media(cut) = &item.content
+        && let Some(enhanced) = &cut.enhanced
+    {
+        put("enhanced", json!({
+            "on": enhanced.on,
+            "copyId": enhanced.copy.to_string(),
+        }));
+    }
 
     let mut picture_chain: Vec<wire::AppliedFilter> = Vec::new();
     if let Content::Transition(effect) = &item.content {

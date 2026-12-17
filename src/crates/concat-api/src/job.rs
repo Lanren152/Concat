@@ -107,7 +107,9 @@ impl Book {
             | Event::CaptionsFailed { error, .. }
             | Event::ModelsFailed { error, .. }
             | Event::SpeechFailed { error, .. }
-            | Event::ReverseFailed { error, .. } => {
+            | Event::ReverseFailed { error, .. }
+            | Event::VoiceFailed { error, .. }
+            | Event::EnhanceFailed { error, .. } => {
                 status.state = if error.code == ErrorCode::Cancelled {
                     JobState::Cancelled
                 } else {
@@ -121,11 +123,16 @@ impl Book {
                 status.stage = Some(stage.clone());
                 status.fraction = f64::from(*fraction).clamp(0.0, 1.0);
             }
-            Event::CaptionsDone { .. } | Event::ModelsDone { .. } | Event::CutoutDone { .. } => {
+            Event::CaptionsDone { .. }
+            | Event::ModelsDone { .. }
+            | Event::CutoutDone { .. }
+            | Event::VoiceDone { .. } => {
                 status.state = JobState::Done;
                 status.fraction = 1.0;
             }
-            Event::SpeechDone { file, .. } | Event::ReverseDone { file, .. } => {
+            Event::SpeechDone { file, .. }
+            | Event::ReverseDone { file, .. }
+            | Event::EnhanceDone { file, .. } => {
                 status.state = JobState::Done;
                 status.output = file.clone();
                 status.fraction = 1.0;
@@ -138,6 +145,18 @@ impl Book {
             }
             Event::ReverseProgress { fraction, .. } => {
                 status.stage = Some("reversing".to_owned());
+                status.fraction = f64::from(*fraction).clamp(0.0, 1.0);
+            }
+            Event::VoiceProgress {
+                fetching, fraction, ..
+            } => {
+                status.stage = Some(if *fetching { "download" } else { "isolating" }.to_owned());
+                status.fraction = f64::from(*fraction).clamp(0.0, 1.0);
+            }
+            Event::EnhanceProgress {
+                fetching, fraction, ..
+            } => {
+                status.stage = Some(if *fetching { "download" } else { "enhancing" }.to_owned());
                 status.fraction = f64::from(*fraction).clamp(0.0, 1.0);
             }
             Event::ModelsProgress {

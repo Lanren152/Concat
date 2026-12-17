@@ -101,6 +101,13 @@ impl EditorApi {
         // phone's MediaCodec, which takes files its CPU would not.
         #[cfg(target_os = "android")]
         concat_media::set_hardware_decode(true);
+        // hf-mirror first: huggingface.co is often unreachable from a
+        // phone in mainland China, and every model here has a mirror there.
+        #[cfg(target_os = "android")]
+        concat_host::models::set_preference(
+            concat_host::models::SourcePreference::HfMirror,
+            "",
+        );
         Arc::new(EditorApi {
             api: Arc::new(Mutex::new(Api::with_dirs(dirs, sink))),
         })
