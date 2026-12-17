@@ -1966,6 +1966,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::AddLayerClip { sound: true, .. } => "Add audio effect layer",
         Command::AddLayerClip { .. } => "Add effect layer",
         Command::AddTransitionClip { .. } => "Add transition",
+        Command::SetTransitionParams { .. } => "Adjust transition",
         Command::SetClipSpeedCurve { curve: Some(_), .. } => "Speed ramp",
         Command::SetClipSpeedCurve { .. } => "Remove speed ramp",
         Command::SetClipKey { .. } | Command::SetEffectKey { .. } | Command::SetMaskKey { .. } => {

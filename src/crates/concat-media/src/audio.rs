@@ -1274,7 +1274,7 @@ fn run_mix(
     // The frames the sink hands back are in the format the caller asked for.
     let out_format = match format {
         "s16" => Sample::I16(Type::Packed),
-        "f32" => Sample::F32(Type::Packed),
+        "flt" => Sample::F32(Type::Packed),
         "fltp" => Sample::F32(Type::Planar),
         other => {
             return Err(Error::Missing {

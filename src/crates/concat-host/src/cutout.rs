@@ -179,10 +179,8 @@ impl Cutouts {
             return wanted;
         };
         for clip in concat_export::flatten::clips(project, sequence, None) {
-            if let Some(path) = only {
-                if clip.path != path {
-                    continue;
-                }
+            if only.is_some_and(|path| clip.path != path) {
+                continue;
             }
             let Some(cutout) = clip.cutout.as_ref() else {
                 continue;
