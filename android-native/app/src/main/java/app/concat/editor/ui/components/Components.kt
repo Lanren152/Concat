@@ -856,7 +856,11 @@ fun ToolPanel(
                     Text("取消", style = ConcatType.label, color = ConcatColors.fgMuted, modifier = Modifier.clearAndSetSemantics {})
                 }
             }
-            IconAction(ConcatIcons.Check, "完成", onConfirm ?: onClose, size = 20.dp, box = 44.dp, tint = ConcatColors.fgHot)
+            if (onConfirm != null) {
+                IconAction(ConcatIcons.Check, "完成", onConfirm, size = 20.dp, box = 44.dp, tint = ConcatColors.fgHot)
+            } else {
+                IconAction(ConcatIcons.Close, "关闭", onClose, size = 20.dp, box = 44.dp, tint = ConcatColors.fgHot)
+            }
         }
         }
         line?.takeIf { it.isNotBlank() }?.let { scopeLine ->

@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -513,6 +515,7 @@ private fun AddMainTile(onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClipTimingPanel(
     clip: Clip,
@@ -566,11 +569,22 @@ fun ClipTimingPanel(
     val legacySound = sound && laneKind == LaneKind.Main && clip.trackId == mainId
     fun moveTo(track: Track?) = track?.let { onMove(clip.id, clip.start, LaneTarget.Existing(it.id)) }
     ToolPanel(title, onClose = onClose) {
-        Row(
+        Text(
+            "${shortTimecode(clip.start)} – ${shortTimecode(clip.end)} · 长 %.1f 秒".format(clip.duration),
+            style = ConcatType.caption,
+            color = ConcatColors.fgMuted,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text("步长", style = ConcatType.caption, color = ConcatColors.fgMuted)
+            Text(
+                "步长",
+                style = ConcatType.caption,
+                color = ConcatColors.fgMuted,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
             for (option in stepOptions) {
                 StepChip("${option} 秒", step == option) { step = option }
             }

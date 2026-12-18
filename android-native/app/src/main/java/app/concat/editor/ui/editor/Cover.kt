@@ -9,6 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +38,7 @@ import app.concat.editor.ui.theme.Spacing
  * phone, or back to a frame early in the edit. What the projects screen's
  * card and the timeline's cover square show.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CoverPanel(
     cover: Bitmap?,
@@ -45,7 +48,7 @@ fun CoverPanel(
     onReset: () -> Unit,
     onClose: () -> Unit,
 ) {
-    ToolPanel("项目封面", onClose = onClose, scope = "作用于：当前项目的封面（项目卡片与时间轴小图）") {
+    ToolPanel("项目封面", onClose = onClose, scope = "项目封面") {
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(72.dp).clip(RoundedCornerShape(Radii.sm)).background(ConcatColors.raised),
@@ -57,12 +60,15 @@ fun CoverPanel(
                 }
             }
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                PanelLabel(if (named) "显示在项目卡片上。" else "在你选择之前，默认用开头的一帧。")
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                PanelLabel(if (named) "已自定义封面。" else "默认使用片头第一帧。")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
                     AccentButton("当前帧", onFrame, icon = ConcatIcons.Frame)
                     GhostButton("从照片", onPicture, icon = ConcatIcons.Image)
                 }
-                if (named) GhostButton("用剪辑中的", onReset, icon = ConcatIcons.Reset)
+                if (named) GhostButton("恢复默认封面", onReset, icon = ConcatIcons.Reset)
             }
         }
     }

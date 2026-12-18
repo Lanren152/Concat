@@ -278,7 +278,7 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
         },
         scroll = false,
         padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-        scope = "作用于：当前项目（录音落在当前位置）",
+        scope = "落在当前位置",
         footer = when (ui.state) {
             is VoiceoverState.CountIn -> ({
                 GhostButton("取消倒计时", voiceover::discard, modifier = Modifier.fillMaxWidth())

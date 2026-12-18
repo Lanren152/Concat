@@ -123,7 +123,7 @@ private fun SpeedCurveGraph(curve: List<Pair<Double, Double>>, speed: Double, na
     val top = max(2.0, points.maxOf { it.second })
     Canvas(
         Modifier.fillMaxWidth().height(64.dp).semantics {
-            contentDescription = "速度曲线：$name。横轴是片段，纵轴是速度。"
+            contentDescription = "速度曲线：$name"
         },
     ) {
         val left = 6.dp.toPx()
@@ -148,21 +148,27 @@ private fun SpeedCurveGraph(curve: List<Pair<Double, Double>>, speed: Double, na
 @Composable
 fun SpeedPanel(
     clip: Clip,
-    onApply: (Double, Boolean?) -> Unit,
-    onCurve: (List<Pair<Double, Double>>?) -> Unit,
+    onApply: (ApplyScope, Double, Boolean?) -> Unit,
+    onCurve: (ApplyScope, List<Pair<Double, Double>>?) -> Unit,
     onClose: () -> Unit,
 ) {
+    var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
     // The rail is log2 of the speed, so 1x sits in the middle.
     var rail by remember(clip.id, clip.speed) { mutableFloatStateOf(log2(clip.speed).toFloat()) }
     var keep by remember(clip.id, clip.keepPitch) { mutableStateOf(clip.keepPitch) }
-    ToolPanel("变速与曲线", onClose = onClose) {
+    ToolPanel(
+        "变速与曲线",
+        onClose = onClose,
+        scope = if (scope == ApplyScope.Clip) null else "作用于：${scope.spoken}",
+    ) {
+        ScopePicker(scope) { scope = it }
         ValueSlider(
             "速度",
             rail,
             log2(0.1).toFloat()..log2(10.0).toFloat(),
             { "%.2fx".format(2.0.pow(it.toDouble())) },
             onChange = { rail = it },
-            onDone = { onApply(roundSpeed(2.0.pow(rail.toDouble())), null) },
+            onDone = { onApply(scope, roundSpeed(2.0.pow(rail.toDouble())), null) },
         )
         OptionRow(
             options = SPEEDS,
@@ -170,7 +176,7 @@ fun SpeedPanel(
             label = { speed -> if (speed < 1) "${speed}x" else "${speed.toInt()}${if (speed % 1.0 != 0.0) ".5" else ""}x" },
             onSelect = { speed ->
                 rail = log2(speed).toFloat()
-                onApply(speed, null)
+                onApply(scope, speed, null)
             },
         )
         SectionLabel("曲线")
@@ -183,7 +189,7 @@ fun SpeedPanel(
             options = SPEED_CURVES,
             selected = SPEED_CURVES.getOrNull(shown),
             label = { it.first },
-            onSelect = { (_, curve) -> onCurve(curve) },
+            onSelect = { (_, curve) -> onCurve(scope, curve) },
         )
         SpeedCurveGraph(
             curve = clip.speedCurve,
@@ -199,7 +205,7 @@ fun SpeedPanel(
                 onToggle = {
                     val next = !keep
                     keep = next
-                    onApply(clip.speed, next)
+                    onApply(scope, clip.speed, next)
                 },
             )
         }
@@ -236,13 +242,25 @@ fun BlendPanel(clip: Clip, onPick: (String, String) -> Unit, onClose: () -> Unit
 
 /** The shake taken out at export. */
 @Composable
-fun StabilizePanel(clip: Clip, onToggle: (Boolean) -> Unit, onClose: () -> Unit) {
-    ToolPanel("防抖", onClose = onClose) {
+fun StabilizePanel(
+    clip: Clip,
+    onToggle: (ApplyScope, Boolean) -> Unit,
+    stabilizedForScope: (ApplyScope) -> Boolean = { clip.stabilize },
+    onClose: () -> Unit,
+) {
+    var scope by remember(clip.id) { mutableStateOf(ApplyScope.Clip) }
+    val checked = stabilizedForScope(scope)
+    ToolPanel(
+        "防抖",
+        onClose = onClose,
+        scope = if (scope == ApplyScope.Clip) null else "作用于：${scope.spoken}",
+    ) {
+        ScopePicker(scope) { scope = it }
         SettingSwitchRow(
             title = "画面防抖",
-            subtitle = "导出时把画面抖动压平，预览先看原画面",
-            checked = clip.stabilize,
-            onToggle = { onToggle(!clip.stabilize) },
+            subtitle = "导出时压平抖动，预览保持原画面",
+            checked = checked,
+            onToggle = { onToggle(scope, !checked) },
         )
     }
 }
@@ -298,8 +316,15 @@ fun KeyframePanel(
     onClear: (String) -> Unit,
     onClose: () -> Unit,
     inRange: Boolean = true,
+    onSeek: (Double) -> Unit = {},
 ) {
     var easeIndex by remember { mutableIntStateOf(0) }
+    var confirmClearProp by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val allKeyPoints = remember(clip.keys) {
+        KEY_PROPERTIES.flatMap { (prop, _) -> clip.keys[prop].orEmpty() }.distinct().sorted()
+    }
+    val prevPoint = allKeyPoints.lastOrNull { it < at - tolerance }
+    val nextPoint = allKeyPoints.firstOrNull { it > at + tolerance }
     ToolPanel("属性关键帧", onClose = onClose) {
         if (!inRange) {
             Text(
@@ -309,6 +334,24 @@ fun KeyframePanel(
             )
         } else {
             PanelLabel("播放位置在片段的 ${(at * 100).toInt()}% 处。")
+        }
+        if (allKeyPoints.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                GhostButton(
+                    "上一个点",
+                    onClick = { prevPoint?.let { p -> onSeek(clip.start + p * clip.duration) } },
+                    enabled = prevPoint != null,
+                    height = 36.dp,
+                    modifier = Modifier.weight(1f),
+                )
+                GhostButton(
+                    "下一个点",
+                    onClick = { nextPoint?.let { p -> onSeek(clip.start + p * clip.duration) } },
+                    enabled = nextPoint != null,
+                    height = 36.dp,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
         SectionLabel("新点的缓动")
         SegmentedControl(
@@ -333,12 +376,29 @@ fun KeyframePanel(
                 ) { Text(if (here) "删这点" else "打点", modifier = Modifier.clearAndSetSemantics {}) }
                 if (keys.isNotEmpty()) {
                     androidx.compose.material3.TextButton(
-                        onClick = { onClear(property) },
+                        onClick = { confirmClearProp = property to label },
                         modifier = Modifier.semantics { contentDescription = "$label 清空" },
                     ) { Text("清空", modifier = Modifier.clearAndSetSemantics {}) }
                 }
             }
         }
+    }
+    confirmClearProp?.let { (prop, propLabel) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmClearProp = null },
+            containerColor = ConcatColors.dialogSurface,
+            title = { Text("清空「$propLabel」关键帧", style = ConcatType.title, color = ConcatColors.fgHot) },
+            text = { Text("删除该属性上的全部关键帧？") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmClearProp = null
+                    onClear(prop)
+                }) { Text("清空", color = ConcatColors.danger) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmClearProp = null }) { Text("保留") }
+            },
+        )
     }
 }
 
@@ -1796,18 +1856,22 @@ fun BackgroundPanel(current: JSONObject?, onPick: (JSONObject) -> Unit, onPictur
     val pickPicture = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
     ) { uri -> if (uri != null) onPicture(uri) }
-    ToolPanel("画布背景", onClose = onClose, scope = "作用于：全片画布的最底层") {
+    ToolPanel("画布背景", onClose = onClose, scope = "全片最底层") {
         PanelLabel("画面没铺满时露出它。")
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             ChoiceChip("无", selected = kind == "none" || kind.isBlank(), onClick = { onPick(JSONObject().put("kind", "none")) })
+            ChoiceChip("模糊", selected = kind == "blur", onClick = {
+                onPick(JSONObject().put("kind", "blur").put("amount", blur.toDouble()))
+            })
             ChoiceChip("图片", selected = kind == "image", onClick = {
                 pickPicture.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
             })
         }
-        SectionLabel("模糊主画面")
-        ValueSlider("模糊", blur, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { blur = it }, onDone = {
-            onPick(JSONObject().put("kind", "blur").put("amount", blur.toDouble()))
-        })
+        if (kind == "blur") {
+            ValueSlider("模糊强度", blur, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { blur = it }, onDone = {
+                onPick(JSONObject().put("kind", "blur").put("amount", blur.toDouble()))
+            })
+        }
         SectionLabel("颜色")
         val pickedColour = current?.optString("color").orEmpty()
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -86,6 +86,10 @@ import app.concat.editor.concat
 import app.concat.editor.ConcatApplication
 import app.concat.editor.models.SherpaModels
 import app.concat.editor.ui.components.AccentButton
+import app.concat.editor.ui.components.ApplyScope
+import app.concat.editor.ui.components.ScopePicker
+import app.concat.editor.ui.shortTimecode
+import kotlinx.coroutines.flow.first
 import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.ConcatBottomSheet
 import app.concat.editor.ui.components.ConcatIcon
@@ -195,7 +199,9 @@ private fun glue(left: String, right: String): String {
 
 data class CaptionsUi(
     val step: CaptionsStep = CaptionsStep.Setup,
+    val scope: ApplyScope = ApplyScope.Film,
     val clipId: String? = null,
+    val batchTimelineTimes: Boolean = false,
     val model: String? = null,
     val language: String? = null,
     val placement: String = "bottom",
@@ -247,6 +253,7 @@ class CaptionsViewModel(application: Application, private val path: String) : An
         }
     }
 
+    fun chooseScope(scope: ApplyScope) = _ui.update { if (it.step == CaptionsStep.Setup) it.copy(scope = scope, error = null) else it }
     fun chooseClip(id: String) = _ui.update { if (it.step == CaptionsStep.Setup) it.copy(clipId = id, error = null) else it }
     fun chooseModel(id: String) = _ui.update { it.copy(model = id) }
     fun chooseLanguage(code: String?) = _ui.update { it.copy(language = code) }
@@ -254,24 +261,134 @@ class CaptionsViewModel(application: Application, private val path: String) : An
     fun chooseSize(value: String) = _ui.update { it.copy(size = value) }
     fun dismissError() = _ui.update { it.copy(error = null) }
 
-    fun transcribe() {
+    fun transcribe(targets: List<Clip>) {
         val now = _ui.value
-        val clip = now.clipId ?: return
         val model = now.model ?: return
-        _ui.update { it.copy(step = CaptionsStep.Hearing, stage = "准备音频", fraction = 0f, error = null) }
-        if (SherpaModels.find(model) != null) {
-            transcribeOnPhone(clip, model, now.language)
+        val ordered = targets.filter { it.kind.hasSound && !it.muted && it.duration > 0.05 }.sortedBy { it.start }
+        if (ordered.isEmpty()) {
+            _ui.update { it.copy(error = "所选范围内没有可识别的声音片段（静音片段已跳过）。") }
             return
         }
-        tracker.expect()
-        viewModelScope.launch {
+        if (ordered.size == 1) {
+            val clip = ordered.first().id
+            _ui.update {
+                it.copy(
+                    step = CaptionsStep.Hearing,
+                    clipId = clip,
+                    batchTimelineTimes = false,
+                    stage = "准备音频",
+                    fraction = 0f,
+                    error = null,
+                )
+            }
+            if (SherpaModels.find(model) != null) {
+                transcribeOnPhone(clip, model, now.language)
+                return
+            }
+            tracker.expect()
+            viewModelScope.launch {
+                try {
+                    tracker.start(api.captionsTranscribe(path, clip, model, now.language))
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    tracker.stop()
+                    _ui.update { it.copy(step = CaptionsStep.Setup, error = error.message ?: "字幕没有启动。") }
+                }
+            }
+            return
+        }
+        // Multi-clip batch transcription (Track / Film): transcribe each clip in order and shift to timeline times.
+        _ui.update {
+            it.copy(
+                step = CaptionsStep.Hearing,
+                batchTimelineTimes = true,
+                stage = "准备识别 1/${ordered.size}",
+                fraction = 0f,
+                error = null,
+            )
+        }
+        transcribeBatch(ordered, model, now.language)
+    }
+
+    private fun transcribeBatch(clips: List<Clip>, model: String, language: String?) {
+        val app = getApplication<ConcatApplication>()
+        val onPhone = SherpaModels.find(model) != null
+        local = viewModelScope.launch(Dispatchers.IO) {
+            val combined = mutableListOf<CaptionSegment>()
+            var activeEngineJob: String? = null
             try {
-                tracker.start(api.captionsTranscribe(path, clip, model, now.language))
+                clips.forEachIndexed { idx, clip ->
+                    if (!isActive) return@launch
+                    val baseFrac = idx.toFloat() / clips.size
+                    val share = 1f / clips.size
+                    val prefix = "第 ${idx + 1}/${clips.size} 段"
+                    _ui.update { it.copy(stage = "$prefix · 准备音频", fraction = baseFrac) }
+                    val rawSegments: List<CaptionSegment> = if (onPhone) {
+                        val wav = File(app.cacheDir, "captions-batch-${clip.id}-${System.currentTimeMillis()}.wav")
+                        try {
+                            api.captionsAudio(path, clip.id, wav.absolutePath)
+                            if (!isActive) return@launch
+                            app.asr.transcribe(wav, model, language) { stage, frac ->
+                                _ui.update { it.copy(stage = "$prefix · $stage", fraction = baseFrac + frac * share) }
+                                isActive
+                            }
+                        } finally {
+                            wav.delete()
+                        }
+                    } else {
+                        val job = api.captionsTranscribe(path, clip.id, model, language)
+                        activeEngineJob = job
+                        val doneEvent = api.rawEvents.first { ev ->
+                            if (ev.optString("job") != job) return@first false
+                            val name = ev.optString("event")
+                            if (name == "captions.progress") {
+                                val frac = ev.optDouble("fraction", 0.0).toFloat()
+                                _ui.update {
+                                    it.copy(
+                                        stage = "$prefix · ${stageName(ev.optString("stage"))}",
+                                        fraction = baseFrac + frac * share,
+                                    )
+                                }
+                            }
+                            name == "captions.done" || name == "captions.failed"
+                        }
+                        activeEngineJob = null
+                        if (doneEvent.optString("event") == "captions.failed") {
+                            if (doneEvent.wasCancelled()) throw CancellationException("cancelled")
+                            error(doneEvent.errorMessage())
+                        }
+                        CaptionSegment.list(doneEvent.optJSONArray("segments"))
+                    }
+                    for (seg in rawSegments) {
+                        if (seg.text.isBlank()) continue
+                        val start = (clip.start + seg.start).coerceIn(clip.start, clip.end)
+                        val end = (clip.start + seg.end).coerceIn(start + 0.05, clip.end.coerceAtLeast(start + 0.05))
+                        val breaks = seg.breaks.map { (clip.start + it).coerceIn(start, end) }
+                        combined += CaptionSegment(start, end, seg.text, breaks)
+                    }
+                }
+                if (!isActive) return@launch
+                combined.sortBy { it.start }
+                _ui.update {
+                    it.copy(
+                        step = if (combined.isEmpty()) CaptionsStep.Setup else CaptionsStep.Review,
+                        segments = combined,
+                        stage = "",
+                        fraction = 0f,
+                        error = if (combined.isEmpty()) "这些片段里没有识别到说话。" else null,
+                    )
+                }
             } catch (error: CancellationException) {
+                activeEngineJob?.let { j -> runCatching { api.captionsCancel(j) } }
+                _ui.update { it.copy(step = CaptionsStep.Setup, stage = "", fraction = 0f) }
                 throw error
             } catch (error: Exception) {
-                tracker.stop()
-                _ui.update { it.copy(step = CaptionsStep.Setup, error = error.message ?: "字幕没有启动。") }
+                _ui.update {
+                    it.copy(step = CaptionsStep.Setup, stage = "", fraction = 0f, error = error.message ?: "识别失败。")
+                }
+            } finally {
+                local = null
             }
         }
     }
@@ -386,15 +503,41 @@ class CaptionsViewModel(application: Application, private val path: String) : An
 
     fun discard() = _ui.update { it.copy(step = CaptionsStep.Setup, segments = emptyList()) }
 
-    /** The words, as corrected, over their clip as titles. */
+    /** The words, as corrected, over their clip (or timeline when batch-transcribed) as titles. */
     fun place(editor: EditorViewModel, done: () -> Unit) {
         val now = _ui.value
-        val clip = now.clipId ?: return
         val segments = now.segments.filter { it.text.isNotBlank() }
         if (segments.isEmpty()) return
-        editor.edit("Captions") { api.captionsPlace(path, clip, segments, now.placement, now.size) }
-        _ui.update { it.copy(step = CaptionsStep.Setup, segments = emptyList()) }
+        if (now.batchTimelineTimes) {
+            val app = getApplication<ConcatApplication>()
+            val srtFile = File(app.cacheDir, "captions-batch-${System.currentTimeMillis()}.srt")
+            srtFile.writeText(segmentsToSrt(segments))
+            editor.importSrt(srtFile, now.placement, now.size)
+        } else {
+            val clip = now.clipId ?: return
+            editor.edit("Captions") { api.captionsPlace(path, clip, segments, now.placement, now.size) }
+        }
+        _ui.update { it.copy(step = CaptionsStep.Setup, segments = emptyList(), batchTimelineTimes = false) }
         done()
+    }
+
+    private fun segmentsToSrt(segments: List<CaptionSegment>): String = buildString {
+        segments.forEachIndexed { i, seg ->
+            appendLine(i + 1)
+            append(srtClock(seg.start)).append(" --> ").appendLine(srtClock(seg.end.coerceAtLeast(seg.start + 0.1)))
+            appendLine(seg.text.trim())
+            appendLine()
+        }
+    }
+
+    private fun srtClock(seconds: Double): String {
+        val totalMs = (seconds.coerceAtLeast(0.0) * 1000.0).roundToInt()
+        val ms = totalMs % 1000
+        val totalSec = totalMs / 1000
+        val s = totalSec % 60
+        val m = (totalSec / 60) % 60
+        val h = totalSec / 3600
+        return "%02d:%02d:%02d,%03d".format(h, m, s, ms)
     }
 }
 
@@ -412,7 +555,7 @@ fun CaptionTextPanel(clip: Clip, onSave: (String) -> Unit, onClose: () -> Unit) 
             onClose()
         },
         onCancel = onClose,
-        scope = "作用于：当前这一句字幕（只改这一句，不改全部字幕的样式）",
+        scope = "仅改这一句",
         modifier = Modifier.imePadding(),
     ) {
         OutlinedTextField(
@@ -587,9 +730,26 @@ fun CaptionsSheet(
     }
 
     LaunchedEffect(Unit) { store.refresh() }
-    LaunchedEffect(preferClip, sound.size) {
-        val wanted = preferClip?.takeIf { id -> sound.any { it.id == id } } ?: ui.clipId?.takeIf { id -> sound.any { it.id == id } }
-        (wanted ?: sound.firstOrNull()?.id)?.let(captions::chooseClip)
+    val sortedSound = remember(sound) { sound.sortedBy { it.start } }
+    LaunchedEffect(preferClip, sortedSound.size) {
+        val wanted = preferClip?.takeIf { id -> sortedSound.any { it.id == id } }
+            ?: ui.clipId?.takeIf { id -> sortedSound.any { it.id == id } }
+        (wanted ?: sortedSound.firstOrNull()?.id)?.let(captions::chooseClip)
+        if (preferClip != null && sortedSound.any { it.id == preferClip }) {
+            captions.chooseScope(ApplyScope.Clip)
+        } else if (sortedSound.size <= 1) {
+            captions.chooseScope(ApplyScope.Clip)
+        }
+    }
+    val transcribeTargets = remember(ui.scope, ui.clipId, sortedSound) {
+        when (ui.scope) {
+            ApplyScope.Film -> sortedSound
+            ApplyScope.Track -> {
+                val anchor = sortedSound.firstOrNull { it.id == ui.clipId } ?: sortedSound.firstOrNull()
+                if (anchor == null) emptyList() else sortedSound.filter { it.trackId == anchor.trackId }
+            }
+            ApplyScope.Clip -> sortedSound.filter { it.id == ui.clipId }
+        }
     }
     LaunchedEffect(models.info.transcribers) {
         if (ui.model == null || models.info.transcribers.none { it.id == ui.model && it.downloaded }) {
@@ -613,10 +773,12 @@ fun CaptionsSheet(
         padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
         footer = when {
             inSetupForm -> ({
+                val ready = models.info.transcribers.any { it.id == ui.model && it.downloaded }
+                val targetCount = transcribeTargets.count { !it.muted }
                 AccentButton(
-                    "开始转写",
-                    onClick = captions::transcribe,
-                    enabled = ui.clipId != null && models.info.transcribers.any { it.id == ui.model && it.downloaded },
+                    if (targetCount > 1) "开始转写（$targetCount 段）" else "开始转写",
+                    onClick = { captions.transcribe(transcribeTargets) },
+                    enabled = targetCount > 0 && ready,
                     modifier = Modifier.fillMaxWidth(),
                 )
             })
@@ -704,6 +866,8 @@ fun CaptionsSheet(
                                     if (stale.any { links[it.id]?.source == "cloud" }) confirmRereadCloud = true
                                     else speech.rereadStale(editor, stale.map { it.id })
                                 },
+                                onExportSrt = { exportSrt.launch("字幕.srt") },
+                                onExportVtt = { exportVtt.launch("字幕.vtt") },
                             )
                         }
                         "list" -> {
@@ -764,14 +928,28 @@ fun CaptionsSheet(
                                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                if (sound.isEmpty()) {
+                                if (sortedSound.isEmpty()) {
                                     SectionLabel("先添加一段带人声的视频或音频。")
                                 } else {
-                                    SectionLabel("识别哪一段的声音")
-                                    ChoiceChips(sound.map { it.id }, ui.clipId ?: "", { id ->
-                                        val clip = sound.first { it.id == id }
-                                        "${clip.name.ifBlank { clip.kind.name }.take(18)} · ${timecode(clip.start, view?.fps ?: 30.0)}"
-                                    }, captions::chooseClip)
+                                    if (sortedSound.size > 1) {
+                                        SectionLabel("识别范围")
+                                        ScopePicker(ui.scope) { captions.chooseScope(it) }
+                                    }
+                                    if (ui.scope == ApplyScope.Clip || sortedSound.size == 1) {
+                                        SectionLabel("选择片段")
+                                        ChoiceChips(sortedSound.map { it.id }, ui.clipId ?: "", { id ->
+                                            val idx = sortedSound.indexOfFirst { it.id == id }
+                                            val clip = sortedSound[idx]
+                                            "第 ${idx + 1} 段 · ${shortTimecode(clip.start)}（${clip.duration.roundToInt()}秒）"
+                                        }, captions::chooseClip)
+                                    } else {
+                                        val activeCount = transcribeTargets.count { !it.muted }
+                                        val mutedCount = transcribeTargets.size - activeCount
+                                        SectionLabel(
+                                            if (mutedCount > 0) "将按顺序识别 ${activeCount} 段（已跳过 ${mutedCount} 段静音）。"
+                                            else "将按顺序识别 ${ui.scope.spoken}的 ${activeCount} 段声音。",
+                                        )
+                                    }
                                 }
                                 SectionLabel("语音模型")
                                 ModelPicker(models.info.transcribers, ui.model, models.downloads, { captions.chooseModel(it.id) }, store::download)
@@ -808,29 +986,13 @@ fun CaptionsSheet(
                                         )
                                     }
                                 }
-                                SectionLabel("文件导入与导出")
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                                    GhostButton(
-                                        "导入 SRT/VTT",
-                                        onClick = { importSrt.launch(arrayOf("text/plain", "text/vtt", "application/x-subrip", "*/*")) },
-                                        height = 36.dp,
-                                        modifier = Modifier.weight(1.2f),
-                                    )
-                                    GhostButton(
-                                        "导出 SRT",
-                                        onClick = { exportSrt.launch("字幕.srt") },
-                                        enabled = lines.isNotEmpty(),
-                                        height = 36.dp,
-                                        modifier = Modifier.weight(0.9f),
-                                    )
-                                    GhostButton(
-                                        "导出 VTT",
-                                        onClick = { exportVtt.launch("字幕.vtt") },
-                                        enabled = lines.isNotEmpty(),
-                                        height = 36.dp,
-                                        modifier = Modifier.weight(0.9f),
-                                    )
-                                }
+                                SectionLabel("导入字幕文件")
+                                GhostButton(
+                                    "导入 SRT / VTT",
+                                    onClick = { importSrt.launch(arrayOf("text/plain", "text/vtt", "application/x-subrip", "*/*")) },
+                                    height = 36.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
@@ -1065,21 +1227,21 @@ private fun ColumnScope.CaptionList(
                     if (editing != clip.id) {
                         TextButton(
                             onClick = { onTiming(clip) },
-                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：时间" },
+                            modifier = Modifier.semantics { contentDescription = "调时间" },
                         ) { Text("时间", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
                         TextButton(
                             onClick = { onEdit(clip) },
-                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：改字" },
+                            modifier = Modifier.semantics { contentDescription = "改字" },
                         ) { Text("改", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
                         TextButton(
                             onClick = { onReread(clip) },
                             modifier = Modifier.semantics {
-                                contentDescription = "第 ${index + 1} 句：" + if (link != null) "重读这句" else "朗读这句"
+                                contentDescription = if (link != null) "重读" else "朗读"
                             },
                         ) { Text(if (link != null) "重读" else "朗读", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
                         TextButton(
                             onClick = { onDelete(clip) },
-                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：删除" },
+                            modifier = Modifier.semantics { contentDescription = "删除" },
                         ) {
                             Text("删", color = ConcatColors.danger, style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {})
                         }
@@ -1092,33 +1254,33 @@ private fun ColumnScope.CaptionList(
                         style = ConcatType.caption,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StepAdjustButton("开始 −0.1", "第 ${index + 1} 句：开始减 0.1 秒") { onShift(clip, -0.1) }
-                        StepAdjustButton("开始 +0.1", "第 ${index + 1} 句：开始加 0.1 秒") { onShift(clip, 0.1) }
+                        StepAdjustButton("开始 −0.1", "开始减 0.1 秒") { onShift(clip, -0.1) }
+                        StepAdjustButton("开始 +0.1", "开始加 0.1 秒") { onShift(clip, 0.1) }
                         TextButton(
                             onClick = { onFromPlayhead(clip) },
-                            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：用播放位置的时间" },
+                            modifier = Modifier.semantics { contentDescription = "用播放位置" },
                         ) { Text("用当前位置", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StepAdjustButton("时长 −0.1", "第 ${index + 1} 句：时长减 0.1 秒") { onLength(clip, -0.1) }
-                        StepAdjustButton("时长 +0.1", "第 ${index + 1} 句：时长加 0.1 秒") { onLength(clip, 0.1) }
+                        StepAdjustButton("时长 −0.1", "时长减 0.1 秒") { onLength(clip, -0.1) }
+                        StepAdjustButton("时长 +0.1", "时长加 0.1 秒") { onLength(clip, 0.1) }
                         if (playhead > clip.start + 0.05 && playhead < clip.end - 0.05) {
                             TextButton(
                                 onClick = { onSplit(clip) },
-                                modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：在这里分开" },
+                                modifier = Modifier.semantics { contentDescription = "在这里分开" },
                             ) { Text("在这里分开", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
                         }
                         lines.getOrNull(index + 1)?.let { next ->
                             TextButton(
                                 onClick = { onMerge(clip, next) },
-                                modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：合并下一句" },
+                                modifier = Modifier.semantics { contentDescription = "合并下一句" },
                             ) { Text("合并下一句", style = ConcatType.caption, modifier = Modifier.clearAndSetSemantics {}) }
                         }
                     }
                     SectionLabel("播放位置在 ${timecode(playhead, fps)}。")
                     TextButton(
                         onClick = { onCutSpan(clip) },
-                        modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 句：连同视频剪掉" },
+                        modifier = Modifier.semantics { contentDescription = "连同画面剪掉" },
                     ) {
                         Text(
                             "连同画面剪掉这一句",
@@ -1451,6 +1613,8 @@ private fun ColumnScope.CaptionTidy(
     onClearHighlights: () -> Unit,
     staleCount: Int,
     onRereadStale: () -> Unit,
+    onExportSrt: () -> Unit = {},
+    onExportVtt: () -> Unit = {},
 ) {
     var highlighting by remember { mutableStateOf(false) }
     var keywordText by remember { mutableStateOf("") }
@@ -1463,7 +1627,12 @@ private fun ColumnScope.CaptionTidy(
         Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        SectionLabel("以下每一项都作用于全部字幕，不只是当前一句。")
+        SectionLabel("导出字幕文件")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            GhostButton("导出 SRT", onClick = onExportSrt, height = 36.dp, modifier = Modifier.weight(1f))
+            GhostButton("导出 VTT", onClick = onExportVtt, height = 36.dp, modifier = Modifier.weight(1f))
+        }
+        SectionLabel("批量整理全部字幕")
         TidyRow("按标点断句", "一句里含多个句号时拆成多条，时间按字数分摊。", onResegment)
         TidyRow("清理标点", "全角字母数字转半角，补齐中文标点，压缩多余空格。", onTidy)
         if (staleCount > 0) {

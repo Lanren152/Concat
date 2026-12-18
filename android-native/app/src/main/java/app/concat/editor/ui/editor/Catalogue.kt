@@ -10,6 +10,9 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,9 +65,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -199,13 +206,25 @@ fun CatalogueSheet(
                 ScopePicker(activeScope) { activeScope = it }
             }
             if (tab == 0) {
+                val keyboard = LocalSoftwareKeyboardController.current
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     leadingIcon = { Icon(ConcatIcons.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    trailingIcon = if (query.isNotEmpty()) ({
+                        app.concat.editor.ui.components.IconAction(
+                            ConcatIcons.Close,
+                            "清空搜索",
+                            { query = "" },
+                            size = 18.dp,
+                            box = 44.dp,
+                        )
+                    }) else null,
                     placeholder = { Text("搜索${shelf.title}") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
                 )
                 ChoiceChips(listOf<String?>(null) + categories, category, { it?.let(::zhCategory) ?: "全部" }) { category = it }
                 when {
@@ -388,16 +407,34 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val name = zhPackageName(link.id, pkg?.name ?: link.id)
-            Text(name, style = ConcatType.body.copy(fontWeight = FontWeight.SemiBold), color = ConcatColors.fgHot, modifier = Modifier.weight(1f))
             if (clip.kind != ClipKind.Transition) {
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = {
-                        enabled = it
-                        send()
-                    },
-                    modifier = Modifier.semantics { contentDescription = "启用$name" },
-                )
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .toggleable(value = enabled, role = Role.Switch) {
+                            enabled = it
+                            send()
+                        }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = name
+                            stateDescription = if (enabled) "已开启" else "已关闭"
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        name,
+                        style = ConcatType.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = ConcatColors.fgHot,
+                        modifier = Modifier.weight(1f).clearAndSetSemantics {},
+                    )
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = null,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+            } else {
+                Text(name, style = ConcatType.body.copy(fontWeight = FontWeight.SemiBold), color = ConcatColors.fgHot, modifier = Modifier.weight(1f))
             }
             if (removable) {
                 TextButton(

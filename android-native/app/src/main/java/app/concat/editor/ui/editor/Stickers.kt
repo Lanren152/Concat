@@ -78,7 +78,7 @@ fun StickersPanel(
     error: String? = null,
     onRetry: () -> Unit = {},
 ) {
-    ToolPanel("图形贴纸", onClose = onClose, scope = "作用于：当前项目（贴纸落在当前位置的上层轨）") {
+    ToolPanel("图形贴纸", onClose = onClose, scope = "当前位置上层轨") {
         if (error != null) {
             PanelLabel(error)
             GhostButton("重新加载贴纸", onClick = onRetry, height = 36.dp)

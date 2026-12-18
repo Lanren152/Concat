@@ -734,15 +734,15 @@ private fun BehaviorSection() {
     ) {
         SettingSwitch(
             "移动素材后继续播放",
-            "关掉后，拖动或移动片段后停在当前位置。",
+            "关闭后拖动片段停在原处",
             continueAfterMove,
         ) {
             continueAfterMove = !continueAfterMove
             EditorPrefs.setContinuePlayAfterMove(context, continueAfterMove)
         }
         SettingSwitch(
-            "操作播报（屏幕朗读）",
-            "撤销、还原、播放、暂停、导入等由读屏软件朗读，屏幕上不出现浮窗。",
+            "操作播报（读屏）",
+            "由读屏朗读操作结果",
             announce,
         ) {
             announce = !announce
@@ -750,7 +750,7 @@ private fun BehaviorSection() {
         }
         SettingSwitch(
             "屏幕浮窗提示",
-            "操作结果在屏幕底部显示小浮窗；关掉后只有读屏播报。",
+            "在底部显示操作结果小浮窗",
             toast,
         ) {
             toast = !toast

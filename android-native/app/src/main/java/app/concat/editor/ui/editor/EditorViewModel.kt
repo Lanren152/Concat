@@ -2033,21 +2033,34 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    fun setSpeed(speed: Double, keepPitch: Boolean? = null) {
+    fun setSpeed(scope: ApplyScope, speed: Double, keepPitch: Boolean? = null) {
         val clip = selectedClip() ?: return
+        val targets = scopedClips(scope, clip.id, sound = true).ifEmpty { listOf(clip) }
         change("速度") {
             val commands = buildList {
-                add(Commands.setClipSpeed(clip.id, speed))
-                if (keepPitch != null) add(Commands.updateClip(clip.id, JSONObject().put("preservePitch", keepPitch)))
+                for (target in targets) {
+                    add(Commands.setClipSpeed(target.id, speed))
+                    if (keepPitch != null && target.kind.hasSound) {
+                        add(Commands.updateClip(target.id, JSONObject().put("preservePitch", keepPitch)))
+                    }
+                }
             }
-            apply(Commands.batch(commands))
+            apply(if (commands.size == 1) commands[0] else Commands.batch(commands)).also {
+                if (scope != ApplyScope.Clip) say("已把${scope.spoken}的 ${targets.size} 段设为 ${"%.2f".format(speed)} 倍速。")
+            }
         }
     }
 
-    /** A speed graph over the clip, `[at, speed]` pairs; null back to one constant speed. */
-    fun setSpeedCurve(curve: List<Pair<Double, Double>>?) {
+    /** A speed graph over the clip (or scoped clips), `[at, speed]` pairs; null back to one constant speed. */
+    fun setSpeedCurve(scope: ApplyScope, curve: List<Pair<Double, Double>>?) {
         val clip = selectedClip() ?: return
-        change("变速曲线") { apply(Commands.setClipSpeedCurve(clip.id, curve)) }
+        val targets = scopedClips(scope, clip.id, sound = true).ifEmpty { listOf(clip) }
+        val commands = targets.map { Commands.setClipSpeedCurve(it.id, curve) }
+        change("变速曲线") {
+            apply(if (commands.size == 1) commands[0] else Commands.batch(commands)).also {
+                if (scope != ApplyScope.Clip) say("已给${scope.spoken}的 ${targets.size} 段设置变速曲线。")
+            }
+        }
     }
 
     /** How this picture's colour meets the picture beneath it. */
@@ -2058,12 +2071,22 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
+    /** True when every video clip covered by [scope] has stabilize enabled. */
+    fun isStabilizedForScope(scope: ApplyScope): Boolean {
+        val clip = selectedClip() ?: return false
+        val targets = scopedClips(scope, clip.id, sound = false).filter { it.kind == ClipKind.Video }.ifEmpty { listOf(clip) }
+        return targets.all { it.stabilize }
+    }
+
     /** The shake taken out at export; the preview stays as shot. */
-    fun setStabilize(on: Boolean) {
+    fun setStabilize(scope: ApplyScope, on: Boolean) {
         val clip = selectedClip() ?: return
+        val targets = scopedClips(scope, clip.id, sound = false).filter { it.kind == ClipKind.Video }.ifEmpty { listOf(clip) }
+        val commands = targets.map { Commands.setStabilize(it.id, on) }
         change("防抖") {
-            apply(Commands.setStabilize(clip.id, on)).also {
-                say(if (on) "防抖已开启，导出时处理。" else "防抖已关闭。")
+            apply(if (commands.size == 1) commands[0] else Commands.batch(commands)).also {
+                val rangeNote = if (scope == ApplyScope.Clip) "" else "${scope.spoken}的 ${targets.size} 段"
+                say(if (on) "${rangeNote}防抖已开启，导出时处理。" else "${rangeNote}防抖已关闭。")
             }
         }
     }

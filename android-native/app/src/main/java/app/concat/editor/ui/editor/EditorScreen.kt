@@ -188,7 +188,7 @@ private val EXPANDABLE_PANELS = setOf(
 
 /** Single-clip panels without scope switching: toolbar already shows the selected clip, so skip duplicate scope row. */
 private val QUIET_SCOPE_PANELS = setOf(
-    Panel.Speed, Panel.ClipTiming, Panel.Blend, Panel.Stabilize, Panel.Enhance,
+    Panel.ClipTiming, Panel.Blend, Panel.Enhance,
     Panel.Markers, Panel.Freeze, Panel.Animation, Panel.Keyframes, Panel.Mask,
     Panel.TransitionDuration,
 )
@@ -539,9 +539,23 @@ fun EditorScreen(
     }
     val panelContent: @Composable (Panel?) -> Unit = { which ->
         when (which) {
-            Panel.Speed -> selected?.let { clip -> SpeedPanel(clip, { s, k -> model.setSpeed(s, k) }, model::setSpeedCurve, closePanel) }
+            Panel.Speed -> selected?.let { clip ->
+                SpeedPanel(
+                    clip,
+                    { scope, s, k -> model.setSpeed(scope, s, k) },
+                    { scope, curve -> model.setSpeedCurve(scope, curve) },
+                    closePanel,
+                )
+            }
             Panel.Blend -> selected?.let { clip -> BlendPanel(clip, model::setBlend, closePanel) }
-            Panel.Stabilize -> selected?.let { clip -> StabilizePanel(clip, model::setStabilize, closePanel) }
+            Panel.Stabilize -> selected?.let { clip ->
+                StabilizePanel(
+                    clip,
+                    onToggle = { scope, on -> model.setStabilize(scope, on) },
+                    stabilizedForScope = model::isStabilizedForScope,
+                    onClose = closePanel,
+                )
+            }
             Panel.Markers -> selected?.let { clip ->
                 MarkersPanel(
                     clip,
@@ -642,6 +656,7 @@ fun EditorScreen(
                     model::clearKeysOf,
                     closePanel,
                     inRange = inRange,
+                    onSeek = model::scrubTo,
                 )
             }
             Panel.Crop -> selected?.let { CropPanel(it, { scope, patch -> model.setLook(scope, "裁剪", patch) }, closePanel) }
@@ -802,7 +817,7 @@ fun EditorScreen(
             )
             if (ui.busy) {
                 LinearProgressIndicator(
-                    Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = "处理中" },
+                    Modifier.fillMaxWidth().height(2.dp).clearAndSetSemantics {},
                 )
             }
             val backgroundTasks = buildList {
@@ -1817,7 +1832,7 @@ private fun MoreToolsSheet(
                         active = tool.active,
                         enabled = tool.enabled,
                         width = null,
-                        speak = "常用，${tool.label}" + (tool.hint?.let { "，$it" } ?: ""),
+                        speak = tool.label,
                     )
                 }
                 for (i in recentTools.size until 4) Spacer(Modifier.weight(1f))
@@ -1843,7 +1858,7 @@ private fun MoreToolsSheet(
                             active = tool.active,
                             enabled = tool.enabled,
                             width = null,
-                            speak = tool.label + (tool.hint?.let { "，$it" } ?: ""),
+                            speak = tool.label,
                         )
                     }
                     for (i in row.size until 4) Spacer(Modifier.weight(1f))

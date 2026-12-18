@@ -55,7 +55,7 @@ fun PresetsPanel(
     ToolPanel(
         "内置素材",
         onClose = onClose,
-        scope = "作用于：画面接在当前位置，后面的片段顺延；声音放在当前位置的音频轨",
+        scope = "插入当前位置",
     ) {
         SectionLabel("纯色画面")
         PanelLabel("时长 5 秒起，放进后可拉长。")

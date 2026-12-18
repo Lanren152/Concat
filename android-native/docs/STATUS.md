@@ -65,6 +65,12 @@
   - `ExportManager.kt` 导出文件名保留中文（仅替换系统非法字符 `\ / : * ? " < > |` 与控制字符）；
   - `AccessibleTimeline.kt` 列表时间轴「播放位置」滑块步长细化为 `0.5f`（半秒）；
   - `PresetsPanel.kt` 内置纯色画面胶囊改用 `FlowRow` 自动换行，小屏与大字号下不挤变形。
+- **读屏瘦身、字幕批量识别与剩余面板 5 处终极收口（2026-12-18）**：
+  - `Components.kt` `ToolPanel` 非确认型面板右上角统一改用「×（关闭）」，仅真实提交面板显示「✓（完成）」；
+  - `EditorScreen.kt` / `Panels.kt` / `Captions.kt` / `SettingsScreen.kt` 精简「更多工具」冗余读屏（去「常用，」与长 `hint`）、速度曲线坐标教学、顶部 2dp `ui.busy` 抢焦点、过长 `scope` 文案与字幕行按钮重复序号前缀；
+  - `Captions.kt` 字幕识别支持「当前片段 / 本轨 / 全片」批量转写并按时间轴位置一次导入；片段改显「第 X 段 · 时间（时长）」；新建页仅留「导入 SRT/VTT」，「导出 SRT/VTT」移至「整理」页；
+  - `Panels.kt` / `EditorViewModel.kt` / `EditorScreen.kt` `SpeedPanel` 与 `StabilizePanel` 补齐 `ScopePicker` 整轨/全片作用域；`BackgroundPanel` 补「模糊」按钮并按需展开滑块；`KeyframePanel` 补「上一个点 / 下一个点」跳转与清空二次确认；
+  - `AccessibleTimeline.kt` `ClipTimingPanel` 补实时起止与时长显示，步长行改 `FlowRow`；`Cover.kt` 改「恢复默认封面」+ `FlowRow`；`Catalogue.kt` 搜索框补清空与回车收键盘，`LinkCard` 合并开关与标题焦点。
 - **GitHub 发布（2026-12-17）**：版本号已升到 0.2.98 并重编引擎与 APK；最新 Debug APK（277,661,499 字节 / 约 264.8 MB，versionName 0.2.98，versionCode 16777826，SHA-256 `c821e6a4aa2e1544f50e59e2d2ca925a058a5ba66fba6b3ab628ebe9b5b9e035`）已发到 `Lanren152/Concat` 的 Release `v0.2.98`：`https://github.com/Lanren152/Concat/releases/download/v0.2.98/Concat-0.2.98.apk`；发布说明汇总 0.2.93–0.2.98，构建单测 82 项全过。源码与 Releases 现统一在 `Lanren152/Concat`：15 个 Release（v0.2.79–v0.2.92 与 v0.2.98）及其 APK 附件全部保留并可下载，原独立发布仓库已并入，文档内旧下载链接与 `scripts/publish-apk.sh` 默认目标同步更新。
 
 | 版本 | 内容 | 状态 |
