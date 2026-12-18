@@ -175,7 +175,9 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                     )
                 }
                 is ExportState.Running -> {
-                    GhostButton("取消导出", onClick = { confirmCancel = true }, modifier = Modifier.fillMaxWidth())
+                    if (!now.finalizing) {
+                        GhostButton("取消导出", onClick = { confirmCancel = true }, modifier = Modifier.fillMaxWidth())
+                    }
                 }
                 is ExportState.Done -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {

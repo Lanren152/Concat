@@ -77,6 +77,7 @@ sealed interface ExportState {
         /** The project folder being rendered; deleting it would break it. */
         val projectPath: String = "",
         val audioOnly: Boolean = false,
+        val finalizing: Boolean = false,
     ) : ExportState
     data class Done(
         val title: String,
@@ -170,6 +171,7 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
 
     fun cancel() {
         val running = _state.value as? ExportState.Running ?: return
+        if (running.finalizing) return
         scope.launch {
             try {
                 api.exportCancel(running.job)
@@ -190,6 +192,7 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
             _state.value = running.copy(
                 stage = if (audioOnly) "正在封装 M4A 音频" else "正在保存到相册",
                 fraction = 1f,
+                finalizing = true,
             )
         }
         scope.launch {

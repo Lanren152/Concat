@@ -393,7 +393,10 @@ fun EditorScreen(
     DisposableEffect(lifecycle, model) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> model.pause()
+                Lifecycle.Event.ON_PAUSE -> {
+                    voiceover.onHostPause(model)
+                    model.pause()
+                }
                 Lifecycle.Event.ON_STOP -> model.save()
                 else -> Unit
             }
@@ -671,6 +674,7 @@ fun EditorScreen(
                     closePanel,
                     loadFamilies = model::fontFamilies,
                     onPreview = { style -> model.previewText(clip.id, style) },
+                    onCancelPreview = { model.cancelTextPreview(clip.id) },
                 )
             }
             Panel.CaptionText -> selected?.let { clip ->
@@ -829,7 +833,7 @@ fun EditorScreen(
                             label = "导出中 · ${runningExport.stage}",
                             fraction = runningExport.fraction.coerceIn(0f, 1f),
                             onOpen = { exporting = true },
-                            onCancel = { confirmCancelExport = true },
+                            onCancel = if (runningExport.finalizing) null else ({ confirmCancelExport = true }),
                         ),
                     )
                 }
@@ -955,7 +959,7 @@ fun EditorScreen(
                             label = if (dl.unpacking) "模型解压中$extra" else "模型下载中$extra",
                             fraction = if (dl.unpacking) null else dl.fraction.coerceIn(0f, 1f),
                             onOpen = onOpenSettings,
-                            onCancel = if (dl.unpacking) null else ({ model.models.cancelDownload(active.key) }),
+                            onCancel = if (!dl.cancellable || dl.unpacking) null else ({ model.models.cancelDownload(active.key) }),
                         ),
                     )
                 }

@@ -21,7 +21,12 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 /** How far one model's download is. */
-data class ModelDownload(val received: Long, val total: Long, val unpacking: Boolean) {
+data class ModelDownload(
+    val received: Long,
+    val total: Long,
+    val unpacking: Boolean,
+    val cancellable: Boolean = false,
+) {
     val fraction: Float get() = if (total > 0) (received.toFloat() / total).coerceIn(0f, 1f) else 0f
 }
 
@@ -86,7 +91,7 @@ class ModelStore(private val context: Context, private val api: ConcatApi, priva
     fun download(model: ModelInfo) {
         if (model.id in _state.value.downloads) return
         val local = SherpaModels.find(model.id)
-        _state.update { it.copy(downloads = it.downloads + (model.id to ModelDownload(0, model.sizeBytes, false))) }
+        _state.update { it.copy(downloads = it.downloads + (model.id to ModelDownload(0, model.sizeBytes, false, cancellable = local != null))) }
         if (local != null) {
             downloadLocal(local, model)
             return
@@ -107,7 +112,7 @@ class ModelStore(private val context: Context, private val api: ConcatApi, priva
             try {
                 SherpaModels.install(context, local) { received, total, unpacking ->
                     _state.update {
-                        it.copy(downloads = it.downloads + (model.id to ModelDownload(received, total, unpacking)))
+                        it.copy(downloads = it.downloads + (model.id to ModelDownload(received, total, unpacking, cancellable = true)))
                     }
                 }
                 _state.update { it.copy(downloads = it.downloads - model.id) }

@@ -491,7 +491,7 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
         rereadJob?.let { job ->
             rereadJob = null
             job.cancel()
-            _ui.update { it.copy(running = false, stage = "", fraction = 0f, note = "已取消批量重读。") }
+            _ui.update { it.copy(running = false, stage = "", fraction = 0f, note = "已取消重读。") }
             return
         }
         msJob?.let { job ->
@@ -540,14 +540,20 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
             return
         }
         rereadJob = viewModelScope.launch {
+            _ui.update { it.copy(running = true, stage = "重读这一句", fraction = 0f, error = null) }
             editor.say("正在重读这一句。")
-            val file = runCatching { speechFile(link, text) }.getOrNull()
-            if (file == null) {
-                editor.say("这一句没有重读成功，检查音源或网络。")
-                return@launch
+            try {
+                val file = runCatching { speechFile(link, text) }.getOrNull()
+                if (file == null) {
+                    editor.say("这一句没有重读成功，检查音源或网络。")
+                    return@launch
+                }
+                editor.placeSpeechForText(id, file, link.source, link.voice, text)
+                editor.say("这一句已重读。")
+            } finally {
+                rereadJob = null
+                _ui.update { it.copy(running = false, stage = "", fraction = 0f) }
             }
-            editor.placeSpeechForText(id, file, link.source, link.voice, text)
-            editor.say("这一句已重读。")
         }
     }
 

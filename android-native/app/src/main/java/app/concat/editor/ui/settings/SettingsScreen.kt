@@ -846,7 +846,7 @@ private fun ModelRow(
                         color = ConcatColors.accent,
                         style = ConcatType.timecode,
                     )
-                    if (!download.unpacking) {
+                    if (download.cancellable && !download.unpacking) {
                         GhostButton("取消", onClick = onCancel, height = 36.dp)
                     }
                 }

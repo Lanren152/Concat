@@ -150,11 +150,19 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
                     setAudioEncodingBitRate(128_000)
                     setAudioChannels(1)
                     setOutputFile(target.absolutePath)
+                    setOnErrorListener { _, what, extra ->
+                        Log.w(TAG, "录音器出错 what=$what extra=$extra")
+                        viewModelScope.launch {
+                            finish()?.delete()
+                            _ui.update { it.copy(state = VoiceoverState.Idle, error = "录音被系统中断，请重试。") }
+                        }
+                    }
                     prepare()
                     start()
                 }
             } catch (error: Exception) {
                 Log.e(TAG, "录音器无法启动", error)
+                runCatching { target.delete() }
                 _ui.update { it.copy(state = VoiceoverState.Idle, error = "麦克风无法启动。") }
                 return@launch
             }
@@ -190,6 +198,23 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
     /** Stops and throws the take (or the count-in) away. */
     fun discard() {
         finish()?.delete()
+    }
+
+    /** Called when the app goes to background (ON_PAUSE): saves active take or cancels count-in and restores volume. */
+    fun onHostPause(editor: EditorViewModel) {
+        when (_ui.value.state) {
+            is VoiceoverState.Recording -> {
+                val take = finish()
+                if (take != null && take.length() > 0L) {
+                    editor.placeSound(take.absolutePath, at, "配音")
+                    editor.say("应用切到后台，已自动保存刚才的配音。")
+                } else {
+                    take?.delete()
+                }
+            }
+            is VoiceoverState.CountIn -> discard()
+            VoiceoverState.Idle -> restoreMedia()
+        }
     }
 
     private fun finish(): File? {

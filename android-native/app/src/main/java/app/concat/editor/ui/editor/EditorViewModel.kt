@@ -1191,6 +1191,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     private val liveChains = Channel<Triple<String, String, List<JSONObject>>>(Channel.CONFLATED)
     private val liveTexts = Channel<Pair<String, JSONObject>>(Channel.CONFLATED)
+    @Volatile private var liveTextClipId: String? = null
+    @Volatile private var liveTextPreviewCount = 0
 
     init {
         viewModelScope.launch {
@@ -1217,7 +1219,12 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 edits.withLock {
                     if (closed) return@withLock
                     try {
+                        if (liveTextClipId != clipId) {
+                            liveTextClipId = clipId
+                            liveTextPreviewCount = 0
+                        }
                         val view = apply(Commands.updateClip(clipId, JSONObject().put("text", JSONObject(style.toString()))))
+                        liveTextPreviewCount += 1
                         withContext(Dispatchers.IO) { preview?.refresh() }
                         _ui.update { it.copy(view = view) }
                         scheduleAutoSave()
@@ -1235,6 +1242,33 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun previewText(clipId: String, style: JSONObject) {
         if (closed || style.optString("content").isBlank()) return
         liveTexts.trySend(clipId to JSONObject(style.toString()))
+    }
+
+    /** Undoes any uncommitted live text preview steps for [clipId] so cancelling leaves the undo stack clean. */
+    fun cancelTextPreview(clipId: String) {
+        if (closed) return
+        liveTexts.tryReceive()
+        viewModelScope.launch {
+            edits.withLock {
+                if (closed) return@withLock
+                liveTexts.tryReceive()
+                if (liveTextClipId != clipId || liveTextPreviewCount <= 0) return@withLock
+                val steps = liveTextPreviewCount
+                liveTextPreviewCount = 0
+                liveTextClipId = null
+                var view: ProjectView? = null
+                try {
+                    repeat(steps) { view = api.undo(path) }
+                    withContext(Dispatchers.IO) { preview?.refresh() }
+                    view?.let { v -> _ui.update { it.copy(view = v) } }
+                    scheduleAutoSave()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w(TAG, "cancel text preview failed", error)
+                }
+            }
+        }
     }
 
     /**
@@ -1625,11 +1659,15 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     fun undo() {
+        liveTextPreviewCount = 0
+        liveTextClipId = null
         val step = EditLabels.spoken(_ui.value.view?.undoLabel)
         change("撤销") { api.undo(path).also { say(if (step != null) "已撤销：$step" else "已撤销") } }
     }
 
     fun redo() {
+        liveTextPreviewCount = 0
+        liveTextClipId = null
         val step = EditLabels.spoken(_ui.value.view?.redoLabel)
         change("还原") { api.redo(path).also { say(if (step != null) "已还原：$step" else "已还原") } }
     }
@@ -2633,7 +2671,15 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         val existing = _ui.value.view?.clip(clipId)
         val lane = existing?.let { clip -> _ui.value.view?.tracks?.firstOrNull { it.id == clip.trackId } }
         val captions = lane?.captions
+        liveTexts.tryReceive()
         change("文字") {
+            liveTexts.tryReceive()
+            if (existing != null && liveTextClipId == existing.id && liveTextPreviewCount > 0) {
+                val steps = liveTextPreviewCount
+                liveTextPreviewCount = 0
+                liveTextClipId = null
+                repeat(steps) { api.undo(path) }
+            }
             if (existing != null && lane != null && captions != null) {
                 // A caption's words are its own. Its lane's look is edited only
                 // in the caption workbench, so no text edit can restyle the lane.

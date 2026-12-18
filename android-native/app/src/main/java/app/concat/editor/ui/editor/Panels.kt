@@ -1313,6 +1313,7 @@ fun TextPanel(
     onClose: () -> Unit,
     loadFamilies: suspend () -> List<String> = { emptyList() },
     onPreview: ((JSONObject) -> Unit)? = null,
+    onCancelPreview: (() -> Unit)? = null,
 ) {
     val base = existing?.text
     val originalJson = remember(existing?.id) { base?.toString()?.let { JSONObject(it) } }
@@ -1332,8 +1333,12 @@ fun TextPanel(
     LaunchedEffect(Unit) { families = runCatching { loadFamilies() }.getOrDefault(emptyList()) }
     androidx.compose.runtime.DisposableEffect(existing?.id) {
         onDispose {
-            if (!committed && previewed && originalJson != null && onPreview != null) {
-                onPreview(originalJson)
+            if (!committed && previewed) {
+                if (onCancelPreview != null) {
+                    onCancelPreview()
+                } else if (originalJson != null && onPreview != null) {
+                    onPreview(originalJson)
+                }
             }
         }
     }

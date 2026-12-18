@@ -48,12 +48,12 @@ class ExportService : Service() {
         }
         channel()
         val running = exports.state.value as? ExportState.Running
-        startInForeground(progress(running?.title ?: "导出", running?.stage ?: "starting", running?.fraction ?: 0f))
+        startInForeground(progress(running?.title ?: "导出", running?.stage ?: "starting", running?.fraction ?: 0f, running?.finalizing == true))
         if (watching == null) {
             watching = scope.launch {
                 exports.state.collect { state ->
                     when (state) {
-                        is ExportState.Running -> notify(progress(state.title, state.stage, state.fraction))
+                        is ExportState.Running -> notify(progress(state.title, state.stage, state.fraction, state.finalizing))
                         is ExportState.Done -> end(finished(state.title, state.note ?: "已保存到 Movies/Concat"))
                         is ExportState.Failed -> end(finished(state.title, if (state.cancelled) "已取消" else state.message))
                         ExportState.Idle -> end(null)
@@ -105,13 +105,8 @@ class ExportService : Service() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    private fun progress(title: String, stage: String, fraction: Float): Notification {
-        val cancel = PendingIntent.getService(
-            this, 1,
-            Intent(this, ExportService::class.java).setAction(ACTION_CANCEL),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        return NotificationCompat.Builder(this, CHANNEL)
+    private fun progress(title: String, stage: String, fraction: Float, finalizing: Boolean = false): Notification {
+        val builder = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("正在导出 $title")
             .setContentText("${(fraction * 100).toInt()}% - $stage")
@@ -119,9 +114,16 @@ class ExportService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp())
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "取消", cancel)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
+        if (!finalizing) {
+            val cancel = PendingIntent.getService(
+                this, 1,
+                Intent(this, ExportService::class.java).setAction(ACTION_CANCEL),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "取消导出", cancel)
+        }
+        return builder.build()
     }
 
     private fun finished(title: String, text: String): Notification =
