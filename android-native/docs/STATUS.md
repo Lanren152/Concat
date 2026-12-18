@@ -77,7 +77,7 @@
   - `ModelStore.kt` / `SettingsScreen.kt` / `EditorScreen.kt` 区分本地与引擎侧模型下载的 `cancellable`，隐藏引擎侧无效的「取消」按钮；
   - `Speech.kt` 单句重读（`rereadOne`）接入顶栏任务进度条与取消；
   - `ExportManager.kt` / `ExportService.kt` / `Sheets.kt` / `EditorScreen.kt` 导出进入 100% 封装/写相册（`finalizing`）阶段后，统一隐藏弹层、任务栏与通知栏的取消按钮并忽略取消请求。
-- **GitHub 发布（2026-12-17）**：版本号已升到 0.2.98 并重编引擎与 APK；最新 Debug APK（277,661,499 字节 / 约 264.8 MB，versionName 0.2.98，versionCode 16777826，SHA-256 `c821e6a4aa2e1544f50e59e2d2ca925a058a5ba66fba6b3ab628ebe9b5b9e035`）已发到 `Lanren152/Concat` 的 Release `v0.2.98`：`https://github.com/Lanren152/Concat/releases/download/v0.2.98/Concat-0.2.98.apk`；发布说明汇总 0.2.93–0.2.98，构建单测 82 项全过。源码与 Releases 现统一在 `Lanren152/Concat`：15 个 Release（v0.2.79–v0.2.92 与 v0.2.98）及其 APK 附件全部保留并可下载，原独立发布仓库已并入，文档内旧下载链接与 `scripts/publish-apk.sh` 默认目标同步更新。
+- **GitHub 发布（2026-12-17 首发，2026-12-18 更新）**：版本号 0.2.98 并重编引擎与 APK；最新 Debug APK（279,294,848 字节 / 约 266.4 MB，versionName 0.2.98，versionCode 16777826，提交 `56bfed62`，SHA-256 `b7ecec8618e583b3d88d7826c743bbdf767216392d4ea5d6258bd286da76e26b`）已替换发布到 `Lanren152/Concat` 的 Release `v0.2.98`：`https://github.com/Lanren152/Concat/releases/download/v0.2.98/Concat-0.2.98.apk`；发布说明保留 0.2.93–0.2.98 汇总并补充 2026-12-18 的时间轴剪辑手感、子功能体验、导出/无障碍/面板、后台打断/撤销栈/收尾竞态修复；构建单测 82 项全过（2026-12-18 15:13 构建）。源码与 Releases 现统一在 `Lanren152/Concat`：15 个 Release（v0.2.79–v0.2.92 与 v0.2.98）及其 APK 附件全部保留并可下载，原独立发布仓库已并入，文档内旧下载链接与 `scripts/publish-apk.sh` 默认目标同步更新。
 
 | 版本 | 内容 | 状态 |
 | --- | --- | --- |
